@@ -1,0 +1,23 @@
+//! The score model. Every type here makes invalid states hard to
+//! represent: durations are exact rationals, a measure's voices are
+//! checked to sum to the measure length at construction, pitches are
+//! range-checked, and ties/slurs/tuplets are spans with a start id and a
+//! matching stop id rather than independent flags.
+
+mod attributes;
+mod event;
+mod measure;
+mod part;
+mod pitch;
+mod rational;
+mod score;
+mod span;
+
+pub use attributes::{Clef, ClefError, ClefSign, Key, KeyError, Time, TimeError, TimeSymbol};
+pub use event::{Event, NoteHead};
+pub use measure::{Measure, MeasureAttributes, MeasureError, Voice, VoiceError};
+pub use part::{Part, PartBuilder, PartError};
+pub use pitch::{Pitch, PitchError, Step};
+pub use rational::Rational;
+pub use score::{skeleton, Score, ScoreError};
+pub use span::{SpanError, SpanId, SpanRegistry};

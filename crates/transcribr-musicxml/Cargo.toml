@@ -1,0 +1,13 @@
+[package]
+name = "transcribr-musicxml"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+transcribr-ir = { path = "../transcribr-ir" }
+quick-xml.workspace = true
+zip.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/transcribr-ir",
+    "crates/transcribr-musicxml",
+    "crates/transcribr-cli",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+[workspace.dependencies]
+quick-xml = "0.36"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+thiserror = "1"
+clap = { version = "4", features = ["derive"] }
+proptest = "1"

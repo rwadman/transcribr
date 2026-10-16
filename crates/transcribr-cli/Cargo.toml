@@ -1,0 +1,14 @@
+[package]
+name = "transcribr-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "transcribr"
+path = "src/main.rs"
+
+[dependencies]
+transcribr-ir = { path = "../transcribr-ir" }
+transcribr-musicxml = { path = "../transcribr-musicxml" }
+clap.workspace = true
+thiserror.workspace = true
