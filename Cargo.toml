@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/transcribr-ir",
     "crates/transcribr-musicxml",
+    "crates/transcribr-input",
+    "crates/transcribr-omr",
     "crates/transcribr-cli",
     "xtask",
 ]
@@ -17,3 +19,6 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 thiserror = "1"
 clap = { version = "4", features = ["derive"] }
 proptest = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "bmp"] }
+imageproc = "0.27"
+lopdf = { version = "0.45", default-features = false }
