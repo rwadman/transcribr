@@ -42,7 +42,9 @@ fn corpus() {
         println!();
         println!("  [[source]]");
         println!("  name = \"band-library\"");
-        println!("  path = \"~/Library/CloudStorage/GoogleDrive-.../My Drive/Swing swing swing/Noter\"");
+        println!(
+            "  path = \"~/Library/CloudStorage/GoogleDrive-.../My Drive/Swing swing swing/Noter\""
+        );
         println!("  read_only = true");
         println!();
         println!("See PLAN.md §5 for the full corpus layout and the MuseScore batch-export steps.");
@@ -60,7 +62,11 @@ fn eval() {
     let corpus_dir = Path::new("corpus");
     let entries: Vec<_> = if corpus_dir.is_dir() {
         std::fs::read_dir(corpus_dir)
-            .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).collect())
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter(|e| e.path().is_dir())
+                    .collect()
+            })
             .unwrap_or_default()
     } else {
         Vec::new()
@@ -68,7 +74,10 @@ fn eval() {
 
     println!("corpus entries found: {}", entries.len());
     println!();
-    println!("{:<28} {:>10} {:>10} {:>10} {:>10}", "metric", "measures", "pitch", "duration", "rest");
+    println!(
+        "{:<28} {:>10} {:>10} {:>10} {:>10}",
+        "metric", "measures", "pitch", "duration", "rest"
+    );
     println!(
         "{:<28} {:>10} {:>10} {:>10} {:>10}",
         "(no recognizer yet)", 0, "0.0%", "0.0%", "0.0%"

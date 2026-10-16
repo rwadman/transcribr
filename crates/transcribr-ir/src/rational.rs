@@ -23,7 +23,10 @@ impl Rational {
         assert!(den != 0, "Rational denominator must not be zero");
         let (num, den) = if den < 0 { (-num, -den) } else { (num, den) };
         let g = gcd(num.abs(), den).max(1);
-        Rational { num: num / g, den: den / g }
+        Rational {
+            num: num / g,
+            den: den / g,
+        }
     }
 
     pub fn whole(n: i64) -> Self {
@@ -69,14 +72,20 @@ fn gcd(a: i64, b: i64) -> i64 {
 impl Add for Rational {
     type Output = Rational;
     fn add(self, other: Rational) -> Rational {
-        Rational::new(self.num * other.den + other.num * self.den, self.den * other.den)
+        Rational::new(
+            self.num * other.den + other.num * self.den,
+            self.den * other.den,
+        )
     }
 }
 
 impl Sub for Rational {
     type Output = Rational;
     fn sub(self, other: Rational) -> Rational {
-        Rational::new(self.num * other.den - other.num * self.den, self.den * other.den)
+        Rational::new(
+            self.num * other.den - other.num * self.den,
+            self.den * other.den,
+        )
     }
 }
 

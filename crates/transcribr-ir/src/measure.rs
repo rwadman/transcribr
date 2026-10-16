@@ -7,7 +7,10 @@ use crate::rational::Rational;
 #[derive(Error, Debug)]
 pub enum VoiceError {
     #[error("voice events sum to {actual}, but the measure length is {expected}")]
-    WrongLength { expected: Rational, actual: Rational },
+    WrongLength {
+        expected: Rational,
+        actual: Rational,
+    },
     #[error("event has zero or negative duration")]
     NonPositiveDuration,
     #[error("beam run is not contiguous: events at positions {0:?} share a beam id with a gap between them")]
@@ -36,7 +39,10 @@ impl Voice {
             total = total + duration;
         }
         if total != measure_length {
-            return Err(VoiceError::WrongLength { expected: measure_length, actual: total });
+            return Err(VoiceError::WrongLength {
+                expected: measure_length,
+                actual: total,
+            });
         }
         check_beam_contiguity(&events)?;
         Ok(Voice { events })
@@ -101,10 +107,7 @@ impl Measure {
     /// in the plan is expected to call `Voice::new` per voice ahead of time
     /// and fall back to a measure rest on failure; `Measure::new` itself
     /// never silently fixes anything.
-    pub fn new(
-        attributes: MeasureAttributes,
-        voices: Vec<Voice>,
-    ) -> Result<Self, MeasureError> {
+    pub fn new(attributes: MeasureAttributes, voices: Vec<Voice>) -> Result<Self, MeasureError> {
         if voices.is_empty() {
             return Err(MeasureError::NoVoices);
         }
@@ -117,7 +120,10 @@ impl Measure {
     pub fn rest(length: Rational, attributes: MeasureAttributes) -> Self {
         let voice = Voice::new(vec![Event::rest(length)], length)
             .expect("a single rest spanning the measure length is always valid");
-        Measure { attributes, voices: vec![voice] }
+        Measure {
+            attributes,
+            voices: vec![voice],
+        }
     }
 
     pub fn attributes(&self) -> &MeasureAttributes {
@@ -169,7 +175,10 @@ mod tests {
     #[test]
     fn measure_needs_at_least_one_voice() {
         let attrs = MeasureAttributes::default();
-        assert!(matches!(Measure::new(attrs, vec![]), Err(MeasureError::NoVoices)));
+        assert!(matches!(
+            Measure::new(attrs, vec![]),
+            Err(MeasureError::NoVoices)
+        ));
     }
 
     #[test]
@@ -177,13 +186,25 @@ mod tests {
         let pitch = Pitch::new(Step::C, 0, 4).unwrap();
         let mut registry = crate::SpanRegistry::new();
         let beam = registry.open();
-        let beamed = |id| {
-            match Event::note(pitch, Rational::EIGHTH) {
-                Event::Chord { notes, duration, slur_starts, slur_stops, tuplet_start, tuplet_stop, .. } => {
-                    Event::Chord { notes, duration, slur_starts, slur_stops, tuplet_start, tuplet_stop, beam_id: id }
-                }
-                _ => unreachable!(),
-            }
+        let beamed = |id| match Event::note(pitch, Rational::EIGHTH) {
+            Event::Chord {
+                notes,
+                duration,
+                slur_starts,
+                slur_stops,
+                tuplet_start,
+                tuplet_stop,
+                ..
+            } => Event::Chord {
+                notes,
+                duration,
+                slur_starts,
+                slur_stops,
+                tuplet_start,
+                tuplet_stop,
+                beam_id: id,
+            },
+            _ => unreachable!(),
         };
         let events = vec![
             beamed(Some(beam)),

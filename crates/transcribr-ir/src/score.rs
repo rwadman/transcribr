@@ -12,7 +12,12 @@ pub enum ScoreError {
         "part {part_index} ({part_name}) has {actual} measures, but part 0 has {expected}; \
          every part in a score must have the same measure count"
     )]
-    MismatchedMeasureCount { part_index: usize, part_name: String, expected: usize, actual: usize },
+    MismatchedMeasureCount {
+        part_index: usize,
+        part_name: String,
+        expected: usize,
+        actual: usize,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -54,7 +59,12 @@ impl Score {
 /// given key and time signature stated once on the first measure. Used
 /// both for `transcribr --empty` and as the fallback when verification
 /// of real output fails.
-pub fn skeleton(part_names: &[String], measure_count: usize, key: Key, time: Time) -> Result<Score, ScoreError> {
+pub fn skeleton(
+    part_names: &[String],
+    measure_count: usize,
+    key: Key,
+    time: Time,
+) -> Result<Score, ScoreError> {
     let length = time.measure_length();
     let parts = part_names
         .iter()
@@ -63,7 +73,11 @@ pub fn skeleton(part_names: &[String], measure_count: usize, key: Key, time: Tim
             let measures = (0..measure_count)
                 .map(|i| {
                     let attrs = if i == 0 {
-                        MeasureAttributes { clef: None, key: Some(key), time: Some(time) }
+                        MeasureAttributes {
+                            clef: None,
+                            key: Some(key),
+                            time: Some(time),
+                        }
                     } else {
                         MeasureAttributes::default()
                     };
@@ -85,7 +99,11 @@ mod tests {
 
     #[test]
     fn skeleton_has_requested_shape() {
-        let names = vec!["Flute".to_string(), "Clarinet".to_string(), "Bassoon".to_string()];
+        let names = vec![
+            "Flute".to_string(),
+            "Clarinet".to_string(),
+            "Bassoon".to_string(),
+        ];
         let score = skeleton(&names, 16, Key::c_major(), Time::new(4, 4).unwrap()).unwrap();
         assert_eq!(score.parts().len(), 3);
         assert_eq!(score.measure_count(), 16);
@@ -98,7 +116,14 @@ mod tests {
     fn mismatched_measure_counts_rejected() {
         let a = {
             let b = crate::PartBuilder::new();
-            b.finish("A", vec![crate::Measure::rest(Rational::WHOLE, MeasureAttributes::default())]).unwrap()
+            b.finish(
+                "A",
+                vec![crate::Measure::rest(
+                    Rational::WHOLE,
+                    MeasureAttributes::default(),
+                )],
+            )
+            .unwrap()
         };
         let c = {
             let b = crate::PartBuilder::new();
@@ -111,6 +136,9 @@ mod tests {
             )
             .unwrap()
         };
-        assert!(matches!(Score::new(vec![a, c]), Err(ScoreError::MismatchedMeasureCount { .. })));
+        assert!(matches!(
+            Score::new(vec![a, c]),
+            Err(ScoreError::MismatchedMeasureCount { .. })
+        ));
     }
 }

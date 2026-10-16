@@ -15,7 +15,13 @@ pub enum CheckError {
     #[error("could not parse XML: {0}")]
     Malformed(String),
     #[error("part {part_id} measure {measure_number} voice {voice} totals {actual} ticks, expected {expected}")]
-    VoiceLengthMismatch { part_id: String, measure_number: String, voice: String, expected: i64, actual: i64 },
+    VoiceLengthMismatch {
+        part_id: String,
+        measure_number: String,
+        voice: String,
+        expected: i64,
+        actual: i64,
+    },
     #[error("{0} tie(s) started but never stopped")]
     UnclosedTies(usize),
     #[error("tie stopped without a matching start, in part {0} measure {1}")]
@@ -49,7 +55,10 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
     let mut text_buf = String::new();
 
     loop {
-        match reader.read_event().map_err(|e| CheckError::Malformed(e.to_string()))? {
+        match reader
+            .read_event()
+            .map_err(|e| CheckError::Malformed(e.to_string()))?
+        {
             Event::Eof => break,
 
             Event::Start(e) => {
@@ -108,7 +117,10 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
             }
 
             Event::Text(t) => {
-                text_buf.push_str(&t.unescape().map_err(|e| CheckError::Malformed(e.to_string()))?);
+                text_buf.push_str(
+                    &t.unescape()
+                        .map_err(|e| CheckError::Malformed(e.to_string()))?,
+                );
             }
 
             Event::End(e) => {
@@ -118,8 +130,10 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                         divisions = text_buf.trim().parse().ok();
                     }
                     "beats" => {
-                        let beats: i64 =
-                            text_buf.trim().parse().map_err(|_| CheckError::Malformed("bad beats".into()))?;
+                        let beats: i64 = text_buf
+                            .trim()
+                            .parse()
+                            .map_err(|_| CheckError::Malformed("bad beats".into()))?;
                         time = Some((beats, time.map(|(_, bt)| bt).unwrap_or(4)));
                     }
                     "beat-type" => {
@@ -130,10 +144,9 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                         time = Some((time.map(|(b, _)| b).unwrap_or(4), beat_type));
                     }
                     "duration" if in_note.is_some() => {
-                        let value: i64 = text_buf
-                            .trim()
-                            .parse()
-                            .map_err(|_| CheckError::Malformed(format!("bad duration {text_buf:?}")))?;
+                        let value: i64 = text_buf.trim().parse().map_err(|_| {
+                            CheckError::Malformed(format!("bad duration {text_buf:?}"))
+                        })?;
                         if let Some(note) = in_note.as_mut() {
                             note.duration = Some(value);
                         }
