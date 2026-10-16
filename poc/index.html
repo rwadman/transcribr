@@ -1,0 +1,1397 @@
+<title>transcribr POC</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bodoni+Moda:opsz,wght@6..96,600;6..96,700&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: an engraver's workbench. The scanned page with detection overlays on the left; a rail on the right with pipeline, measures, verification and export. */
+:root {
+  --bg: #F2F3F6;
+  --surface: #FFFFFF;
+  --ink: #171A21;
+  --muted: #5A6170;
+  --rule: #D9DCE4;
+  --accent: #2A45C4;
+  --accent-ink: #FFFFFF;
+  --ok: #2B7A4B;   --ok-bg: #E2F0E7;
+  --warn: #9A620E; --warn-bg: #F7ECD6;
+  --bad: #BF2F2A;  --bad-bg: #F8E1DF;
+  --none: #6E7480; --none-bg: #E9EBEF;
+  --code-bg: #F6F7F9;
+  --f-display: "Bodoni Moda", "Didot", "Bodoni 72", Georgia, serif;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #111318; --surface: #191C23; --ink: #E6E8ED; --muted: #9AA0AD; --rule: #2B303A;
+    --accent: #8197FF; --accent-ink: #0E1220;
+    --ok: #63C38D; --ok-bg: #18301F; --warn: #E3B25A; --warn-bg: #33270F;
+    --bad: #F27A72; --bad-bg: #3A1A18; --none: #8D93A0; --none-bg: #242831;
+    --code-bg: #14171D;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #111318; --surface: #191C23; --ink: #E6E8ED; --muted: #9AA0AD; --rule: #2B303A;
+  --accent: #8197FF; --accent-ink: #0E1220;
+  --ok: #63C38D; --ok-bg: #18301F; --warn: #E3B25A; --warn-bg: #33270F;
+  --bad: #F27A72; --bad-bg: #3A1A18; --none: #8D93A0; --none-bg: #242831;
+  --code-bg: #14171D;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  background: var(--bg); color: var(--ink);
+  font-family: var(--f-body); font-size: 15px; line-height: 1.5;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 20px 48px;
+}
+.wrap { max-width: 1480px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+.top { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 24px; padding-bottom: 14px; border-bottom: 1px solid var(--rule); }
+.brand { display: flex; flex-direction: column; gap: 4px; }
+.brand h1 { font-family: var(--f-display); font-weight: 700; font-size: 2.3rem; line-height: 1; margin: 0; letter-spacing: -0.01em; }
+.eyebrow { font-family: var(--f-mono); font-size: 0.7rem; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.lede { margin: 0; max-width: 72ch; color: var(--muted); text-wrap: pretty; }
+.btn {
+  font: inherit; font-size: 0.88rem; font-weight: 500; line-height: 1.2;
+  border: 1px solid var(--rule); background: var(--surface); color: var(--ink);
+  padding: 0.5rem 0.85rem; border-radius: 6px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 0.4rem; white-space: nowrap;
+}
+.btn:hover { border-color: var(--accent); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.btn[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.app { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 24px; align-items: start; }
+@media (max-width: 1000px) { .app { grid-template-columns: minmax(0, 1fr); } }
+
+/* viewer */
+.viewer { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; font-size: 0.85rem; }
+.toolbar label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.toolbar select { font: inherit; padding: 0.25rem 0.4rem; border-radius: 5px; border: 1px solid var(--rule); background: var(--surface); color: var(--ink); }
+.toolbar .sep { width: 1px; height: 18px; background: var(--rule); }
+.key { width: 14px; height: 3px; border-radius: 1px; display: inline-block; }
+.pages { display: flex; flex-wrap: wrap; gap: 6px; }
+.pages:empty { display: none; }
+.stage-wrap { position: relative; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 12px; }
+#view { display: block; width: 100%; height: auto; cursor: crosshair; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18); }
+.busy { position: absolute; inset: 12px; display: grid; place-items: center; background: color-mix(in srgb, var(--surface) 70%, transparent); font-family: var(--f-mono); font-size: 0.85rem; color: var(--muted); }
+.hint { margin: 0; font-size: 0.82rem; color: var(--muted); }
+
+/* rail */
+.rail { display: flex; flex-direction: column; gap: 22px; min-width: 0; }
+.rail h2 { font-family: var(--f-mono); font-size: 0.7rem; font-weight: 500; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
+.summary { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 16px; display: flex; flex-direction: column; gap: 8px; border-top: 4px solid var(--state, var(--none)); }
+.summary h3 { font-family: var(--f-display); font-size: 1.45rem; font-weight: 600; margin: 0; line-height: 1.15; text-wrap: balance; }
+.summary p { margin: 0; font-size: 0.88rem; color: var(--muted); }
+.summary .stats { font-family: var(--f-mono); font-size: 0.8rem; color: var(--ink); font-variant-numeric: tabular-nums; }
+.stages { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.stages li { display: grid; grid-template-columns: 1.6rem minmax(0, 1fr) auto; gap: 2px 8px; padding: 6px 0; border-bottom: 1px solid var(--rule); font-size: 0.85rem; }
+.stages li:last-child { border-bottom: 0; }
+.stages .n { font-family: var(--f-mono); color: var(--muted); font-size: 0.78rem; padding-top: 1px; }
+.stages .name { font-weight: 500; }
+.stages .d { grid-column: 2 / 3; color: var(--muted); font-size: 0.8rem; }
+.stages .ms { font-family: var(--f-mono); font-size: 0.75rem; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 0.78rem; color: var(--muted); margin-bottom: 8px; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend i { width: 10px; height: 10px; border-radius: 2px; display: inline-block; border: 1px solid var(--c); background: var(--b); }
+.mgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(36px, 1fr)); gap: 4px; }
+.mchip {
+  font: 500 0.78rem/1 var(--f-mono); font-variant-numeric: tabular-nums;
+  padding: 7px 0; border-radius: 4px; cursor: pointer; text-align: center;
+  color: var(--c); background: var(--b); border: 1px solid transparent;
+}
+.mchip[aria-pressed="true"] { border-color: var(--c); box-shadow: inset 0 0 0 1px var(--c); }
+.s-ok { --c: var(--ok); --b: var(--ok-bg); }
+.s-warn { --c: var(--warn); --b: var(--warn-bg); }
+.s-bad { --c: var(--bad); --b: var(--bad-bg); }
+.s-none { --c: var(--none); --b: var(--none-bg); }
+.detail { margin-top: 12px; padding: 12px 14px; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; display: flex; flex-direction: column; gap: 10px; font-size: 0.86rem; }
+.detail h3 { margin: 0; font-size: 0.95rem; font-weight: 600; }
+.detail .sub { color: var(--muted); font-size: 0.8rem; }
+.voice { display: flex; flex-direction: column; gap: 3px; }
+.voice .head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.pill { font: 500 0.7rem/1 var(--f-mono); letter-spacing: 0.04em; text-transform: uppercase; padding: 4px 6px; border-radius: 3px; color: var(--c); background: var(--b); }
+.voice p { margin: 0; color: var(--muted); }
+.mono { font-family: var(--f-mono); font-size: 0.8rem; color: var(--ink); overflow-wrap: anywhere; }
+.checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 0.85rem; }
+.checks li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; }
+.checks .ic { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 0.7rem; font-weight: 700; color: var(--c); background: var(--b); }
+.checks small { display: block; color: var(--muted); font-size: 0.78rem; overflow-wrap: anywhere; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; }
+.small { font-size: 0.8rem; color: var(--muted); margin: 8px 0 0; }
+details { margin-top: 10px; }
+summary { cursor: pointer; font-size: 0.85rem; color: var(--accent); }
+pre#xml { margin: 8px 0 0; max-height: 380px; overflow: auto; background: var(--code-bg); border: 1px solid var(--rule); border-radius: 6px; padding: 10px; font: 0.72rem/1.45 var(--f-mono); color: var(--ink); white-space: pre; }
+.assume { font-size: 0.8rem; color: var(--muted); margin: 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: 2px; }
+@media (prefers-reduced-motion: no-preference) { .mchip, .btn { transition: border-color 0.12s, box-shadow 0.12s; } }
+</style>
+
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <span class="eyebrow">Sheet music → MusicXML · proof of concept</span>
+      <h1>transcribr</h1>
+    </div>
+    <div class="actions">
+      <label class="btn primary" for="file">Open PDF or image</label>
+      <input id="file" type="file" accept="application/pdf,image/png,image/jpeg,image/webp,image/gif,image/bmp" hidden>
+      <button id="sample-melody" class="btn" aria-pressed="true">Sample: melody</button>
+      <button id="sample-piano" class="btn" aria-pressed="false">Sample: piano</button>
+    </div>
+  </header>
+  <p class="lede">Runs the planned transcribr pipeline in your browser. It finds staves, barlines and filled noteheads, repairs every measure so its rhythm adds up, writes MusicXML, and checks the written file before offering it. If the check fails, you get a skeleton score instead of a broken one. Files never leave this device.</p>
+
+  <main class="app">
+    <section class="viewer" aria-label="Page view">
+      <div class="toolbar">
+        <div id="pages" class="pages"></div>
+        <label>Image
+          <select id="base">
+            <option value="scan">Scan</option>
+            <option value="bin">Binarized</option>
+            <option value="clean">Staff lines removed</option>
+          </select>
+        </label>
+        <span class="sep" aria-hidden="true"></span>
+        <label><input type="checkbox" id="l-staves" checked> <i class="key" style="background:#2A45C4"></i> Staves</label>
+        <label><input type="checkbox" id="l-bars" checked> <i class="key" style="background:#B0249A"></i> Barlines</label>
+        <label><input type="checkbox" id="l-heads" checked> <i class="key" style="background:#0E8A7C"></i> Noteheads</label>
+        <label><input type="checkbox" id="l-measures" checked> Measures</label>
+        <span class="sep" aria-hidden="true"></span>
+        <label>Staves per system
+          <select id="sps">
+            <option value="auto">Auto</option>
+            <option value="1">1</option>
+            <option value="2">2 (grand staff)</option>
+          </select>
+        </label>
+        <label title="Makes the MusicXML writer drop a note in one measure, to show the verifier catching it"><input type="checkbox" id="bug"> Simulate a writer bug</label>
+      </div>
+      <div class="stage-wrap">
+        <canvas id="view" width="1400" height="1980" aria-label="Score page with detection overlays"></canvas>
+        <div id="busy" class="busy" hidden>Analyzing…</div>
+      </div>
+      <p class="hint">Click a measure on the page or in the list to see how it was read.</p>
+    </section>
+
+    <aside class="rail">
+      <section id="summary" class="summary" aria-live="polite"></section>
+
+      <section>
+        <h2>Pipeline</h2>
+        <ol id="stages" class="stages"></ol>
+      </section>
+
+      <section>
+        <h2>Measures</h2>
+        <div class="legend">
+          <span class="s-ok"><i></i>As read</span>
+          <span class="s-warn"><i></i>Adjusted</span>
+          <span class="s-bad"><i></i>Replaced by rest</span>
+          <span class="s-none"><i></i>Empty</span>
+        </div>
+        <div id="mgrid" class="mgrid"></div>
+        <div id="detail" class="detail" hidden></div>
+      </section>
+
+      <section>
+        <h2>Verification of the written file</h2>
+        <ul id="checks" class="checks"></ul>
+      </section>
+
+      <section>
+        <h2>Export</h2>
+        <div class="row">
+          <button id="save" class="btn primary">Save .musicxml</button>
+          <button id="copy" class="btn">Copy XML</button>
+        </div>
+        <p id="export-note" class="small">Open the file in MuseScore with File → Open.</p>
+        <details id="xml-details">
+          <summary>Show MusicXML</summary>
+          <pre id="xml"></pre>
+        </details>
+      </section>
+
+      <section>
+        <h2>What the POC assumes</h2>
+        <ul class="assume">
+          <li>Treble clef, plus bass clef on the lower staff of a grand staff</li>
+          <li>4/4 time, C major, no accidentals</li>
+          <li>Only filled noteheads are found, so half and whole notes are missed</li>
+          <li>Every note is a quarter or an eighth; the measure count decides which</li>
+          <li>Clefs and signatures occupy the first 5 staff spaces of each staff</li>
+        </ul>
+      </section>
+    </aside>
+  </main>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+
+<!-- Core: pure pipeline functions, no DOM access except the verifier's XML parser. -->
+<script id="core">
+const TCore = (() => {
+  'use strict';
+
+  const STEPS = 'CDEFGAB';
+  // base = diatonic index (octave*7 + step) of the bottom staff line
+  const CLEFS = {
+    G: { sign: 'G', line: 2, base: 30, name: 'treble' },  // bottom line E4
+    F: { sign: 'F', line: 4, base: 18, name: 'bass' },    // bottom line G2
+  };
+  const DIVISIONS = 2;                  // divisions per quarter note
+  const MEASURE_LEN = 4 * DIVISIONS;    // 4/4
+  const NOTE_TYPES = { 1: 'eighth', 2: 'quarter', 4: 'half', 8: 'whole' };
+  const SEVERITY = { ok: 0, empty: 1, missing: 1, padded: 2, reinterpreted: 2, dropped: 3 };
+
+  // ---------- 1–2. image preparation ----------
+  function toGray(data, w, h) {
+    const g = new Uint8Array(w * h);
+    for (let i = 0, j = 0; i < g.length; i++, j += 4) {
+      const a = data[j + 3] / 255;
+      g[i] = Math.round((0.299 * data[j] + 0.587 * data[j + 1] + 0.114 * data[j + 2]) * a + 255 * (1 - a));
+    }
+    return g;
+  }
+
+  function otsu(g) {
+    const hist = new Uint32Array(256);
+    for (let i = 0; i < g.length; i++) hist[g[i]]++;
+    let sum = 0;
+    for (let i = 0; i < 256; i++) sum += i * hist[i];
+    let sumB = 0, wB = 0, best = -1, t = 128;
+    for (let i = 0; i < 256; i++) {
+      wB += hist[i];
+      if (!wB) continue;
+      const wF = g.length - wB;
+      if (!wF) break;
+      sumB += i * hist[i];
+      const v = wB * wF * (sumB / wB - (sum - sumB) / wF) ** 2;
+      if (v > best) { best = v; t = i; }
+    }
+    return t;
+  }
+
+  function binarize(g, t) {
+    const b = new Uint8Array(g.length);
+    for (let i = 0; i < g.length; i++) b[i] = g[i] <= t ? 1 : 0;
+    return b;
+  }
+
+  // ---------- 3. staff detection ----------
+  function findStaves(bin, w, h) {
+    const rows = new Uint32Array(h);
+    let max = 0;
+    for (let y = 0; y < h; y++) {
+      let c = 0;
+      for (let x = 0, o = y * w; x < w; x++) c += bin[o + x];
+      rows[y] = c;
+      if (c > max) max = c;
+    }
+    if (max < w * 0.15) return [];
+    const thr = max * 0.45;
+    const lines = [];
+    for (let y = 0; y < h;) {
+      if (rows[y] >= thr) {
+        const y0 = y;
+        while (y < h && rows[y] >= thr) y++;
+        lines.push({ y0, y1: y - 1, y: (y0 + y - 1) / 2 });
+      } else y++;
+    }
+    const staves = [];
+    for (let i = 0; i + 4 < lines.length;) {
+      const L = lines.slice(i, i + 5);
+      const gaps = [1, 2, 3, 4].map(k => L[k].y - L[k - 1].y);
+      const m = gaps.reduce((a, b) => a + b, 0) / 4;
+      if (m >= 5 && m <= 80 && gaps.every(g => Math.abs(g - m) <= Math.max(1.5, 0.2 * m))) {
+        const st = makeStaff(bin, w, L, m);
+        if (st) staves.push(st);
+        i += 5;
+      } else i++;
+    }
+    return staves;
+  }
+
+  function makeStaff(bin, w, L, space) {
+    // horizontal extent = longest run of columns where at least 4 of the 5 lines have ink
+    const runs = [];
+    let start = -1, last = -1;
+    for (let x = 0; x < w; x++) {
+      let c = 0;
+      for (const l of L) {
+        for (let y = l.y0; y <= l.y1; y++) if (bin[y * w + x]) { c++; break; }
+      }
+      if (c >= 4) {
+        if (start < 0 || x - last > 2) { if (start >= 0) runs.push([start, last]); start = x; }
+        last = x;
+      }
+    }
+    if (start >= 0) runs.push([start, last]);
+    if (!runs.length) return null;
+    const [x0, x1] = runs.reduce((a, b) => (b[1] - b[0] > a[1] - a[0] ? b : a));
+    if (x1 - x0 < space * 8) return null;
+    return {
+      lines: L.map(l => l.y), bands: L.map(l => [l.y0, l.y1]),
+      space, thick: L.reduce((a, l) => a + l.y1 - l.y0 + 1, 0) / 5,
+      x0, x1, top: L[0].y, bottom: L[4].y,
+    };
+  }
+
+  // ---------- 4. staff-line removal ----------
+  function removeStaffLines(bin, w, h, staves) {
+    const out = bin.slice();
+    let erased = 0;
+    for (const st of staves) {
+      for (const [y0, y1] of st.bands) {
+        const a = y0 - 1, b = y1 + 1;
+        if (a - 1 < 0 || b + 1 >= h) continue;
+        for (let x = st.x0; x <= st.x1; x++) {
+          // keep line pixels where a symbol crosses the line
+          if (bin[(a - 1) * w + x] || bin[(b + 1) * w + x]) continue;
+          for (let y = a; y <= b; y++) {
+            const i = y * w + x;
+            if (out[i]) { out[i] = 0; erased++; }
+          }
+        }
+      }
+    }
+    return { clean: out, erased };
+  }
+
+  // ---------- 5. notehead detection ----------
+  function integral(bin, w, h) {
+    const W = w + 1, I = new Uint32Array(W * (h + 1));
+    for (let y = 0; y < h; y++) {
+      let row = 0;
+      for (let x = 0; x < w; x++) {
+        row += bin[y * w + x];
+        I[(y + 1) * W + x + 1] = I[y * W + x + 1] + row;
+      }
+    }
+    return I;
+  }
+  const boxSum = (I, W, x0, y0, x1, y1) => I[y1 * W + x1] - I[y0 * W + x1] - I[y1 * W + x0] + I[y0 * W + x0];
+
+  // Filled noteheads survive erosion by a square about half a staff space wide;
+  // stems, staff lines, ledger lines, beams and hollow heads do not.
+  function detectNoteheads(clean, w, h, staves, headerSkip) {
+    const I = integral(clean, w, h), W = w + 1;
+    const heads = [];
+    staves.forEach((st, si) => {
+      const s = st.space, k = Math.max(3, Math.round(0.55 * s)), half = k >> 1;
+      const need = Math.floor(k * k * 0.97);
+      const ya = Math.max(half, Math.round(st.top - 3.5 * s)), yb = Math.min(h - k + half, Math.round(st.bottom + 3.5 * s));
+      const xa = Math.max(half, Math.round(st.x0 + headerSkip * s)), xb = Math.min(w - k + half, st.x1);
+      if (xb <= xa || yb <= ya) return;
+      const RW = xb - xa + 1, RH = yb - ya + 1, core = new Uint8Array(RW * RH);
+      for (let y = ya; y <= yb; y++) {
+        for (let x = xa; x <= xb; x++) {
+          const x0 = x - half, y0 = y - half;
+          if (boxSum(I, W, x0, y0, x0 + k, y0 + k) >= need) core[(y - ya) * RW + (x - xa)] = 1;
+        }
+      }
+      const mid = (st.top + st.bottom) / 2;
+      const stack = [];
+      for (let i = 0; i < core.length; i++) {
+        if (core[i] !== 1) continue;
+        let minx = Infinity, maxx = -1, miny = Infinity, maxy = -1, sx = 0, sy = 0, n = 0;
+        core[i] = 2; stack.push(i);
+        while (stack.length) {
+          const j = stack.pop(), x = j % RW, y = (j / RW) | 0;
+          if (x < minx) minx = x; if (x > maxx) maxx = x;
+          if (y < miny) miny = y; if (y > maxy) maxy = y;
+          sx += x; sy += y; n++;
+          if (x > 0 && core[j - 1] === 1) { core[j - 1] = 2; stack.push(j - 1); }
+          if (x < RW - 1 && core[j + 1] === 1) { core[j + 1] = 2; stack.push(j + 1); }
+          if (y > 0 && core[j - RW] === 1) { core[j - RW] = 2; stack.push(j - RW); }
+          if (y < RH - 1 && core[j + RW] === 1) { core[j + RW] = 2; stack.push(j + RW); }
+        }
+        const fw = maxx - minx + k, fh = maxy - miny + k;
+        if (fh < 0.6 * s || fh > 6 * s || fw < 0.8 * s || fw > 2.1 * s) continue;
+        // chord notes a third apart touch and merge into one tall blob: split it into stacked heads
+        const count = fh > 1.5 * s ? Math.round(fh / s) : 1;
+        const cx = xa + sx / n, topY = ya + miny - (k >> 1), hh = fh / count;
+        for (let c = 0; c < count; c++) {
+          const cy = count === 1 ? ya + sy / n : topY + (c + 0.5) * hh;
+          // the notehead belongs to the nearest staff; neighbours' search areas overlap
+          if (staves.some((o, oi) => oi !== si && Math.abs((o.top + o.bottom) / 2 - cy) < Math.abs(mid - cy))) continue;
+          const raw = (st.bottom - cy) / (s / 2), step = Math.round(raw);
+          heads.push({ staff: si, cx, cy, w: fw, h: hh, step, conf: Math.max(0, 1 - 2 * Math.abs(raw - step)) });
+        }
+      }
+    });
+    return heads;
+  }
+
+  // ---------- 6. systems, barlines, measures ----------
+  function staffConnected(bin, w, a, b) {
+    const ya = Math.round(a.top), yb = Math.round(b.bottom), H = yb - ya + 1;
+    const xa = Math.max(a.x0, b.x0) - 3, xb = Math.min(a.x1, b.x1) + 3;
+    for (let x = Math.max(0, xa); x <= Math.min(w - 1, xb); x++) {
+      let c = 0;
+      for (let y = ya; y <= yb; y++) c += bin[y * w + x];
+      if (c >= 0.95 * H) return true;
+    }
+    return false;
+  }
+
+  function groupSystems(bin, w, staves, mode) {
+    const idx = staves.map((_, i) => i);
+    const chunk = n => { const out = []; for (let i = 0; i < idx.length; i += n) out.push(idx.slice(i, i + n)); return out; };
+    if (mode === 1 || mode === 2) return { groups: chunk(mode), note: null };
+    const groups = [];
+    idx.forEach(i => {
+      const g = groups[groups.length - 1];
+      if (g && staffConnected(bin, w, staves[g[g.length - 1]], staves[i])) g.push(i); else groups.push([i]);
+    });
+    if (groups.some(g => g.length > 2)) {
+      return { groups: chunk(1), note: 'Found systems with more than 2 staves. The POC supports 1 or 2, so each staff was read separately.' };
+    }
+    return { groups, note: null };
+  }
+
+  function barlineCandidates(bin, w, st, heads, headerSkip) {
+    const s = st.space, ya = Math.round(st.top), yb = Math.round(st.bottom), H = yb - ya + 1;
+    const xs = [];
+    for (let x = Math.round(st.x0 + headerSkip * s); x <= st.x1; x++) {
+      let c = 0;
+      for (let y = ya; y <= yb; y++) c += bin[y * w + x];
+      if (c >= 0.92 * H) xs.push(x);
+    }
+    const groups = [];
+    for (const x of xs) {
+      const g = groups[groups.length - 1];
+      if (g && x - g.b <= 0.9 * s) g.b = x; else groups.push({ a: x, b: x });
+    }
+    return groups.map(g => (g.a + g.b) / 2)
+      .filter(x => x < st.x1 - s)                                   // the staff end is already a boundary
+      .filter(x => !heads.some(hd => Math.abs(hd.cx - x) < 1.2 * s)); // stems next to noteheads
+  }
+
+  function pitchFromStep(step, clef, conf) {
+    const idx = clef.base + step;
+    return { step: STEPS[((idx % 7) + 7) % 7], octave: Math.floor(idx / 7), conf };
+  }
+  const pitchName = p => p.step + p.octave;
+
+  function toChords(heads, s, clef) {
+    const chords = [];
+    for (const hd of heads) {
+      const last = chords[chords.length - 1];
+      if (last && hd.cx - last.x < 0.7 * s) last.heads.push(hd); else chords.push({ x: hd.cx, heads: [hd] });
+    }
+    return chords.map(c => {
+      const seen = new Set(), pitches = [];
+      for (const hd of c.heads.slice().sort((a, b) => a.step - b.step)) {
+        if (seen.has(hd.step)) continue;
+        seen.add(hd.step);
+        pitches.push(pitchFromStep(hd.step, clef, hd.conf));
+      }
+      return { x: c.x, pitches };
+    });
+  }
+
+  // ---------- 7. IR + sanitizer ----------
+  // A voice can only be built if its events fill the measure exactly.
+  function makeVoice(events, status, note, found) {
+    for (const e of events) {
+      if (!Number.isInteger(e.dur) || e.dur <= 0) throw new Error(`Invariant: event duration ${e.dur} is not a positive integer`);
+    }
+    const total = events.reduce((a, e) => a + e.dur, 0);
+    if (total !== MEASURE_LEN) throw new Error(`Invariant: voice lasts ${total} divisions, expected ${MEASURE_LEN}`);
+    return Object.freeze({ events: Object.freeze(events.slice()), status, note, found });
+  }
+
+  function makeMeasure(m) {
+    if (!m.voices.length) throw new Error('Invariant: measure without voices');
+    const worst = m.voices.reduce((a, v) => (SEVERITY[v.status] > SEVERITY[a.status] ? v : a));
+    return Object.freeze({ ...m, voices: Object.freeze(m.voices.slice()), status: worst.status });
+  }
+
+  const measureRest = () => ({ kind: 'rest', dur: MEASURE_LEN, measure: true });
+
+  // Rests that fill [pos, MEASURE_LEN), each aligned to its own length.
+  function restsFrom(pos) {
+    const out = [];
+    while (pos < MEASURE_LEN) {
+      const d = [4, 2, 1].find(d => d <= MEASURE_LEN - pos && pos % d === 0);
+      out.push({ kind: 'rest', dur: d, type: NOTE_TYPES[d] });
+      pos += d;
+    }
+    return out;
+  }
+
+  const noteEvent = (chord, dur) => ({ kind: 'note', dur, type: NOTE_TYPES[dur], pitches: chord.pitches });
+
+  // Total function: any input gives a valid voice. It may be wrong music, but never an invalid measure.
+  function sanitizeVoice(chords) {
+    if (chords === null) {
+      return makeVoice([measureRest()], 'missing', 'This staff was not found in the system. Filled with a measure rest.', []);
+    }
+    const kept = chords
+      .map(c => ({ ...c, pitches: c.pitches.filter(p => p.octave >= 1 && p.octave <= 8) }))
+      .filter(c => c.pitches.length);
+    const found = kept.map(c => c.pitches.map(pitchName).join('+'));
+    const n = kept.length;
+    if (n === 0) {
+      return makeVoice([measureRest()], 'empty', 'No filled noteheads found. Half and whole notes are not detected yet.', found);
+    }
+    if (n <= 4) {
+      const ev = [...kept.map(c => noteEvent(c, 2)), ...restsFrom(2 * n)];
+      return n === 4
+        ? makeVoice(ev, 'ok', '4 noteheads, read as quarter notes.', found)
+        : makeVoice(ev, 'padded', `${n} notehead${n > 1 ? 's' : ''} read as quarter notes, then padded with rests.`, found);
+    }
+    if (n <= 8) {
+      const ev = [...kept.map(c => noteEvent(c, 1)), ...restsFrom(n)];
+      return makeVoice(ev, 'reinterpreted', `${n} noteheads don't fit as quarters, so they were read as eighth notes${n < 8 ? ' and padded with rests' : ''}.`, found);
+    }
+    return makeVoice([measureRest()], 'dropped', `${n} noteheads don't fit 4/4 as quarters or eighths (tuplets or shorter notes?). Replaced with a measure rest.`, found);
+  }
+
+  function buildScore(pages, opts) {
+    const warnings = [];
+    const layouts = pages.map(p => groupSystems(p.bin, p.w, p.staves, opts.stavesPerSystem));
+    layouts.forEach(l => { if (l.note && !warnings.includes(l.note)) warnings.push(l.note); });
+    const nStaves = Math.max(1, ...layouts.flatMap(l => l.groups.map(g => g.length)));
+    const clefs = nStaves === 2 ? [CLEFS.G, CLEFS.F] : [CLEFS.G];
+    const measures = [], systems = [];
+
+    pages.forEach((p, pi) => layouts[pi].groups.forEach((grp, gi) => {
+      const sts = grp.map(i => p.staves[i]);
+      const s = sts.reduce((a, t) => a + t.space, 0) / sts.length;
+      const x0 = Math.min(...sts.map(t => t.x0)), x1 = Math.max(...sts.map(t => t.x1));
+      const headsBy = grp.map(i => p.heads.filter(hd => hd.staff === i));
+      const all = headsBy.flat();
+      let bars = barlineCandidates(p.bin, p.w, sts[0], all, opts.headerSkip);
+      for (let k = 1; k < sts.length; k++) {
+        const other = barlineCandidates(p.bin, p.w, sts[k], all, opts.headerSkip);
+        bars = bars.filter(x => other.some(o => Math.abs(o - x) < 0.6 * s));
+      }
+      const sys = { page: pi, index: systems.length, staves: grp, bars, x0, x1, top: sts[0].top, bottom: sts[sts.length - 1].bottom, space: s };
+      systems.push(sys);
+      const bounds = [x0, ...bars, x1];
+      for (let m = 0; m < bounds.length - 1; m++) {
+        const a = bounds[m], b = bounds[m + 1];
+        const voices = clefs.map((clef, si) => {
+          if (si >= sts.length) return sanitizeVoice(null);
+          const hs = headsBy[si].filter(hd => hd.cx >= a && hd.cx < b).sort((u, v) => u.cx - v.cx);
+          return sanitizeVoice(toChords(hs, s, clef));
+        });
+        measures.push(makeMeasure({
+          number: measures.length + 1, page: pi, system: sys.index,
+          newSystem: m === 0, newPage: m === 0 && gi === 0 && pi > 0,
+          box: { x0: a, x1: b, y0: sys.top - 1.6 * s, y1: sys.bottom + 1.6 * s },
+          voices,
+        }));
+      }
+    }));
+
+    if (!measures.length) {
+      warnings.push('No staves were found, so the score has a single empty measure.');
+      measures.push(makeMeasure({ number: 1, page: 0, system: -1, newSystem: true, newPage: false, box: null, voices: clefs.map(() => sanitizeVoice([])) }));
+    }
+    return { title: opts.title || 'Transcribed score', nStaves, clefs, measures, systems, warnings };
+  }
+
+  // The fallback: same parts, staves and measures, with every voice a measure rest.
+  function skeletonOf(score) {
+    return {
+      ...score, skeleton: true,
+      measures: score.measures.map(m => makeMeasure({ ...m, voices: m.voices.map(v => makeVoice([measureRest()], v.status, v.note, v.found)) })),
+    };
+  }
+
+  // ---------- 8. MusicXML writer ----------
+  const esc = s => String(s).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
+
+  function writeMusicXML(score, { injectBug = false, date = new Date().toISOString().slice(0, 10) } = {}) {
+    const out = [];
+    const multi = score.nStaves > 1;
+    out.push(
+      '<?xml version="1.0" encoding="UTF-8" standalone="no"?>',
+      '<!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">',
+      '<score-partwise version="4.0">',
+      `  <work><work-title>${esc(score.title)}</work-title></work>`,
+      `  <identification><encoding><software>transcribr POC</software><encoding-date>${date}</encoding-date></encoding></identification>`,
+      '  <part-list>',
+      `    <score-part id="P1"><part-name>${multi ? 'Piano' : 'Music'}</part-name></score-part>`,
+      '  </part-list>',
+      '  <part id="P1">',
+    );
+    // simulated bug: in one measure the writer forgets the last event of voice 1
+    let bugAt = -1;
+    if (injectBug) {
+      const cand = score.measures.map((m, i) => i).filter(i => score.measures[i].voices[0].events.length > 1);
+      bugAt = cand.find(i => i >= score.measures.length / 2) ?? cand[0] ?? -1;
+    }
+    score.measures.forEach((m, mi) => {
+      out.push(`    <measure number="${m.number}">`);
+      if (m.newPage) out.push('      <print new-page="yes"/>');
+      else if (m.newSystem && mi > 0) out.push('      <print new-system="yes"/>');
+      if (mi === 0) {
+        const clefXml = score.clefs.map((c, i) => `<clef${multi ? ` number="${i + 1}"` : ''}><sign>${c.sign}</sign><line>${c.line}</line></clef>`).join('');
+        out.push(`      <attributes><divisions>${DIVISIONS}</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time>${multi ? `<staves>${score.nStaves}</staves>` : ''}${clefXml}</attributes>`);
+      }
+      m.voices.forEach((v, vi) => {
+        const staff = multi ? vi + 1 : 0, voice = vi === 0 ? 1 : 5;
+        if (vi > 0) out.push(`      <backup><duration>${MEASURE_LEN}</duration></backup>`);
+        if (SEVERITY[v.status] >= 2) {
+          out.push(`      <direction placement="above"><direction-type><words color="#D0021B">?</words></direction-type>${staff ? `<staff>${staff}</staff>` : ''}</direction>`);
+        }
+        const events = mi === bugAt && vi === 0 ? v.events.slice(0, -1) : v.events;
+        for (const e of events) writeEvent(out, e, voice, staff);
+      });
+      if (mi === score.measures.length - 1) out.push('      <barline location="right"><bar-style>light-heavy</bar-style></barline>');
+      out.push('    </measure>');
+    });
+    out.push('  </part>', '</score-partwise>', '');
+    return out.join('\n');
+  }
+
+  function writeEvent(out, e, voice, staff) {
+    const st = staff ? `<staff>${staff}</staff>` : '';
+    if (e.kind === 'rest') {
+      out.push(e.measure
+        ? `      <note><rest measure="yes"/><duration>${e.dur}</duration><voice>${voice}</voice>${st}</note>`
+        : `      <note><rest/><duration>${e.dur}</duration><voice>${voice}</voice><type>${e.type}</type>${st}</note>`);
+      return;
+    }
+    e.pitches.forEach((p, i) => {
+      const color = p.conf < 0.5 ? ' color="#D0021B"' : '';
+      out.push(`      <note${color}>${i ? '<chord/>' : ''}<pitch><step>${p.step}</step><octave>${p.octave}</octave></pitch><duration>${e.dur}</duration><voice>${voice}</voice><type>${e.type}</type>${st}</note>`);
+    });
+  }
+
+  // ---------- 9. independent verifier (reads the bytes back) ----------
+  const NOTE_ORDER = ['grace', 'cue', 'chord', 'pitch', 'duration', 'tie', 'instrument', 'footnote', 'level', 'voice', 'type', 'dot',
+    'accidental', 'time-modification', 'stem', 'notehead', 'notehead-text', 'staff', 'beam', 'notations', 'lyric', 'play', 'listen'];
+  const noteRank = n => NOTE_ORDER.indexOf(n === 'rest' || n === 'unpitched' ? 'pitch' : n);
+
+  function checkMusicXML(xml) {
+    const results = [];
+    const add = (ok, label, issues = []) => results.push({ ok, label, detail: issues.slice(0, 3).join('; ') + (issues.length > 3 ? ` (+${issues.length - 3} more)` : '') });
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    const perr = doc.getElementsByTagName('parsererror')[0];
+    if (perr) {
+      add(false, 'Well-formed XML', [perr.textContent.trim().slice(0, 160)]);
+      return { ok: false, results, stats: null };
+    }
+    add(true, 'Well-formed XML');
+    const root = doc.documentElement;
+    add(root.nodeName === 'score-partwise' && root.getAttribute('version') === '4.0', 'Root is score-partwise, version 4.0');
+
+    const kids = (el, name) => Array.from(el.children).filter(c => c.nodeName === name);
+    const declared = Array.from(doc.querySelectorAll('part-list > score-part')).map(p => p.getAttribute('id'));
+    const parts = kids(root, 'part');
+    add(parts.length > 0 && parts.length === declared.length && parts.every(p => declared.includes(p.getAttribute('id'))), 'Every part is declared in the part list');
+
+    const iss = { attr: [], num: [], order: [], dur: [], fill: [], pitch: [], tie: [] };
+    let notes = 0, rests = 0, measureCount = 0;
+    for (const part of parts) {
+      const ms = kids(part, 'measure');
+      if (!ms.length) iss.num.push(`part ${part.getAttribute('id')} has no measures`);
+      let divisions = null, beats = null, beatType = null;
+      const openTies = new Map();
+      ms.forEach((m, i) => {
+        measureCount++;
+        const label = `m${m.getAttribute('number')}`;
+        if (m.getAttribute('number') !== String(i + 1)) iss.num.push(`${label} at position ${i + 1}`);
+        let cursor = 0, maxCursor = 0, lastDur = null;
+        const voiceSum = new Map();
+        for (const el of m.children) {
+          const txt = (p, n) => p.getElementsByTagName(n)[0]?.textContent;
+          if (el.nodeName === 'attributes') {
+            if (txt(el, 'divisions')) divisions = Number(txt(el, 'divisions'));
+            if (txt(el, 'beats')) beats = Number(txt(el, 'beats'));
+            if (txt(el, 'beat-type')) beatType = Number(txt(el, 'beat-type'));
+          } else if (el.nodeName === 'note') {
+            const ranks = Array.from(el.children).map(c => noteRank(c.nodeName));
+            if (ranks.some(r => r < 0) || ranks.some((r, k) => k && r < ranks[k - 1])) iss.order.push(label);
+            const dur = Number(txt(el, 'duration'));
+            if (!Number.isInteger(dur) || dur <= 0) { iss.dur.push(`${label}: duration "${txt(el, 'duration')}"`); continue; }
+            const isRest = !!el.getElementsByTagName('rest')[0];
+            isRest ? rests++ : notes++;
+            if (el.getElementsByTagName('chord')[0]) {
+              if (lastDur === null) iss.dur.push(`${label}: chord note without a note before it`);
+              else if (dur !== lastDur) iss.dur.push(`${label}: chord note duration differs`);
+            } else {
+              const v = txt(el, 'voice') || '1';
+              voiceSum.set(v, (voiceSum.get(v) || 0) + dur);
+              cursor += dur;
+              lastDur = dur;
+              maxCursor = Math.max(maxCursor, cursor);
+            }
+            const pitch = el.getElementsByTagName('pitch')[0];
+            if (pitch) {
+              const step = txt(pitch, 'step'), oct = Number(txt(pitch, 'octave'));
+              if (!/^[A-G]$/.test(step || '') || !Number.isInteger(oct) || oct < 0 || oct > 9) iss.pitch.push(`${label}: ${step}${txt(pitch, 'octave')}`);
+              for (const t of el.getElementsByTagName('tie')) {
+                const key = `${txt(el, 'voice')}:${step}${oct}`;
+                const n = openTies.get(key) || 0;
+                if (t.getAttribute('type') === 'start') openTies.set(key, n + 1);
+                else if (n > 0) openTies.set(key, n - 1);
+                else iss.tie.push(`${label}: tie stop without start`);
+              }
+            }
+          } else if (el.nodeName === 'backup' || el.nodeName === 'forward') {
+            const dur = Number(txt(el, 'duration'));
+            if (!Number.isInteger(dur) || dur <= 0) { iss.dur.push(`${label}: ${el.nodeName} duration`); continue; }
+            cursor += el.nodeName === 'backup' ? -dur : dur;
+            if (cursor < 0) iss.fill.push(`${label}: backup goes before the measure start`);
+            maxCursor = Math.max(maxCursor, cursor);
+            lastDur = null;
+          }
+        }
+        if (!divisions || !beats || !beatType) { iss.attr.push(label); return; }
+        const expected = beats * 4 * divisions / beatType;
+        if (maxCursor !== expected) iss.fill.push(`${label}: lasts ${maxCursor} of ${expected} divisions`);
+        for (const [v, sum] of voiceSum) if (sum !== expected) iss.fill.push(`${label}, voice ${v}: ${sum} of ${expected} divisions`);
+      });
+      for (const [k, n] of openTies) if (n) iss.tie.push(`unclosed tie ${k}`);
+    }
+    add(!iss.attr.length, 'Divisions and time signature come first', iss.attr);
+    add(!iss.num.length, 'Measures numbered 1, 2, 3…', iss.num);
+    add(!iss.order.length, 'Note children in schema order', iss.order);
+    add(!iss.dur.length, 'Durations are positive and chords agree', iss.dur);
+    add(!iss.fill.length, 'Every voice fills its measure exactly', iss.fill);
+    add(!iss.pitch.length, 'Pitches are valid', iss.pitch);
+    add(!iss.tie.length, 'Every tie is closed', iss.tie);
+    return { ok: results.every(r => r.ok), results, stats: { measures: measureCount, notes, rests } };
+  }
+
+  // Verified export: never return bytes that failed the check.
+  function exportScore(score, opts, check = checkMusicXML) {
+    let xml = writeMusicXML(score, opts);
+    const first = check(xml);
+    if (first.ok) return { xml, check: first, fallback: false };
+    const sk = skeletonOf(score);
+    xml = writeMusicXML(sk, opts);
+    const second = check(xml);
+    if (second.ok) return { xml, check: second, fallback: true, failed: first, score: sk };
+    return { xml: null, check: second, fallback: true, failed: first, error: 'The full score and the skeleton both failed verification, so no file was produced.' };
+  }
+
+  // ---------- page analysis (stages 1–5) ----------
+  function analyzePage(imageData, opts) {
+    const t = {}, now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    const { width: w, height: h, data } = imageData;
+    let t0 = now();
+    const gray = toGray(data, w, h);
+    const threshold = otsu(gray);
+    const bin = binarize(gray, threshold);
+    t.binarize = now() - t0; t0 = now();
+    const staves = findStaves(bin, w, h);
+    t.staves = now() - t0; t0 = now();
+    const { clean, erased } = removeStaffLines(bin, w, h, staves);
+    t.lines = now() - t0; t0 = now();
+    const heads = detectNoteheads(clean, w, h, staves, opts.headerSkip);
+    t.heads = now() - t0;
+    return { w, h, threshold, bin, clean, erased, staves, heads, t };
+  }
+
+  // ---------- zip (stored, no compression) for the save capability ----------
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t;
+  })();
+  function crc32(b) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < b.length; i++) c = CRC_TABLE[(c ^ b[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function zipStore(files) {
+    const enc = new TextEncoder(), chunks = [], central = [];
+    const d = new Date();
+    const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+    const date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    let offset = 0;
+    for (const f of files) {
+      const name = enc.encode(f.name), data = f.data, crc = crc32(data);
+      const lh = new DataView(new ArrayBuffer(30));
+      [[0, 0x04034b50, 4], [4, 20, 2], [6, 0x0800, 2], [8, 0, 2], [10, time, 2], [12, date, 2], [14, crc, 4], [18, data.length, 4], [22, data.length, 4], [26, name.length, 2], [28, 0, 2]]
+        .forEach(([o, v, n]) => (n === 4 ? lh.setUint32(o, v, true) : lh.setUint16(o, v, true)));
+      chunks.push(new Uint8Array(lh.buffer), name, data);
+      const ch = new DataView(new ArrayBuffer(46));
+      [[0, 0x02014b50, 4], [4, 20, 2], [6, 20, 2], [8, 0x0800, 2], [10, 0, 2], [12, time, 2], [14, date, 2], [16, crc, 4], [20, data.length, 4], [24, data.length, 4],
+        [28, name.length, 2], [30, 0, 2], [32, 0, 2], [34, 0, 2], [36, 0, 2], [38, 0, 4], [42, offset, 4]]
+        .forEach(([o, v, n]) => (n === 4 ? ch.setUint32(o, v, true) : ch.setUint16(o, v, true)));
+      central.push(new Uint8Array(ch.buffer), name);
+      offset += 30 + name.length + data.length;
+    }
+    const cdSize = central.reduce((a, c) => a + c.length, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+    end.setUint32(12, cdSize, true); end.setUint32(16, offset, true);
+    const all = [...chunks, ...central, new Uint8Array(end.buffer)];
+    const out = new Uint8Array(all.reduce((a, c) => a + c.length, 0));
+    let p = 0;
+    for (const c of all) { out.set(c, p); p += c.length; }
+    return out;
+  }
+
+  return {
+    CLEFS, STEPS, SEVERITY, analyzePage, buildScore, sanitizeVoice, makeVoice, makeMeasure, writeMusicXML, checkMusicXML,
+    exportScore, skeletonOf, pitchName, zipStore,
+  };
+})();
+</script>
+
+<!-- Sample engravings, drawn on a canvas so the POC opens with something to read. -->
+<script>
+const Samples = (() => {
+  const MELODY = [
+    ['E4 q', 'E4 q', 'F4 q', 'G4 q'], ['G4 q', 'F4 q', 'E4 q', 'D4 q'], ['C4 q', 'C4 q', 'D4 q', 'E4 q'], ['E4 q', 'D4 q', 'D4 h'],
+    ['E4 q', 'E4 q', 'F4 q', 'G4 q'], ['G4 q', 'F4 q', 'E4 q', 'D4 q'], ['C4 q', 'C4 q', 'D4 q', 'E4 q'], ['D4 q', 'C4 q', 'C4 h'],
+    ['D4 q', 'D4 q', 'E4 q', 'C4 q'], ['D4 q', 'E4 e', 'F4 e', 'E4 q', 'C4 q'], ['D4 q', 'E4 e', 'F4 e', 'E4 q', 'D4 q'], ['C4 q', 'D4 q', 'G3 h'],
+    ['C4+E4+G4 q', 'D4+F4+A4 q', 'E4+G4+C5 q', 'C4+E4+G4 q'], ['E5 t', 'D5 t', 'C5 t', 'B4 t', 'A4 t', 'G4 t', 'F4 t', 'E4 t', 'D4 t', 'C4 q'],
+    ['E4 q', 'E4 q', 'F4 q', 'G4 q'], ['C4 w'],
+  ];
+  const TREBLE = [
+    ['G4 q', 'A4 q', 'B4 q', 'G4 q'], ['C5 q', 'B4 q', 'A4 h'], ['B4 q', 'C5 q', 'D5 q', 'B4 q'], ['C5 h', 'C5 h'],
+    ['E5 q', 'D5 q', 'C5 q', 'B4 q'], ['A4 e', 'B4 e', 'C5 e', 'D5 e', 'E5 q', 'C5 q'], ['D5 q', 'C5 q', 'B4 q', 'A4 q'], ['G4 h', 'G4 h'],
+    ['B4+D5 q', 'C5+E5 q', 'B4+D5 q', 'A4+C5 q'], ['G4 q', 'A4 q', 'B4 q', 'C5 q'], ['D5 q', 'B4 q', 'A4 q', 'B4 q'], ['G4 w'],
+  ];
+  const BASS = [
+    ['G2 q', 'D3 q', 'G3 q', 'D3 q'], ['C3 q', 'D3 q', 'D2 h'], ['G2 q', 'A2 q', 'B2 q', 'G2 q'], ['C3 q', 'E3 q', 'A2 q', 'D3 q'],
+    ['C3 q', 'G3 q', 'A2 q', 'E3 q'], ['F2 q', 'A2 q', 'C3 q', 'F2 q'], ['G2 q', 'A2 q', 'B2 q', 'C3 q'], ['D3 q', 'B2 q', 'G2 q', 'D3 q'],
+    ['G2+D3 q', 'C3+G3 q', 'G2+D3 q', 'D3 q'], ['E3 q', 'C3 q', 'G2 q', 'A2 q'], ['D3 q', 'D2 q', 'D3 q', 'D2 q'], ['G2+D3 w'],
+  ];
+  const DEFS = {
+    melody: { title: 'Ode to Joy', subtitle: 'Sample engraving for the transcribr POC · single staff', clefs: ['G'], parts: [MELODY] },
+    piano: { title: 'Little Chorale', subtitle: 'Sample engraving for the transcribr POC · grand staff', clefs: ['G', 'F'], parts: [TREBLE, BASS] },
+  };
+  const BEATS = { q: 1, h: 2, w: 4, e: 0.5, t: 1 / 3 };
+  const weight = d => Math.max(BEATS[d], 0.62);
+  const idxOf = n => Number(n[1]) * 7 + 'CDEFGAB'.indexOf(n[0]);
+
+  function rng(seed) {
+    return () => { seed |= 0; seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  }
+  const hline = (g, x0, x1, y, t = 2) => g.fillRect(Math.round(x0), Math.round(y) - (t >> 1), Math.round(x1 - x0), t);
+  const vline = (g, x, y0, y1, t = 2) => g.fillRect(Math.round(x - t / 2), Math.round(y0) - 1, t, Math.round(y1 - y0) + 2);
+
+  function head(g, x, y, s, filled, whole) {
+    g.save(); g.translate(x, y); g.rotate(whole ? 0 : -0.35);
+    g.beginPath(); g.ellipse(0, 0, whole ? 0.8 * s : 0.66 * s, 0.48 * s, 0, 0, Math.PI * 2);
+    if (filled) g.fill(); else { g.lineWidth = whole ? 3.4 : 2.6; g.stroke(); }
+    g.restore();
+  }
+
+  function treble(g, x, top, s) {
+    const b = top + 4 * s;
+    g.save(); g.lineWidth = 3; g.lineCap = 'round'; g.lineJoin = 'round';
+    g.beginPath();
+    g.moveTo(x - 0.4 * s, b + 1.4 * s);
+    g.quadraticCurveTo(x - 0.5 * s, b + 2.1 * s, x + 0.1 * s, b + 2.0 * s);
+    g.quadraticCurveTo(x + 0.55 * s, b + 1.8 * s, x + 0.25 * s, b + 0.4 * s);
+    g.lineTo(x - 0.1 * s, top - 0.6 * s);
+    g.quadraticCurveTo(x + 1.0 * s, top - 1.7 * s, x + 0.55 * s, top + 0.6 * s);
+    g.quadraticCurveTo(x - 1.3 * s, top + 2.2 * s, x - 0.95 * s, b - 1.1 * s);
+    g.bezierCurveTo(x - 0.6 * s, b + 0.25 * s, x + 1.15 * s, b + 0.1 * s, x + 1.05 * s, b - 1.0 * s);
+    g.bezierCurveTo(x + 0.95 * s, b - 2.0 * s, x - 0.3 * s, b - 1.9 * s, x - 0.2 * s, b - 1.0 * s);
+    g.stroke();
+    g.beginPath(); g.arc(x - 0.4 * s, b + 1.4 * s, 0.26 * s, 0, Math.PI * 2); g.fill();
+    g.restore();
+  }
+
+  function bass(g, x, top, s) {
+    g.save(); g.lineWidth = 3.2; g.lineCap = 'round';
+    g.beginPath(); g.arc(x, top + 1.1 * s, 0.32 * s, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.moveTo(x - 0.3 * s, top + 1.0 * s);
+    g.bezierCurveTo(x - 0.2 * s, top - 0.3 * s, x + 2.0 * s, top - 0.3 * s, x + 1.9 * s, top + 1.4 * s);
+    g.quadraticCurveTo(x + 1.7 * s, top + 3.0 * s, x - 0.4 * s, top + 3.9 * s);
+    g.stroke();
+    for (const dy of [0.5, 1.5]) { g.beginPath(); g.arc(x + 2.6 * s, top + dy * s, 0.18 * s, 0, Math.PI * 2); g.fill(); }
+    g.restore();
+  }
+
+  function timeSig(g, x, top, s) {
+    g.save(); g.font = `bold ${Math.round(2.3 * s)}px Georgia, serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('4', x, top + s + 1); g.fillText('4', x, top + 3 * s + 1);
+    g.restore();
+  }
+
+  function brace(g, x, y0, y1) {
+    const m = (y0 + y1) / 2;
+    g.save(); g.lineWidth = 4; g.lineCap = 'round';
+    g.beginPath(); g.moveTo(x + 8, y0); g.quadraticCurveTo(x - 6, y0 + 20, x + 2, m - 22); g.quadraticCurveTo(x + 6, m - 6, x - 6, m);
+    g.quadraticCurveTo(x + 6, m + 6, x + 2, m + 22); g.quadraticCurveTo(x - 6, y1 - 20, x + 8, y1); g.stroke();
+    g.restore();
+  }
+
+  function measure(g, evs, x0, x1, bottom, clef, s) {
+    const base = clef === 'G' ? 30 : 18;
+    const items = evs.map(str => { const [p, d] = str.split(' '); return { d, steps: p.split('+').map(n => idxOf(n) - base) }; });
+    const total = items.reduce((a, it) => a + weight(it.d), 0);
+    const pad = 1.3 * s;
+    let cum = 0;
+    for (const it of items) { it.x = x0 + pad + 0.7 * s + (cum / total) * (x1 - x0 - 2 * pad); cum += weight(it.d); }
+    const yOf = st => bottom - st * s / 2;
+    const rx = 0.66 * s;
+    // ledger lines and heads
+    for (const it of items) {
+      for (const st of it.steps) {
+        for (let l = -2; l >= st; l -= 2) hline(g, it.x - 0.95 * s, it.x + 0.95 * s, yOf(l));
+        for (let l = 10; l <= st; l += 2) hline(g, it.x - 0.95 * s, it.x + 0.95 * s, yOf(l));
+        head(g, it.x, yOf(st), s, ['q', 'e', 't'].includes(it.d), it.d === 'w');
+      }
+    }
+    // stems and beams
+    const groups = [];
+    items.forEach((it, i) => {
+      if (it.d === 'w') return;
+      const g0 = groups[groups.length - 1];
+      const size = it.d === 'e' ? 2 : it.d === 't' ? 3 : 1;
+      if (size > 1 && g0 && g0.d === it.d && g0.items.length < size) g0.items.push(it);
+      else groups.push({ d: it.d, items: [it] });
+    });
+    for (const grp of groups) {
+      const allSteps = grp.items.flatMap(it => it.steps);
+      const up = allSteps.reduce((a, b) => a + b, 0) / allSteps.length < 4;
+      const stemX = it => (up ? it.x + rx - 1 : it.x - rx + 1);
+      if (grp.items.length === 1) {
+        const it = grp.items[0];
+        const lo = yOf(Math.min(...it.steps)), hi = yOf(Math.max(...it.steps));
+        if (up) vline(g, stemX(it), hi - 3.5 * s, lo); else vline(g, stemX(it), hi, lo + 3.5 * s);
+        continue;
+      }
+      const beamT = Math.round(0.4 * s);
+      if (up) {
+        const tip = Math.round(Math.min(...grp.items.map(it => yOf(Math.max(...it.steps)) - 3.5 * s)));
+        for (const it of grp.items) vline(g, stemX(it), tip, yOf(Math.min(...it.steps)));
+        g.fillRect(Math.round(stemX(grp.items[0]) - 1), tip, Math.round(stemX(grp.items[grp.items.length - 1]) - stemX(grp.items[0]) + 2), beamT);
+        if (grp.d === 't') label3(g, (grp.items[0].x + grp.items[grp.items.length - 1].x) / 2 + rx, tip - 0.6 * s, s);
+      } else {
+        const tip = Math.round(Math.max(...grp.items.map(it => yOf(Math.min(...it.steps)) + 3.5 * s)));
+        for (const it of grp.items) vline(g, stemX(it), yOf(Math.max(...it.steps)), tip);
+        g.fillRect(Math.round(stemX(grp.items[0]) - 1), tip - beamT, Math.round(stemX(grp.items[grp.items.length - 1]) - stemX(grp.items[0]) + 2), beamT);
+        if (grp.d === 't') label3(g, (grp.items[0].x + grp.items[grp.items.length - 1].x) / 2 - rx, tip + 0.9 * s, s);
+      }
+    }
+  }
+  function label3(g, x, y, s) {
+    g.save(); g.font = `italic ${Math.round(0.95 * s)}px Georgia, serif`; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('3', x, y); g.restore();
+  }
+
+  function render(key) {
+    const def = DEFS[key], W = 1400, H = 1980, s = 16, perSystem = 4;
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#121212'; g.strokeStyle = '#121212';
+    g.textAlign = 'center';
+    g.font = 'bold 42px Georgia, serif'; g.fillText(def.title, W / 2, 140);
+    g.font = 'italic 19px Georgia, serif'; g.fillText(def.subtitle, W / 2, 178);
+    const left = 120, right = W - 110, grand = def.clefs.length === 2;
+    const staffGap = 7 * s, sysGap = grand ? 9 * s : 8 * s;
+    const n = def.parts[0].length, nSys = Math.ceil(n / perSystem);
+    let top = 280;
+    for (let si = 0; si < nSys; si++) {
+      const tops = def.clefs.map((_, k) => top + k * (4 * s + staffGap));
+      const sysTop = tops[0], sysBot = tops[tops.length - 1] + 4 * s;
+      for (const t of tops) for (let l = 0; l < 5; l++) hline(g, left, right, t + l * s);
+      if (grand) { vline(g, left + 1, sysTop, sysBot); brace(g, left - 24, sysTop, sysBot); }
+      def.clefs.forEach((cl, k) => (cl === 'G' ? treble(g, left + 1.7 * s, tops[k], s) : bass(g, left + 1.0 * s, tops[k], s)));
+      let header = 4.2 * s;
+      if (si === 0) { def.clefs.forEach((_, k) => timeSig(g, left + 4.6 * s, tops[k], s)); header = 6.4 * s; }
+      const mStart = left + header, mW = (right - mStart) / perSystem;
+      for (let mi = 0; mi < perSystem; mi++) {
+        const gm = si * perSystem + mi;
+        if (gm >= n) break;
+        const x0 = mStart + mi * mW, x1 = x0 + mW;
+        if (gm === n - 1) { vline(g, x1 - 10, sysTop, sysBot, 2); vline(g, x1 - 3, sysTop, sysBot, 6); }
+        else vline(g, x1, sysTop, sysBot, 2);
+        def.parts.forEach((part, k) => measure(g, part[gm], x0, x1, tops[k] + 4 * s, def.clefs[k], s));
+      }
+      top = sysBot + sysGap;
+    }
+    // a little scanner dust
+    const r = rng(7);
+    g.fillStyle = '#3A3A3A';
+    for (let i = 0; i < 900; i++) { const sz = r() < 0.8 ? 1 : 2; g.fillRect(Math.floor(r() * W), Math.floor(r() * H), sz, sz); }
+    return { canvas: c, title: def.title, stavesPerSystem: def.clefs.length };
+  }
+
+  return { render };
+})();
+</script>
+
+<!-- UI -->
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  // Overlays are drawn on the scanned page, which is always white paper, so they use fixed colors.
+  const OV = { staff: '#2A45C4', bar: '#B0249A', head: '#0E8A7C', ok: '#2B7A4B', warn: '#C27C0E', bad: '#C9302A', none: '#7A808C', sel: '#171A21' };
+  const STATUS_CLASS = { ok: 'ok', padded: 'warn', reinterpreted: 'warn', dropped: 'bad', empty: 'none', missing: 'none' };
+  const STATUS_LABEL = { ok: 'As read', padded: 'Padded', reinterpreted: 'Rhythm guessed', dropped: 'Replaced by rest', empty: 'Empty', missing: 'Missing staff' };
+  const HEADER_SKIP = 5;
+  const esc = s => String(s).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+
+  const state = {
+    pages: [],          // { canvas, a: analysis }
+    current: 0,
+    title: 'Ode to Joy',
+    fileBase: 'ode-to-joy',
+    sampleKey: 'melody',
+    score: null, result: null, buildMs: 0, writeMs: 0,
+    selected: null,
+    imgCache: new Map(),
+  };
+
+  // ---------- loading ----------
+  function loadSample(key) {
+    const smp = Samples.render(key);
+    state.sampleKey = key;
+    state.title = smp.title;
+    state.fileBase = smp.title.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    state.pages = [{ canvas: smp.canvas, a: null }];
+    $('sps').value = 'auto';
+    $('sample-melody').setAttribute('aria-pressed', key === 'melody');
+    $('sample-piano').setAttribute('aria-pressed', key === 'piano');
+    run();
+  }
+
+  async function loadFile(file) {
+    $('sample-melody').setAttribute('aria-pressed', 'false');
+    $('sample-piano').setAttribute('aria-pressed', 'false');
+    state.sampleKey = null;
+    state.title = file.name.replace(/\.[^.]+$/, '');
+    state.fileBase = state.title.replace(/[^\w.-]+/g, '-') || 'score';
+    setBusy('Reading ' + file.name + '…');
+    try {
+      if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
+        if (!window.pdfjsLib) throw new Error('The PDF reader could not be loaded. Check your connection, or open a PNG or JPEG instead.');
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+        const pages = [];
+        const count = Math.min(pdf.numPages, 8);
+        for (let i = 1; i <= count; i++) {
+          setBusy(`Rendering page ${i} of ${count}…`);
+          const page = await pdf.getPage(i);
+          const vp1 = page.getViewport({ scale: 1 });
+          const vp = page.getViewport({ scale: Math.min(4, 1600 / vp1.width) });
+          const c = document.createElement('canvas');
+          c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+          const g = c.getContext('2d');
+          g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, c.width, c.height);
+          await page.render({ canvasContext: g, viewport: vp }).promise;
+          pages.push({ canvas: c, a: null });
+        }
+        state.pages = pages;
+      } else {
+        const bmp = await createImageBitmap(file);
+        const scale = Math.min(1, 2400 / bmp.width);
+        const c = document.createElement('canvas');
+        c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+        const g = c.getContext('2d');
+        g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(bmp, 0, 0, c.width, c.height);
+        state.pages = [{ canvas: c, a: null }];
+      }
+      run();
+    } catch (err) {
+      setBusy(null);
+      renderSummaryError(err.message || String(err));
+    }
+  }
+
+  // ---------- pipeline ----------
+  function setBusy(msg) { $('busy').hidden = !msg; if (msg) $('busy').textContent = msg; }
+
+  function run() {
+    setBusy('Analyzing…');
+    setTimeout(() => {
+      try {
+        for (const p of state.pages) {
+          if (!p.a) {
+            const g = p.canvas.getContext('2d');
+            p.a = TCore.analyzePage(g.getImageData(0, 0, p.canvas.width, p.canvas.height), { headerSkip: HEADER_SKIP });
+          }
+        }
+        rebuild();
+      } catch (err) {
+        renderSummaryError('Analysis failed: ' + (err.message || err));
+      }
+      setBusy(null);
+    }, 20);
+  }
+
+  function rebuild() {
+    const sps = $('sps').value === 'auto' ? 'auto' : Number($('sps').value);
+    let t0 = performance.now();
+    state.score = TCore.buildScore(state.pages.map(p => p.a), { stavesPerSystem: sps, headerSkip: HEADER_SKIP, title: state.title });
+    state.buildMs = performance.now() - t0;
+    t0 = performance.now();
+    state.result = TCore.exportScore(state.score, { injectBug: $('bug').checked });
+    state.writeMs = performance.now() - t0;
+    state.imgCache.clear();
+    if (state.current >= state.pages.length) state.current = 0;
+    if (state.selected && state.selected > state.score.measures.length) state.selected = null;
+    renderAll();
+  }
+
+  // ---------- rendering ----------
+  function renderAll() {
+    renderPages(); drawPage(); renderSummary(); renderStages(); renderMeasures(); renderDetail(); renderChecks(); renderExport();
+  }
+
+  function renderPages() {
+    const el = $('pages');
+    if (state.pages.length < 2) { el.innerHTML = ''; return; }
+    el.innerHTML = state.pages.map((_, i) => `<button class="btn" data-page="${i}" aria-pressed="${i === state.current}">Page ${i + 1}</button>`).join('');
+  }
+
+  function baseImage(p, mode) {
+    if (mode === 'scan') return p.canvas;
+    const key = state.current + mode;
+    if (state.imgCache.has(key)) return state.imgCache.get(key);
+    const src = mode === 'bin' ? p.a.bin : p.a.clean;
+    const c = document.createElement('canvas'); c.width = p.a.w; c.height = p.a.h;
+    const g = c.getContext('2d'), img = g.createImageData(p.a.w, p.a.h);
+    for (let i = 0, j = 0; i < src.length; i++, j += 4) { const v = src[i] ? 18 : 255; img.data[j] = img.data[j + 1] = img.data[j + 2] = v; img.data[j + 3] = 255; }
+    g.putImageData(img, 0, 0);
+    state.imgCache.set(key, c);
+    return c;
+  }
+
+  function drawPage() {
+    const p = state.pages[state.current];
+    const cv = $('view');
+    if (!p || !p.a) return;
+    cv.width = p.a.w; cv.height = p.a.h;
+    const g = cv.getContext('2d');
+    g.drawImage(baseImage(p, $('base').value), 0, 0);
+    const lw = Math.max(1.5, p.a.w / 900);
+    const ms = state.score.measures.filter(m => m.page === state.current && m.box);
+
+    if ($('l-measures').checked) {
+      for (const m of ms) {
+        const cls = STATUS_CLASS[state.result.fallback ? 'empty' : m.status];
+        const col = OV[cls];
+        const b = m.box;
+        g.globalAlpha = 0.13; g.fillStyle = col; g.fillRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0);
+        g.globalAlpha = 1;
+        const sys = state.score.systems[m.system];
+        g.font = `600 ${Math.round(sys.space * 0.9)}px "IBM Plex Mono", monospace`;
+        g.fillStyle = col; g.textAlign = 'left'; g.textBaseline = 'bottom';
+        g.fillText(String(m.number), b.x0 + 4, b.y0 - 2);
+        if (m.number === state.selected) {
+          g.strokeStyle = OV.sel; g.lineWidth = lw * 2; g.setLineDash([lw * 5, lw * 3]);
+          g.strokeRect(b.x0 + lw, b.y0, b.x1 - b.x0 - 2 * lw, b.y1 - b.y0);
+          g.setLineDash([]);
+        }
+      }
+    }
+    if ($('l-staves').checked) {
+      g.strokeStyle = OV.staff; g.lineWidth = lw; g.globalAlpha = 0.85;
+      for (const st of p.a.staves) for (const y of st.lines) { g.beginPath(); g.moveTo(st.x0, y); g.lineTo(st.x1, y); g.stroke(); }
+      g.globalAlpha = 1;
+    }
+    if ($('l-bars').checked) {
+      g.strokeStyle = OV.bar; g.lineWidth = lw * 2.5;
+      for (const sys of state.score.systems.filter(s => s.page === state.current)) {
+        for (const x of [sys.x0, ...sys.bars, sys.x1]) { g.beginPath(); g.moveTo(x, sys.top - sys.space * 0.8); g.lineTo(x, sys.bottom + sys.space * 0.8); g.stroke(); }
+      }
+    }
+    if ($('l-heads').checked) {
+      g.strokeStyle = OV.head; g.lineWidth = lw * 1.6;
+      for (const h of p.a.heads) { g.beginPath(); g.ellipse(h.cx, h.cy, h.w / 2 + 2, h.h / 2 + 2, 0, 0, Math.PI * 2); g.stroke(); }
+      // pitch labels for the selected measure
+      const sel = ms.find(m => m.number === state.selected);
+      if (sel) {
+        const sys = state.score.systems[sel.system];
+        g.font = `500 ${Math.round(sys.space * 0.75)}px "IBM Plex Mono", monospace`;
+        g.fillStyle = OV.head; g.textAlign = 'center'; g.textBaseline = 'top';
+        for (const h of p.a.heads) {
+          if (!sys.staves.includes(h.staff) || h.cx < sel.box.x0 || h.cx >= sel.box.x1) continue;
+          const clef = state.score.clefs[sys.staves.indexOf(h.staff)];
+          const idx = clef.base + h.step;
+          g.fillText('CDEFGAB'[((idx % 7) + 7) % 7] + Math.floor(idx / 7), h.cx, h.cy + h.h / 2 + 3);
+        }
+      }
+    }
+  }
+
+  function renderSummary() {
+    const r = state.result, sc = state.score, el = $('summary');
+    const flagged = sc.measures.filter(m => TCore.SEVERITY[m.status] >= 2).length;
+    const stats = r.check.stats;
+    let title, body, color;
+    if (r.error) {
+      title = 'No file written'; color = 'var(--bad)'; body = esc(r.error);
+    } else if (r.fallback) {
+      const fail = r.failed.results.filter(x => !x.ok).map(x => `${x.label}: ${x.detail}`).join('. ');
+      title = 'Skeleton score written'; color = 'var(--warn)';
+      body = `The writer produced an invalid file (${esc(fail)}). transcribr discarded it and wrote a skeleton with the same ${sc.measures.length} measures, all rests. MuseScore will open it cleanly.`;
+    } else {
+      title = 'Valid MusicXML, ready for MuseScore'; color = 'var(--ok)';
+      body = flagged
+        ? `${flagged} measure${flagged > 1 ? 's were' : ' was'} adjusted to make the rhythm add up. They are marked with a red “?” in the score.`
+        : 'Every measure was read as found.';
+    }
+    const warn = sc.warnings.map(w => `<p>${esc(w)}</p>`).join('');
+    el.style.setProperty('--state', color);
+    el.innerHTML = `<h3>${title}</h3><p>${body}</p>${warn}${stats ? `<p class="stats">${stats.measures} measures · ${sc.nStaves === 2 ? 'grand staff' : '1 staff'} · ${stats.notes} notes · ${stats.rests} rests</p>` : ''}`;
+  }
+
+  function renderSummaryError(msg) {
+    const el = $('summary');
+    el.style.setProperty('--state', 'var(--bad)');
+    el.innerHTML = `<h3>Couldn't read that file</h3><p>${esc(msg)}</p>`;
+  }
+
+  function renderStages() {
+    const P = state.pages.map(p => p.a), sc = state.score, r = state.result;
+    const sum = k => P.reduce((a, p) => a + p.t[k], 0);
+    const staves = P.flatMap(p => p.staves);
+    const space = staves.length ? (staves.reduce((a, s) => a + s.space, 0) / staves.length).toFixed(1) : '–';
+    const heads = P.reduce((a, p) => a + p.heads.length, 0);
+    const cnt = st => sc.measures.filter(m => STATUS_CLASS[m.status] === st).length;
+    const passed = r.check.results.filter(x => x.ok).length;
+    const rows = [
+      ['Load', `${P.length} page${P.length > 1 ? 's' : ''} · ${P[0].w}×${P[0].h} px`, null],
+      ['Binarize', `Otsu threshold ${P.map(p => p.threshold).join(', ')}`, sum('binarize')],
+      ['Find staves', `${staves.length} staves · staff space ${space} px`, sum('staves')],
+      ['Remove staff lines', `${P.reduce((a, p) => a + p.erased, 0).toLocaleString()} line pixels erased`, sum('lines')],
+      ['Find noteheads', `${heads} filled noteheads`, sum('heads')],
+      ['Systems & barlines', `${sc.systems.length} systems · ${sc.measures.length} measures`, state.buildMs],
+      ['Sanitize', `${cnt('ok')} as read · ${cnt('warn')} adjusted · ${cnt('bad')} replaced · ${cnt('none')} empty`, null],
+      ['Write MusicXML', r.fallback ? (r.error ? 'nothing written' : 'skeleton fallback used') : `${(r.xml.length / 1024).toFixed(1)} KB`, null],
+      ['Verify', `${passed} of ${r.check.results.length} checks passed`, state.writeMs],
+    ];
+    $('stages').innerHTML = rows.map(([name, d, ms], i) => `<li><span class="n">${i + 1}</span><span class="name">${name}</span><span class="ms">${ms == null ? '' : ms.toFixed(0) + ' ms'}</span><span class="d">${esc(d)}</span></li>`).join('');
+  }
+
+  function renderMeasures() {
+    $('mgrid').innerHTML = state.score.measures.map(m =>
+      `<button class="mchip s-${STATUS_CLASS[m.status]}" data-m="${m.number}" aria-pressed="${m.number === state.selected}" title="Measure ${m.number}: ${STATUS_LABEL[m.status]}">${m.number}</button>`).join('');
+  }
+
+  function renderDetail() {
+    const el = $('detail');
+    const m = state.score.measures.find(x => x.number === state.selected);
+    if (!m) { el.hidden = true; return; }
+    el.hidden = false;
+    const where = m.system >= 0 ? `Page ${m.page + 1} · system ${state.score.systems[m.system].index + 1}` : 'No staff found';
+    const voices = m.voices.map((v, i) => {
+      const clef = state.score.clefs[i];
+      const written = v.events.map(e => e.kind === 'rest' ? (e.measure ? 'measure rest' : `${e.type} rest`) : `${e.pitches.map(TCore.pitchName).join('+')} ${e.type}`).join(', ');
+      return `<div class="voice s-${STATUS_CLASS[v.status]}">
+        <div class="head"><span class="pill">${STATUS_LABEL[v.status]}</span><strong>Staff ${i + 1}</strong><span class="sub">${clef.name} clef</span></div>
+        <p>${esc(v.note)}</p>
+        ${v.found.length ? `<p>Found: <span class="mono">${esc(v.found.join(' '))}</span></p>` : ''}
+        <p>Written: <span class="mono">${esc(written)}</span></p>
+      </div>`;
+    }).join('');
+    const sk = state.result.fallback && !state.result.error ? '<p class="sub">The exported file is the skeleton, so this measure was written as a measure rest.</p>' : '';
+    el.innerHTML = `<div><h3>Measure ${m.number}</h3><span class="sub">${where}</span></div>${voices}${sk}`;
+  }
+
+  function renderChecks() {
+    const r = state.result;
+    let html = '';
+    if (r.fallback && r.failed) {
+      html += `<li class="s-bad"><span class="ic">✕</span><span>First attempt rejected<small>${esc(r.failed.results.filter(x => !x.ok).map(x => x.label + ': ' + x.detail).join('; '))}</small></span></li>`;
+    }
+    html += r.check.results.map(x => `<li class="s-${x.ok ? 'ok' : 'bad'}"><span class="ic">${x.ok ? '✓' : '✕'}</span><span>${esc(x.label)}${x.detail ? `<small>${esc(x.detail)}</small>` : ''}</span></li>`).join('');
+    $('checks').innerHTML = html;
+  }
+
+  function renderExport() {
+    const xml = state.result.xml;
+    $('save').disabled = $('copy').disabled = !xml;
+    $('xml').textContent = xml || '(nothing to show: no file passed verification)';
+  }
+
+  // ---------- export ----------
+  let downloads = null;
+  (async () => {
+    try { if (window.claude && window.claude.use) downloads = await window.claude.use('downloads'); } catch (e) { downloads = null; }
+    $('save').textContent = downloads ? 'Save score (.zip)' : 'Save .musicxml';
+  })();
+
+  function note(msg) { $('export-note').textContent = msg; }
+
+  $('save').addEventListener('click', async () => {
+    const xml = state.result && state.result.xml;
+    if (!xml) return;
+    const name = state.fileBase + '.musicxml';
+    if (downloads) {
+      try {
+        await downloads.save({ filename: state.fileBase + '.zip', data: TCore.zipStore([{ name, data: new TextEncoder().encode(xml) }]) });
+        note(`Saved. Unzip it and open ${name} in MuseScore.`);
+      } catch (e) {
+        note(e && e.code === 'declined' ? 'Save cancelled.' : 'Saving isn’t available here. Use Copy XML and paste into a file named score.musicxml.');
+      }
+      return;
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([xml], { type: 'application/vnd.recordare.musicxml+xml' }));
+    a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    note(`If nothing downloaded, use Copy XML and paste into a file named ${name}.`);
+  });
+
+  $('copy').addEventListener('click', () => {
+    const xml = state.result && state.result.xml;
+    if (!xml) return;
+    const fallback = () => {
+      $('xml-details').open = true;
+      const range = document.createRange(); range.selectNodeContents($('xml'));
+      const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
+      note('Copying isn’t allowed here. The XML is selected; press Cmd+C or Ctrl+C.');
+    };
+    try {
+      navigator.clipboard.writeText(xml).then(() => note(`Copied ${xml.length.toLocaleString()} characters. Paste into a file ending in .musicxml.`), fallback);
+    } catch (e) { fallback(); }
+  });
+
+  // ---------- events ----------
+  $('file').addEventListener('change', e => { const f = e.target.files[0]; if (f) loadFile(f); e.target.value = ''; });
+  $('sample-melody').addEventListener('click', () => loadSample('melody'));
+  $('sample-piano').addEventListener('click', () => loadSample('piano'));
+  ['base', 'l-staves', 'l-bars', 'l-heads', 'l-measures'].forEach(id => $(id).addEventListener('change', drawPage));
+  ['sps', 'bug'].forEach(id => $(id).addEventListener('change', () => state.score && rebuild()));
+  $('pages').addEventListener('click', e => {
+    const b = e.target.closest('[data-page]');
+    if (!b) return;
+    state.current = Number(b.dataset.page);
+    renderPages(); drawPage();
+  });
+  $('mgrid').addEventListener('click', e => {
+    const b = e.target.closest('[data-m]');
+    if (!b) return;
+    select(Number(b.dataset.m));
+  });
+  $('view').addEventListener('click', e => {
+    const cv = $('view'), r = cv.getBoundingClientRect();
+    const x = (e.clientX - r.left) * cv.width / r.width, y = (e.clientY - r.top) * cv.height / r.height;
+    const m = state.score && state.score.measures.find(m => m.page === state.current && m.box && x >= m.box.x0 && x < m.box.x1 && y >= m.box.y0 && y <= m.box.y1);
+    if (m) select(m.number);
+  });
+  function select(n) {
+    state.selected = state.selected === n ? null : n;
+    const m = state.score.measures.find(x => x.number === n);
+    if (m && m.page !== state.current) { state.current = m.page; renderPages(); }
+    renderMeasures(); renderDetail(); drawPage();
+  }
+  // drag and drop onto the page view
+  const stage = document.querySelector('.stage-wrap');
+  stage.addEventListener('dragover', e => { e.preventDefault(); });
+  stage.addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) loadFile(f); });
+
+  loadSample('melody');
+  state.selected = 10;
+})();
+</script>

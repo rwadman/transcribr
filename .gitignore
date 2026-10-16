@@ -1,0 +1,17 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Test corpus: personal and copyrighted scores, renders (see PLAN.md §5).
+# Only corpus.manifest.toml at the repo root is committed.
+/corpus/
+
+# MuseScore backups and autosaves
+*.mscz~
+*.mscx~
+.*.mscz,
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
