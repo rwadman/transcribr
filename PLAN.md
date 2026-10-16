@@ -330,13 +330,16 @@ paths to personal folders never get committed:
 
 ```toml
 [[source]]
-name = "musescore-library"
+name = "musescore4"
 path = "~/Documents/MuseScore4/Scores"        # also ~/Documents/MuseScore3/Scores
 [[source]]
-name = "band-library"
-path = "~/Library/CloudStorage/GoogleDrive-…/My Drive/Swing swing swing/Noter"
-read_only = true                               # copy out only; never write here
+name = "swing"
+path = "~/Library/CloudStorage/GoogleDrive-…/My Drive/Swing swing swing"
+exclude = ["Foton", "Inspelningar", "Dokument"]
 ```
+
+Every source is treated as read-only. There's no flag for it, because
+nothing is ever written to any of them.
 
 **Steps:**
 
@@ -346,40 +349,65 @@ read_only = true                               # copy out only; never write here
    normalized title plus a short content hash. Identical copies (e.g. the
    live Drive folder vs `~/Documents/drive bkup`) collapse into one entry.
    Different versions (big band vs `oktett/`) stay separate. Files Drive
-   keeps online-only are retried, then reported as skipped.
+   keeps online-only are recognized by their `dataless` flag. They're skipped
+   straight away and reported, instead of being read: reading one makes
+   macOS ask Drive to fetch it, and if the Drive app isn't running that
+   waits until it times out.
 3. **Pair and sort into tiers.** Match PDFs to scores by normalized title.
    Strip instrument suffixes like `-Piano`, `-Comp`, `- Bb`,
    `_in_Bb`, `-Score`. Read each PDF's producer and whether it contains
    page images or fonts, then assign tier A (MuseScore PDF with its
    `.mscz`), B (vector PDF without `.mscz`) or C (scan), as in the
    survey.
-4. **Export with MuseScore.** One batch job file (`mscore -j`) for all
-   scores, at 300 dpi. For each score: `truth.musicxml`, `score.pdf`,
-   page PNGs, page SVGs (symbol labels), plus **one MusicXML + PDF per
-   part** for the band scores. The job format can export parts with
-   `["prefix-", ".musicxml"]` outputs (to verify on 4.7.5). MuseScore's
-   exit code isn't trusted (see "MuseScore smoke test" below). Every
-   expected file is checked to exist, and missing ones are rerun one score
-   per process.
-5. **Stale check for old PDFs.** An old part PDF from Drive only counts as
-   input if its page and measure counts match the fresh export of the same
-   part. Otherwise it's marked `stale` and skipped.
-6. **Variants.** Re-render tier A/B scores with a few style files: music
-   font (Leland, Bravura, Petaluma, the jazz font), staff size, and
-   multi-measure rests on. Then make degraded "scan-like" copies of the
-   PNGs (rotation, blur, noise, uneven light, JPEG, 150 dpi) with fixed
-   random seeds, so a rebuild gives identical images.
-7. **Split.** Assign dev or test (≈80/20) from a hash of the id. The
-   assignment stays stable as new scores are added. A scan that gets a
-   hand-corrected `truth.mscz` (tier C → truth) is exported like any
-   other score on the next run and joins the benchmark.
-8. **Manifest and report.**
+4. **Split into parts.** `mscore --score-parts` returns every part as an
+   embedded `.mscz`. Each part becomes its own unit, under
+   `scores/<id>/parts/<part>/`, and is exported like a score. The batch
+   job format can export part *PDFs* but not part *MusicXML* (verified
+   on 4.7.5), so this route is needed. Transposing parts keep their
+   `<transpose>`.
+5. **Export with MuseScore.** Batch jobs (`mscore -j`) of 10 units, 3
+   processes at a time, at 300 dpi. Each unit gets `truth.musicxml`,
+   `score.pdf`, page PNGs (flattened to 8-bit grayscale) and page SVGs
+   (gzipped symbol labels). MuseScore's exit code isn't trusted (see
+   "MuseScore smoke test" below). Every expected file is checked to exist,
+   and missing ones are rerun one output per process.
+6. **Stale check for old PDFs.** An old MuseScore PDF from Drive is
+   attached to the matching score or part (matched by title plus part name,
+   e.g. `Blue Skies-Trumpet_in_Bb`) only if its page count equals the
+   fresh export's. Otherwise it's listed as `stale`. Timestamps can't be
+   used: Drive gives every file the same modification date. A PDF can't be
+   measure-counted without OMR, so page count is the best available check.
+7. **Variants.** Re-render every unit at 200 dpi with three style files:
+   Bravura, Petaluma and MuseJazz music fonts (the default render is
+   Leland), each with multi-measure rests on. Each variant has its own
+   `truth.musicxml`, since multi-measure rests change it. Parts already
+   have multi-bar rests by default. In full scores they rarely appear,
+   because every instrument has to rest at once. Then make one degraded
+   "scan-like" JPEG per clean page (150–300 dpi, rotation, blur, noise,
+   uneven light, specks, JPEG quality 40–75). The parameters come from a
+   hash of the unit and page, so a rebuild gives identical images; they're
+   recorded in `meta.json`.
+8. **Split.** Assign dev or test (≈80/20) from a hash of the
+   **normalized title**, not the file. Different files of the same tune
+   (library copy vs band copy, big band vs octet) then always land on the
+   same side, and nothing leaks between dev and test. Parts and attached
+   PDFs inherit their score's split. A scan that gets a hand-corrected
+   `truth.mscz` (tier C → truth) is exported like any other score on the
+   next run and joins the benchmark.
+9. **Manifest and report.**
    - `corpus/manifest.json` (local): every entry with source path, hash,
      tier, split, part list, page/measure counts, stale/skipped status.
    - Committed `corpus.manifest.toml`: id, tier, split and hash only. It
      lets us notice if the corpus changes between runs.
-   - Summary printed at the end: counts per tier, parts exported, skipped
-     online-only files, stale PDFs, failed exports.
+   - Summary printed at the end and saved as `corpus/report.md`: counts
+     per tier, parts exported, content totals (notes, rests, tuplets,
+     accidentals, multi-bar rests, chord symbols, transposing parts),
+     skipped online-only files, stale PDFs, failed exports, and whether
+     the sources were unchanged.
+
+Rerunning is incremental: MuseScore only runs for units whose outputs are
+missing. After starting Google Drive and syncing, a rerun picks up the
+files that were online-only.
 
 **Done when:**
 
