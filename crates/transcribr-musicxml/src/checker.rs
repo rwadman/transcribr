@@ -30,6 +30,26 @@ pub enum CheckError {
     MissingDivisions,
     #[error("no <time> signature declared before measure {0}")]
     MissingTime(String),
+    #[error("part {part_id} measure {measure_number}: bad multiple-rest count {count:?} (must be an integer >= 2)")]
+    BadMultiRestCount {
+        part_id: String,
+        measure_number: String,
+        count: String,
+    },
+    #[error("part {part_id} measure {measure_number} starts a multiple-rest inside another one")]
+    NestedMultiRest {
+        part_id: String,
+        measure_number: String,
+    },
+    #[error(
+        "part {part_id} measure {measure_number} is inside a multiple-rest but contains notes"
+    )]
+    NotesInsideMultiRest {
+        part_id: String,
+        measure_number: String,
+    },
+    #[error("part {part_id}: multiple-rest runs {remaining} measure(s) past the end of the part")]
+    MultiRestOverrun { part_id: String, remaining: u32 },
 }
 
 #[derive(Default)]
@@ -37,6 +57,7 @@ struct NoteState {
     duration: Option<i64>,
     voice: Option<String>,
     is_chord: bool,
+    is_rest: bool,
 }
 
 pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
@@ -54,6 +75,11 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
     let mut open_ties: i64 = 0;
     let mut text_buf = String::new();
 
+    // Measures still to be covered by the current multiple-rest,
+    // counting the current measure while it is open.
+    let mut multi_rest_remaining: u32 = 0;
+    let mut measure_has_notes = false;
+
     loop {
         match reader
             .read_event()
@@ -70,6 +96,7 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                                 current_part = String::from_utf8_lossy(&attr.value).to_string();
                             }
                         }
+                        multi_rest_remaining = 0;
                     }
                     "measure" => {
                         for attr in e.attributes().flatten() {
@@ -78,8 +105,14 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                             }
                         }
                         voice_totals.clear();
+                        measure_has_notes = false;
                     }
                     "note" => in_note = Some(NoteState::default()),
+                    "rest" => {
+                        if let Some(note) = in_note.as_mut() {
+                            note.is_rest = true;
+                        }
+                    }
                     _ => {}
                 }
                 text_buf.clear();
@@ -91,6 +124,11 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                     "chord" => {
                         if let Some(note) = in_note.as_mut() {
                             note.is_chord = true;
+                        }
+                    }
+                    "rest" => {
+                        if let Some(note) = in_note.as_mut() {
+                            note.is_rest = true;
                         }
                     }
                     "tie" => {
@@ -156,8 +194,30 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                             note.voice = Some(text_buf.trim().to_string());
                         }
                     }
+                    "multiple-rest" => {
+                        let count: u32 = text_buf
+                            .trim()
+                            .parse()
+                            .ok()
+                            .filter(|&n| n >= 2)
+                            .ok_or_else(|| CheckError::BadMultiRestCount {
+                                part_id: current_part.clone(),
+                                measure_number: current_measure.clone(),
+                                count: text_buf.trim().to_string(),
+                            })?;
+                        if multi_rest_remaining > 0 {
+                            return Err(CheckError::NestedMultiRest {
+                                part_id: current_part.clone(),
+                                measure_number: current_measure.clone(),
+                            });
+                        }
+                        multi_rest_remaining = count;
+                    }
                     "note" => {
                         if let Some(note) = in_note.take() {
+                            if !note.is_rest {
+                                measure_has_notes = true;
+                            }
                             if !note.is_chord {
                                 let duration = note.duration.unwrap_or(0);
                                 let voice = note.voice.unwrap_or_else(|| "1".to_string());
@@ -181,6 +241,21 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                                 });
                             }
                         }
+                        if multi_rest_remaining > 0 {
+                            if measure_has_notes {
+                                return Err(CheckError::NotesInsideMultiRest {
+                                    part_id: current_part.clone(),
+                                    measure_number: current_measure.clone(),
+                                });
+                            }
+                            multi_rest_remaining -= 1;
+                        }
+                    }
+                    "part" if multi_rest_remaining > 0 => {
+                        return Err(CheckError::MultiRestOverrun {
+                            part_id: current_part.clone(),
+                            remaining: multi_rest_remaining,
+                        });
                     }
                     _ => {}
                 }

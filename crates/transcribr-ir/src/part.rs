@@ -13,6 +13,14 @@ pub enum PartError {
     UnclosedSlur(SpanError),
     #[error("unclosed tuplet: {0}")]
     UnclosedTuplet(SpanError),
+    #[error(
+        "measure {measure_index}: a multi-bar rest must span at least 2 measures, got {count}"
+    )]
+    MultiRestTooShort { measure_index: usize, count: u32 },
+    #[error("measure {measure_index}: multi-bar rest of {count} runs past the end of the part")]
+    MultiRestOverrun { measure_index: usize, count: u32 },
+    #[error("measure {measure_index} is covered by a multi-bar rest but is not a measure rest, or starts another multi-bar rest")]
+    MultiRestCoversContent { measure_index: usize },
 }
 
 #[derive(Clone, Debug)]
@@ -58,11 +66,52 @@ impl PartBuilder {
         self.ties.finish().map_err(PartError::UnclosedTie)?;
         self.slurs.finish().map_err(PartError::UnclosedSlur)?;
         self.tuplets.finish().map_err(PartError::UnclosedTuplet)?;
+        check_multi_rests(&measures)?;
         Ok(Part {
             name: name.into(),
             measures,
         })
     }
+}
+
+/// A multi-bar rest is a span over whole measures: its count must stay
+/// inside the part, and every measure it covers must be a plain measure
+/// rest that doesn't start a multi-bar rest of its own.
+fn check_multi_rests(measures: &[Measure]) -> Result<(), PartError> {
+    let mut index = 0;
+    while index < measures.len() {
+        let Some(count) = measures[index].multi_rest() else {
+            index += 1;
+            continue;
+        };
+        if count < 2 {
+            return Err(PartError::MultiRestTooShort {
+                measure_index: index,
+                count,
+            });
+        }
+        let end = index + count as usize;
+        if end > measures.len() {
+            return Err(PartError::MultiRestOverrun {
+                measure_index: index,
+                count,
+            });
+        }
+        if !measures[index].is_measure_rest() {
+            return Err(PartError::MultiRestCoversContent {
+                measure_index: index,
+            });
+        }
+        for (covered, measure) in measures.iter().enumerate().take(end).skip(index + 1) {
+            if !measure.is_measure_rest() || measure.multi_rest().is_some() {
+                return Err(PartError::MultiRestCoversContent {
+                    measure_index: covered,
+                });
+            }
+        }
+        index = end;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -88,6 +137,40 @@ mod tests {
         assert!(matches!(
             builder.finish("Flute", measures),
             Err(PartError::UnclosedTie(_))
+        ));
+    }
+
+    fn rests(n: usize) -> Vec<Measure> {
+        (0..n)
+            .map(|_| Measure::rest(Rational::WHOLE, MeasureAttributes::default()))
+            .collect()
+    }
+
+    #[test]
+    fn multi_rest_inside_part_is_accepted() {
+        let mut measures = rests(5);
+        measures[1] = measures[1].clone().with_multi_rest(3);
+        assert!(PartBuilder::new().finish("Tpt", measures).is_ok());
+    }
+
+    #[test]
+    fn multi_rest_overrun_is_rejected() {
+        let mut measures = rests(3);
+        measures[1] = measures[1].clone().with_multi_rest(3);
+        assert!(matches!(
+            PartBuilder::new().finish("Tpt", measures),
+            Err(PartError::MultiRestOverrun { .. })
+        ));
+    }
+
+    #[test]
+    fn nested_multi_rest_is_rejected() {
+        let mut measures = rests(6);
+        measures[0] = measures[0].clone().with_multi_rest(4);
+        measures[2] = measures[2].clone().with_multi_rest(2);
+        assert!(matches!(
+            PartBuilder::new().finish("Tpt", measures),
+            Err(PartError::MultiRestCoversContent { measure_index: 2 })
         ));
     }
 
