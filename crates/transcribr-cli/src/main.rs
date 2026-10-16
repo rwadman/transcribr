@@ -37,13 +37,22 @@ enum CliError {
     #[error("transcribing an input file is not implemented yet; use --empty for now")]
     TranscriptionNotImplemented,
     #[error("io error writing {path}: {source}")]
-    Io { path: PathBuf, source: std::io::Error },
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
 }
 
 fn parse_empty_shape(s: &str) -> Result<(usize, usize), CliError> {
-    let (parts, measures) = s.split_once('x').ok_or_else(|| CliError::BadEmptyShape(s.to_string()))?;
-    let parts: usize = parts.parse().map_err(|_| CliError::BadEmptyShape(s.to_string()))?;
-    let measures: usize = measures.parse().map_err(|_| CliError::BadEmptyShape(s.to_string()))?;
+    let (parts, measures) = s
+        .split_once('x')
+        .ok_or_else(|| CliError::BadEmptyShape(s.to_string()))?;
+    let parts: usize = parts
+        .parse()
+        .map_err(|_| CliError::BadEmptyShape(s.to_string()))?;
+    let measures: usize = measures
+        .parse()
+        .map_err(|_| CliError::BadEmptyShape(s.to_string()))?;
     if parts == 0 || measures == 0 {
         return Err(CliError::BadEmptyShape(s.to_string()));
     }
@@ -54,11 +63,18 @@ fn run(cli: Cli) -> Result<(), CliError> {
     let score = if let Some(shape) = &cli.empty {
         let (part_count, measure_count) = parse_empty_shape(shape)?;
         let part_names: Vec<String> = (1..=part_count).map(|i| format!("Part {i}")).collect();
-        skeleton(&part_names, measure_count, Key::c_major(), Time::new(4, 4).unwrap())?
+        skeleton(
+            &part_names,
+            measure_count,
+            Key::c_major(),
+            Time::new(4, 4).unwrap(),
+        )?
     } else if cli.input.is_some() {
         return Err(CliError::TranscriptionNotImplemented);
     } else {
-        return Err(CliError::BadEmptyShape("(no --empty given, and no input file)".to_string()));
+        return Err(CliError::BadEmptyShape(
+            "(no --empty given, and no input file)".to_string(),
+        ));
     };
 
     let verified = transcribr_musicxml::write_verified(&score);
@@ -69,10 +85,15 @@ fn run(cli: Cli) -> Result<(), CliError> {
     if cli.mxl {
         let bytes = transcribr_musicxml::write_mxl(&verified.musicxml)
             .unwrap_or_else(|e| panic!("writing .mxl container failed: {e}"));
-        std::fs::write(&cli.output, bytes).map_err(|source| CliError::Io { path: cli.output.clone(), source })?;
+        std::fs::write(&cli.output, bytes).map_err(|source| CliError::Io {
+            path: cli.output.clone(),
+            source,
+        })?;
     } else {
-        std::fs::write(&cli.output, &verified.musicxml)
-            .map_err(|source| CliError::Io { path: cli.output.clone(), source })?;
+        std::fs::write(&cli.output, &verified.musicxml).map_err(|source| CliError::Io {
+            path: cli.output.clone(),
+            source,
+        })?;
     }
 
     Ok(())

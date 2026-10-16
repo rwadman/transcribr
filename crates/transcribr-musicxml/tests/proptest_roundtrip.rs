@@ -8,7 +8,9 @@
 
 use proptest::prelude::*;
 use proptest::strategy::Strategy;
-use transcribr_ir::{Event, Key, Measure, MeasureAttributes, NoteHead, Pitch, Rational, Score, Step, Time};
+use transcribr_ir::{
+    Event, Key, Measure, MeasureAttributes, NoteHead, Pitch, Rational, Score, Step, Time,
+};
 
 fn arb_step() -> impl Strategy<Value = Step> {
     prop_oneof![
@@ -23,7 +25,8 @@ fn arb_step() -> impl Strategy<Value = Step> {
 }
 
 fn arb_pitch() -> impl Strategy<Value = Pitch> {
-    (arb_step(), -2i8..=2, 0i8..=9).prop_map(|(step, alter, octave)| Pitch::new(step, alter, octave).unwrap())
+    (arb_step(), -2i8..=2, 0i8..=9)
+        .prop_map(|(step, alter, octave)| Pitch::new(step, alter, octave).unwrap())
 }
 
 /// A plain note/rest duration that writes as a single type (no tie
@@ -46,8 +49,13 @@ fn arb_event() -> impl Strategy<Value = Event> {
     prop_oneof![
         arb_simple_duration().prop_map(Event::rest),
         (arb_pitch(), arb_simple_duration()).prop_map(|(pitch, dur)| Event::note(pitch, dur)),
-        (prop::collection::vec(arb_pitch(), 1..4), arb_simple_duration())
-            .prop_map(|(pitches, dur)| { Event::chord(pitches.into_iter().map(NoteHead::new).collect(), dur) }),
+        (
+            prop::collection::vec(arb_pitch(), 1..4),
+            arb_simple_duration()
+        )
+            .prop_map(|(pitches, dur)| {
+                Event::chord(pitches.into_iter().map(NoteHead::new).collect(), dur)
+            }),
     ]
 }
 
@@ -88,32 +96,40 @@ fn arb_score() -> impl Strategy<Value = Score> {
     let time = Time::new(4, 4).unwrap();
     let length = time.measure_length();
     (1usize..=3, 1usize..=6).prop_flat_map(move |(part_count, measure_count)| {
-        prop::collection::vec(prop::collection::vec(arb_voice_events(length), measure_count), part_count).prop_map(
-            move |per_part_measures| {
-                let parts = per_part_measures
-                    .into_iter()
-                    .enumerate()
-                    .map(|(part_index, measures_events)| {
-                        let builder = transcribr_ir::PartBuilder::new();
-                        let measures = measures_events
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, events)| {
-                                let voice = transcribr_ir::Voice::new(events, length).unwrap();
-                                let attrs = if i == 0 {
-                                    MeasureAttributes { clef: None, key: Some(Key::c_major()), time: Some(time) }
-                                } else {
-                                    MeasureAttributes::default()
-                                };
-                                Measure::new(attrs, vec![voice]).unwrap()
-                            })
-                            .collect();
-                        builder.finish(format!("Part {part_index}"), measures).unwrap()
-                    })
-                    .collect();
-                Score::new(parts).unwrap()
-            },
+        prop::collection::vec(
+            prop::collection::vec(arb_voice_events(length), measure_count),
+            part_count,
         )
+        .prop_map(move |per_part_measures| {
+            let parts = per_part_measures
+                .into_iter()
+                .enumerate()
+                .map(|(part_index, measures_events)| {
+                    let builder = transcribr_ir::PartBuilder::new();
+                    let measures = measures_events
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, events)| {
+                            let voice = transcribr_ir::Voice::new(events, length).unwrap();
+                            let attrs = if i == 0 {
+                                MeasureAttributes {
+                                    clef: None,
+                                    key: Some(Key::c_major()),
+                                    time: Some(time),
+                                }
+                            } else {
+                                MeasureAttributes::default()
+                            };
+                            Measure::new(attrs, vec![voice]).unwrap()
+                        })
+                        .collect();
+                    builder
+                        .finish(format!("Part {part_index}"), measures)
+                        .unwrap()
+                })
+                .collect();
+            Score::new(parts).unwrap()
+        })
     })
 }
 

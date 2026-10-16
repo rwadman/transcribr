@@ -37,7 +37,11 @@ impl Pitch {
         if !(0..=9).contains(&octave) {
             return Err(PitchError::OctaveOutOfRange(octave));
         }
-        Ok(Pitch { step, alter, octave })
+        Ok(Pitch {
+            step,
+            alter,
+            octave,
+        })
     }
 
     pub fn step(&self) -> Step {
@@ -59,12 +63,18 @@ mod tests {
 
     #[test]
     fn rejects_out_of_range_alter() {
-        assert_eq!(Pitch::new(Step::C, 3, 4), Err(PitchError::AlterOutOfRange(3)));
+        assert_eq!(
+            Pitch::new(Step::C, 3, 4),
+            Err(PitchError::AlterOutOfRange(3))
+        );
     }
 
     #[test]
     fn rejects_out_of_range_octave() {
-        assert_eq!(Pitch::new(Step::C, 0, 10), Err(PitchError::OctaveOutOfRange(10)));
+        assert_eq!(
+            Pitch::new(Step::C, 0, 10),
+            Err(PitchError::OctaveOutOfRange(10))
+        );
     }
 
     #[test]

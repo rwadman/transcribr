@@ -26,7 +26,8 @@ pub fn write_mxl(musicxml: &str) -> Result<Vec<u8>, MxlError> {
     let mut buf = Vec::new();
     {
         let mut zip = ZipWriter::new(std::io::Cursor::new(&mut buf));
-        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
         zip.start_file("META-INF/container.xml", options)?;
         zip.write_all(CONTAINER_XML.as_bytes())?;

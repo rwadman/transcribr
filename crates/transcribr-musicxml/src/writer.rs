@@ -14,7 +14,12 @@ pub enum WriteError {
         "measure {measure_index} voice {voice_index} event {event_index} has duration {duration:?}, \
          which is not a single plain note/rest type; it needs to be split and tied before writing"
     )]
-    UnwritableDuration { measure_index: usize, voice_index: usize, event_index: usize, duration: transcribr_ir::Rational },
+    UnwritableDuration {
+        measure_index: usize,
+        voice_index: usize,
+        event_index: usize,
+        duration: transcribr_ir::Rational,
+    },
     #[error("xml writer error: {0}")]
     Xml(#[from] quick_xml::Error),
     #[error("io error: {0}")]
@@ -28,7 +33,11 @@ pub fn write_musicxml(score: &Score) -> Result<String, WriteError> {
     let divisions = divisions_for(score);
     let mut w = XmlWriter::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
 
-    w.write_event(Event::Decl(quick_xml::events::BytesDecl::new("1.0", Some("UTF-8"), None)))?;
+    w.write_event(Event::Decl(quick_xml::events::BytesDecl::new(
+        "1.0",
+        Some("UTF-8"),
+        None,
+    )))?;
 
     let mut root_open = BytesStart::new("score-partwise");
     root_open.push_attribute(("version", "4.0"));
@@ -49,7 +58,9 @@ pub fn write_musicxml(score: &Score) -> Result<String, WriteError> {
         w.write_event(Event::End(quick_xml::events::BytesEnd::new("part")))?;
     }
 
-    w.write_event(Event::End(quick_xml::events::BytesEnd::new("score-partwise")))?;
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new(
+        "score-partwise",
+    )))?;
 
     let bytes = w.into_inner().into_inner();
     Ok(String::from_utf8(bytes).expect("writer only emits UTF-8 text and escaped entities"))
@@ -94,7 +105,15 @@ fn write_measure(
             write_full_measure_rest(w, &voice_number, divisions, voice_length)?;
         } else {
             for (event_index, event) in voice.events().iter().enumerate() {
-                write_event(w, event, &voice_number, divisions, measure_index, voice_index, event_index)?;
+                write_event(
+                    w,
+                    event,
+                    &voice_number,
+                    divisions,
+                    measure_index,
+                    voice_index,
+                    event_index,
+                )?;
             }
         }
 
@@ -113,7 +132,11 @@ fn measure_voice_length(measure: &Measure) -> transcribr_ir::Rational {
     measure
         .voices()
         .first()
-        .map(|v| v.events().iter().fold(transcribr_ir::Rational::ZERO, |acc, e| acc + e.duration()))
+        .map(|v| {
+            v.events()
+                .iter()
+                .fold(transcribr_ir::Rational::ZERO, |acc, e| acc + e.duration())
+        })
         .unwrap_or(transcribr_ir::Rational::ZERO)
 }
 
@@ -190,7 +213,11 @@ fn write_clef(w: &mut XmlWriter<Cursor<Vec<u8>>>, clef: Clef) -> Result<(), Writ
     Ok(())
 }
 
-fn write_text_element(w: &mut XmlWriter<Cursor<Vec<u8>>>, name: &str, text: &str) -> Result<(), WriteError> {
+fn write_text_element(
+    w: &mut XmlWriter<Cursor<Vec<u8>>>,
+    name: &str,
+    text: &str,
+) -> Result<(), WriteError> {
     w.write_event(Event::Start(BytesStart::new(name)))?;
     w.write_event(Event::Text(BytesText::new(text)))?;
     w.write_event(Event::End(quick_xml::events::BytesEnd::new(name)))?;
@@ -207,7 +234,11 @@ fn write_full_measure_rest(
     let mut rest_start = BytesStart::new("rest");
     rest_start.push_attribute(("measure", "yes"));
     w.write_event(Event::Empty(rest_start))?;
-    write_text_element(w, "duration", &crate::divisions::duration_ticks(length, divisions).to_string())?;
+    write_text_element(
+        w,
+        "duration",
+        &crate::divisions::duration_ticks(length, divisions).to_string(),
+    )?;
     write_text_element(w, "voice", voice_number)?;
     w.write_event(Event::End(quick_xml::events::BytesEnd::new("note")))?;
     Ok(())
@@ -287,7 +318,10 @@ fn write_event(
     Ok(())
 }
 
-fn write_pitch(w: &mut XmlWriter<Cursor<Vec<u8>>>, pitch: transcribr_ir::Pitch) -> Result<(), WriteError> {
+fn write_pitch(
+    w: &mut XmlWriter<Cursor<Vec<u8>>>,
+    pitch: transcribr_ir::Pitch,
+) -> Result<(), WriteError> {
     w.write_event(Event::Start(BytesStart::new("pitch")))?;
     let step = match pitch.step() {
         transcribr_ir::Step::C => "C",
@@ -313,7 +347,11 @@ fn write_backup(
     length: transcribr_ir::Rational,
 ) -> Result<(), WriteError> {
     w.write_event(Event::Start(BytesStart::new("backup")))?;
-    write_text_element(w, "duration", &crate::divisions::duration_ticks(length, divisions).to_string())?;
+    write_text_element(
+        w,
+        "duration",
+        &crate::divisions::duration_ticks(length, divisions).to_string(),
+    )?;
     w.write_event(Event::End(quick_xml::events::BytesEnd::new("backup")))?;
     Ok(())
 }

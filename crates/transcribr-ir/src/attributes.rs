@@ -29,23 +29,43 @@ impl Clef {
         if !(1..=5).contains(&line) {
             return Err(ClefError::LineOutOfRange(line));
         }
-        Ok(Clef { sign, line, octave_change })
+        Ok(Clef {
+            sign,
+            line,
+            octave_change,
+        })
     }
 
     pub fn treble() -> Self {
-        Clef { sign: ClefSign::G, line: 2, octave_change: 0 }
+        Clef {
+            sign: ClefSign::G,
+            line: 2,
+            octave_change: 0,
+        }
     }
 
     pub fn bass() -> Self {
-        Clef { sign: ClefSign::F, line: 4, octave_change: 0 }
+        Clef {
+            sign: ClefSign::F,
+            line: 4,
+            octave_change: 0,
+        }
     }
 
     pub fn alto() -> Self {
-        Clef { sign: ClefSign::C, line: 3, octave_change: 0 }
+        Clef {
+            sign: ClefSign::C,
+            line: 3,
+            octave_change: 0,
+        }
     }
 
     pub fn percussion() -> Self {
-        Clef { sign: ClefSign::Percussion, line: 3, octave_change: 0 }
+        Clef {
+            sign: ClefSign::Percussion,
+            line: 3,
+            octave_change: 0,
+        }
     }
 
     pub fn sign(&self) -> ClefSign {
@@ -124,15 +144,27 @@ impl Time {
         if !matches!(beat_type, 1 | 2 | 4 | 8 | 16 | 32) {
             return Err(TimeError::InvalidBeatType(beat_type));
         }
-        Ok(Time { beats, beat_type, symbol: TimeSymbol::Normal })
+        Ok(Time {
+            beats,
+            beat_type,
+            symbol: TimeSymbol::Normal,
+        })
     }
 
     pub fn common() -> Self {
-        Time { beats: 4, beat_type: 4, symbol: TimeSymbol::Common }
+        Time {
+            beats: 4,
+            beat_type: 4,
+            symbol: TimeSymbol::Common,
+        }
     }
 
     pub fn cut() -> Self {
-        Time { beats: 2, beat_type: 2, symbol: TimeSymbol::Cut }
+        Time {
+            beats: 2,
+            beat_type: 2,
+            symbol: TimeSymbol::Cut,
+        }
     }
 
     pub fn beats(&self) -> u8 {
@@ -166,7 +198,10 @@ mod tests {
 
     #[test]
     fn six_eight_measure_length() {
-        assert_eq!(Time::new(6, 8).unwrap().measure_length(), Rational::new(6, 8));
+        assert_eq!(
+            Time::new(6, 8).unwrap().measure_length(),
+            Rational::new(6, 8)
+        );
     }
 
     #[test]

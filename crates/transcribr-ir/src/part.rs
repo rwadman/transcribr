@@ -47,14 +47,21 @@ impl PartBuilder {
         Self::default()
     }
 
-    pub fn finish(self, name: impl Into<String>, measures: Vec<Measure>) -> Result<Part, PartError> {
+    pub fn finish(
+        self,
+        name: impl Into<String>,
+        measures: Vec<Measure>,
+    ) -> Result<Part, PartError> {
         if measures.is_empty() {
             return Err(PartError::NoMeasures);
         }
         self.ties.finish().map_err(PartError::UnclosedTie)?;
         self.slurs.finish().map_err(PartError::UnclosedSlur)?;
         self.tuplets.finish().map_err(PartError::UnclosedTuplet)?;
-        Ok(Part { name: name.into(), measures })
+        Ok(Part {
+            name: name.into(),
+            measures,
+        })
     }
 }
 
@@ -67,7 +74,10 @@ mod tests {
     #[test]
     fn empty_measures_rejected() {
         let builder = PartBuilder::new();
-        assert!(matches!(builder.finish("Flute", vec![]), Err(PartError::NoMeasures)));
+        assert!(matches!(
+            builder.finish("Flute", vec![]),
+            Err(PartError::NoMeasures)
+        ));
     }
 
     #[test]
@@ -75,7 +85,10 @@ mod tests {
         let mut builder = PartBuilder::new();
         let _tie = builder.ties.open();
         let measures = vec![Measure::rest(Rational::WHOLE, MeasureAttributes::default())];
-        assert!(matches!(builder.finish("Flute", measures), Err(PartError::UnclosedTie(_))));
+        assert!(matches!(
+            builder.finish("Flute", measures),
+            Err(PartError::UnclosedTie(_))
+        ));
     }
 
     #[test]

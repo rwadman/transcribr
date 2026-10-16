@@ -19,17 +19,24 @@ pub struct Verified {
 pub fn write_verified(score: &Score) -> Verified {
     if let Ok(xml) = write_musicxml(score) {
         if check_musicxml(&xml).is_ok() {
-            return Verified { musicxml: xml, fell_back_to_skeleton: false };
+            return Verified {
+                musicxml: xml,
+                fell_back_to_skeleton: false,
+            };
         }
     }
 
     let part_names: Vec<String> = score.parts().iter().map(|p| p.name().to_string()).collect();
     let measure_count = score.measure_count().max(1);
-    let fallback = transcribr_ir::skeleton(&part_names, measure_count, Key::c_major(), Time::common())
-        .expect("a skeleton of plain measure rests is always a valid score");
+    let fallback =
+        transcribr_ir::skeleton(&part_names, measure_count, Key::c_major(), Time::common())
+            .expect("a skeleton of plain measure rests is always a valid score");
     let xml = write_musicxml(&fallback).expect("writing a skeleton never fails");
     check_musicxml(&xml).expect("a written skeleton always passes the checker");
-    Verified { musicxml: xml, fell_back_to_skeleton: true }
+    Verified {
+        musicxml: xml,
+        fell_back_to_skeleton: true,
+    }
 }
 
 #[cfg(test)]

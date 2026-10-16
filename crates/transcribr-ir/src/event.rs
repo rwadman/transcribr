@@ -12,7 +12,11 @@ pub struct NoteHead {
 
 impl NoteHead {
     pub fn new(pitch: Pitch) -> Self {
-        NoteHead { pitch, tie_start: None, tie_stop: None }
+        NoteHead {
+            pitch,
+            tie_start: None,
+            tie_stop: None,
+        }
     }
 }
 
