@@ -358,14 +358,21 @@ nothing is ever written to any of them.
    `_in_Bb`, `-Score`. Read each PDF's producer and whether it contains
    page images or fonts, then assign tier A (MuseScore PDF with its
    `.mscz`), B (vector PDF without `.mscz`) or C (scan), as in the
-   survey.
+   survey. MuseScore's own PDFs (written by Qt) have cross-reference
+   tables that `lopdf` rejects. For those, a fallback scanner reads the
+   page count, producer and image/font objects straight from the bytes.
 4. **Split into parts.** `mscore --score-parts` returns every part as an
    embedded `.mscz`. Each part becomes its own unit, under
    `scores/<id>/parts/<part>/`, and is exported like a score. The batch
    job format can export part *PDFs* but not part *MusicXML* (verified
    on 4.7.5), so this route is needed. Transposing parts keep their
    `<transpose>`.
-5. **Export with MuseScore.** Batch jobs (`mscore -j`) of 10 units, 3
+5. **Export with MuseScore.** MuseScore renders `render.mscz`, a copy of
+   `source.mscz` with page layout forced: `<layoutMode>` removed from every
+   `.mscx`, and `viewMode` set to `page` in `viewsettings.json`. Scores
+   saved in continuous view otherwise export as one panoramic strip (seen:
+   53890×3520 px). That affected 45 of 557 units. `source.mscz` stays
+   byte-identical to the original. Batch jobs (`mscore -j`) of 10 units, 3
    processes at a time, at 300 dpi. Each unit gets `truth.musicxml`,
    `score.pdf`, page PNGs (flattened to 8-bit grayscale) and page SVGs
    (gzipped symbol labels). MuseScore's exit code isn't trusted (see
