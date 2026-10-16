@@ -10,5 +10,8 @@ path = "src/main.rs"
 [dependencies]
 transcribr-ir = { path = "../transcribr-ir" }
 transcribr-musicxml = { path = "../transcribr-musicxml" }
+transcribr-input = { path = "../transcribr-input" }
+transcribr-omr = { path = "../transcribr-omr" }
 clap.workspace = true
 thiserror.workspace = true
+image.workspace = true
