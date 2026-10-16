@@ -72,21 +72,34 @@ fn arb_voice_events(length: Rational) -> impl Strategy<Value = Vec<Event>> {
         Rational::EIGHTH,
         Rational::SIXTEENTH,
     ];
-    prop::collection::vec(0..candidates.len(), 0..16).prop_map(move |picks| {
+    let pick = (
+        0..candidates.len(),
+        prop::option::of(prop::collection::vec(arb_pitch(), 1..4)),
+    );
+    prop::collection::vec(pick, 0..16).prop_map(move |picks| {
         let mut remaining = length;
         let mut events = Vec::new();
-        for pick in picks {
+        for (index, pitches) in picks {
             if remaining.is_zero() {
                 break;
             }
-            let candidate = candidates[pick];
+            let candidate = candidates[index];
             if candidate <= remaining {
+                remaining = remaining - candidate;
+                events.push(match pitches {
+                    Some(pitches) => {
+                        Event::chord(pitches.into_iter().map(NoteHead::new).collect(), candidate)
+                    }
+                    None => Event::rest(candidate),
+                });
+            }
+        }
+        // Fill what's left greedily so every rest stays a single writable type.
+        for candidate in candidates {
+            while candidate <= remaining {
                 remaining = remaining - candidate;
                 events.push(Event::rest(candidate));
             }
-        }
-        if !remaining.is_zero() {
-            events.push(Event::rest(remaining));
         }
         events
     })

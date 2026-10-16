@@ -3,7 +3,7 @@ use std::ops::{Add, Sub};
 
 /// An exact fraction of a whole note. Never a float: durations must add up
 /// exactly, and floats would make that comparison unreliable.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Rational {
     num: i64,
     den: i64,
@@ -69,6 +69,19 @@ fn gcd(a: i64, b: i64) -> i64 {
     }
 }
 
+// Not derived: a derived Ord would compare numerators first and claim 1/2 > 1/1.
+impl Ord for Rational {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.num as i128 * other.den as i128).cmp(&(other.num as i128 * self.den as i128))
+    }
+}
+
+impl PartialOrd for Rational {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 impl Add for Rational {
     type Output = Rational;
     fn add(self, other: Rational) -> Rational {
@@ -119,6 +132,13 @@ mod tests {
     fn addition_is_exact() {
         let sum = Rational::QUARTER + Rational::QUARTER + Rational::HALF;
         assert_eq!(sum, Rational::WHOLE);
+    }
+
+    #[test]
+    fn orders_by_value() {
+        assert!(Rational::HALF < Rational::WHOLE);
+        assert!(Rational::new(3, 4) > Rational::new(2, 3));
+        assert!(Rational::new(-1, 2) < Rational::ZERO);
     }
 
     #[test]

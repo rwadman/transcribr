@@ -1,0 +1,314 @@
+//! Compares a predicted score with the ground truth.
+//!
+//! Staves are paired by order. Within a staff pair, measures are aligned with a
+//! sequence alignment (so one missed barline costs one measure, not every measure
+//! after it), and within an aligned measure pair, events are matched with a longest
+//! common subsequence on note pitch / rest (so one wrong duration doesn't make every
+//! later onset wrong). Counts are summed, not averaged, so they add up across units.
+
+use super::parse::{Doc, Ev, Kind, Measure};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Counts {
+    pub truth_staves: usize,
+    pub pred_staves: usize,
+    pub truth_measures: usize,
+    pub pred_measures: usize,
+    /// Measure pairs found by the alignment.
+    pub aligned_measures: usize,
+    /// Aligned measures whose events match exactly (pitch, onset and duration).
+    pub exact_measures: usize,
+    pub truth_notes: usize,
+    pub pred_notes: usize,
+    pub matched_notes: usize,
+    pub truth_rests: usize,
+    pub pred_rests: usize,
+    pub matched_rests: usize,
+    /// Matched notes and rests, and how many of those also have the right duration.
+    pub matched_events: usize,
+    pub matched_same_duration: usize,
+    pub truth_accidentals: usize,
+    pub matched_accidentals: usize,
+    pub truth_tuplet_events: usize,
+    /// Tuplet notes/rests matched with the right (tuplet-scaled) duration.
+    pub matched_tuplet_events: usize,
+    pub truth_multi_rests: usize,
+    pub matched_multi_rests: usize,
+}
+
+impl Counts {
+    pub fn add(&mut self, o: &Counts) {
+        self.truth_staves += o.truth_staves;
+        self.pred_staves += o.pred_staves;
+        self.truth_measures += o.truth_measures;
+        self.pred_measures += o.pred_measures;
+        self.aligned_measures += o.aligned_measures;
+        self.exact_measures += o.exact_measures;
+        self.truth_notes += o.truth_notes;
+        self.pred_notes += o.pred_notes;
+        self.matched_notes += o.matched_notes;
+        self.truth_rests += o.truth_rests;
+        self.pred_rests += o.pred_rests;
+        self.matched_rests += o.matched_rests;
+        self.matched_events += o.matched_events;
+        self.matched_same_duration += o.matched_same_duration;
+        self.truth_accidentals += o.truth_accidentals;
+        self.matched_accidentals += o.matched_accidentals;
+        self.truth_tuplet_events += o.truth_tuplet_events;
+        self.matched_tuplet_events += o.matched_tuplet_events;
+        self.truth_multi_rests += o.truth_multi_rests;
+        self.matched_multi_rests += o.matched_multi_rests;
+    }
+}
+
+/// Measure count of a document: the longest staff (staves of one score normally agree).
+pub fn measure_count(doc: &Doc) -> usize {
+    doc.staves
+        .iter()
+        .map(|s| s.measures.len())
+        .max()
+        .unwrap_or(0)
+}
+
+pub fn compare(truth: &Doc, pred: &Doc) -> Counts {
+    let mut c = Counts {
+        truth_staves: truth.staves.len(),
+        pred_staves: pred.staves.len(),
+        ..Default::default()
+    };
+    let empty = Vec::new();
+    for i in 0..truth.staves.len().max(pred.staves.len()) {
+        let t = truth.staves.get(i).map_or(&empty, |s| &s.measures);
+        let p = pred.staves.get(i).map_or(&empty, |s| &s.measures);
+        compare_staff(t, p, &mut c);
+    }
+    c
+}
+
+fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
+    c.truth_measures += truth.len();
+    c.pred_measures += pred.len();
+    for m in truth {
+        count_truth(m, c);
+    }
+    for m in pred {
+        for e in &m.events {
+            match e.kind {
+                Kind::Rest => c.pred_rests += 1,
+                Kind::Note { .. } => c.pred_notes += 1,
+            }
+        }
+    }
+    for (ti, pi) in align_measures(truth, pred) {
+        c.aligned_measures += 1;
+        let (t, p) = (&truth[ti], &pred[pi]);
+        if t.multi_rest.is_some() && t.multi_rest == p.multi_rest {
+            c.matched_multi_rests += 1;
+        }
+        let pairs = lcs_pairs(&t.events, &p.events);
+        for &(a, b) in &pairs {
+            let (te, pe) = (&t.events[a], &p.events[b]);
+            let same_duration = te.duration == pe.duration;
+            c.matched_events += 1;
+            c.matched_same_duration += same_duration as usize;
+            match te.kind {
+                Kind::Rest => c.matched_rests += 1,
+                Kind::Note { .. } => c.matched_notes += 1,
+            }
+            c.matched_accidentals += te.accidental as usize;
+            c.matched_tuplet_events += (te.tuplet && same_duration) as usize;
+        }
+        let exact = t.events.len() == p.events.len()
+            && pairs.len() == t.events.len()
+            && pairs.iter().all(|&(a, b)| {
+                t.events[a].onset == p.events[b].onset
+                    && t.events[a].duration == p.events[b].duration
+            });
+        c.exact_measures += exact as usize;
+    }
+}
+
+fn count_truth(m: &Measure, c: &mut Counts) {
+    c.truth_multi_rests += m.multi_rest.is_some() as usize;
+    for e in &m.events {
+        match e.kind {
+            Kind::Rest => c.truth_rests += 1,
+            Kind::Note { .. } => c.truth_notes += 1,
+        }
+        c.truth_accidentals += e.accidental as usize;
+        c.truth_tuplet_events += e.tuplet as usize;
+    }
+}
+
+/// Index pairs of a longest common subsequence of `a` and `b`, comparing kinds only.
+fn lcs_pairs(a: &[Ev], b: &[Ev]) -> Vec<(usize, usize)> {
+    let (n, m) = (a.len(), b.len());
+    let mut len = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            len[i][j] = if a[i].kind == b[j].kind {
+                len[i + 1][j + 1] + 1
+            } else {
+                len[i + 1][j].max(len[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j, mut pairs) = (0, 0, Vec::new());
+    while i < n && j < m {
+        if a[i].kind == b[j].kind {
+            pairs.push((i, j));
+            i += 1;
+            j += 1;
+        } else if len[i + 1][j] >= len[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    pairs
+}
+
+/// How alike two measures are, from 0 to 1.
+fn similarity(t: &Measure, p: &Measure) -> f64 {
+    let total = t.events.len() + p.events.len();
+    if total == 0 {
+        return 1.0;
+    }
+    2.0 * lcs_pairs(&t.events, &p.events).len() as f64 / total as f64
+}
+
+/// Aligns two measure sequences, maximizing total similarity. Pairing two measures
+/// earns a small bonus on top, so with equal counts and no evidence otherwise the
+/// alignment is one-to-one rather than leaving measures unpaired.
+fn align_measures(truth: &[Measure], pred: &[Measure]) -> Vec<(usize, usize)> {
+    const PAIR_BONUS: f64 = 0.01;
+    let (n, m) = (truth.len(), pred.len());
+    let mut score = vec![vec![0.0f64; m + 1]; n + 1];
+    for i in 1..=n {
+        for j in 1..=m {
+            let pair = score[i - 1][j - 1] + similarity(&truth[i - 1], &pred[j - 1]) + PAIR_BONUS;
+            score[i][j] = pair.max(score[i - 1][j]).max(score[i][j - 1]);
+        }
+    }
+    let (mut i, mut j, mut pairs) = (n, m, Vec::new());
+    while i > 0 && j > 0 {
+        if score[i][j] == score[i - 1][j] {
+            i -= 1;
+        } else if score[i][j] == score[i][j - 1] {
+            j -= 1;
+        } else {
+            pairs.push((i - 1, j - 1));
+            i -= 1;
+            j -= 1;
+        }
+    }
+    pairs.reverse();
+    pairs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::parse::Staff;
+    use super::*;
+    use transcribr_ir::Rational;
+
+    fn note(onset: i64, dur: i64, step: u8) -> Ev {
+        Ev {
+            onset: Rational::whole(onset),
+            duration: Rational::whole(dur),
+            kind: Kind::Note {
+                step,
+                alter: 0,
+                octave: 4,
+            },
+            tuplet: false,
+            accidental: false,
+        }
+    }
+
+    fn rest(onset: i64, dur: i64) -> Ev {
+        Ev {
+            onset: Rational::whole(onset),
+            duration: Rational::whole(dur),
+            kind: Kind::Rest,
+            tuplet: false,
+            accidental: false,
+        }
+    }
+
+    fn measure(events: Vec<Ev>) -> Measure {
+        Measure {
+            events,
+            multi_rest: None,
+        }
+    }
+
+    fn doc(measures: Vec<Measure>) -> Doc {
+        Doc {
+            staves: vec![Staff { measures }],
+        }
+    }
+
+    fn sample() -> Vec<Measure> {
+        vec![
+            measure(vec![note(0, 2, 0), note(2, 2, 1)]),
+            measure(vec![rest(0, 4)]),
+            measure(vec![note(0, 1, 2), note(1, 1, 3), note(2, 2, 4)]),
+            measure(vec![note(0, 4, 5)]),
+        ]
+    }
+
+    #[test]
+    fn identical_scores_match_fully() {
+        let c = compare(&doc(sample()), &doc(sample()));
+        assert_eq!(c.aligned_measures, 4);
+        assert_eq!(c.exact_measures, 4);
+        assert_eq!(c.matched_notes, c.truth_notes);
+        assert_eq!(c.matched_rests, 1);
+        assert_eq!(c.matched_same_duration, c.matched_events);
+    }
+
+    #[test]
+    fn a_missing_measure_does_not_shift_the_rest() {
+        let mut pred = sample();
+        pred.remove(1);
+        let c = compare(&doc(sample()), &doc(pred));
+        assert_eq!(c.aligned_measures, 3);
+        assert_eq!(c.exact_measures, 3);
+        assert_eq!(c.matched_notes, c.truth_notes);
+        assert_eq!(c.matched_rests, 0);
+    }
+
+    #[test]
+    fn a_wrong_duration_costs_only_that_note() {
+        let mut pred = sample();
+        pred[2] = measure(vec![note(0, 2, 2), note(2, 1, 3), note(3, 1, 4)]);
+        let c = compare(&doc(sample()), &doc(pred));
+        assert_eq!(c.matched_notes, c.truth_notes);
+        assert_eq!(c.matched_events - c.matched_same_duration, 2);
+        assert_eq!(c.exact_measures, 3);
+    }
+
+    #[test]
+    fn empty_prediction_scores_zero() {
+        let c = compare(&doc(sample()), &Doc::default());
+        assert_eq!(c.truth_staves, 1);
+        assert_eq!(c.pred_staves, 0);
+        assert_eq!(c.aligned_measures, 0);
+        assert_eq!(c.matched_events, 0);
+        assert_eq!(c.truth_notes, 6);
+    }
+
+    #[test]
+    fn multi_rest_matches_on_count() {
+        let mut t = vec![measure(vec![rest(0, 4)]); 3];
+        t[0].multi_rest = Some(3);
+        let mut p = t.clone();
+        let c = compare(&doc(t.clone()), &doc(p.clone()));
+        assert_eq!((c.truth_multi_rests, c.matched_multi_rests), (1, 1));
+        p[0].multi_rest = Some(2);
+        let c = compare(&doc(t), &doc(p));
+        assert_eq!(c.matched_multi_rests, 0);
+    }
+}
