@@ -11,7 +11,8 @@ pub fn page_layout(mscz: &[u8]) -> Result<(Vec<u8>, bool)> {
     let view = Regex::new(r#""viewMode"\s*:\s*"[^"]*""#).unwrap();
     let mut archive = zip::ZipArchive::new(Cursor::new(mscz)).context("reading .mscz as zip")?;
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
     let mut changed = false;
     for i in 0..archive.len() {
         let mut f = archive.by_index(i)?;
@@ -24,7 +25,11 @@ pub fn page_layout(mscz: &[u8]) -> Result<(Vec<u8>, bool)> {
         f.read_to_end(&mut data)?;
         if name.ends_with(".mscx") || name == "viewsettings.json" {
             let text = String::from_utf8_lossy(&data);
-            let new = if name.ends_with(".mscx") { layout.replace_all(&text, "") } else { view.replace_all(&text, r#""viewMode": "page""#) };
+            let new = if name.ends_with(".mscx") {
+                layout.replace_all(&text, "")
+            } else {
+                view.replace_all(&text, r#""viewMode": "page""#)
+            };
             if new != text {
                 changed = true;
                 data = new.into_owned().into_bytes();

@@ -1,0 +1,218 @@
+use thiserror::Error;
+
+use crate::attributes::{Clef, Key, Time};
+use crate::event::Event;
+use crate::rational::Rational;
+
+#[derive(Error, Debug)]
+pub enum VoiceError {
+    #[error("voice events sum to {actual}, but the measure length is {expected}")]
+    WrongLength {
+        expected: Rational,
+        actual: Rational,
+    },
+    #[error("event has zero or negative duration")]
+    NonPositiveDuration,
+    #[error("beam run is not contiguous: events at positions {0:?} share a beam id with a gap between them")]
+    DiscontiguousBeam(Vec<usize>),
+    #[error("beam id is used by only one event; a beam needs at least two")]
+    SingletonBeam,
+}
+
+/// One voice within a measure. The only way to build one is
+/// [`Voice::new`], which checks that the events sum to exactly the
+/// measure's length and that every beam run is contiguous — so an
+/// invalid voice cannot exist once constructed.
+#[derive(Clone, Debug)]
+pub struct Voice {
+    events: Vec<Event>,
+}
+
+impl Voice {
+    pub fn new(events: Vec<Event>, measure_length: Rational) -> Result<Self, VoiceError> {
+        let mut total = Rational::ZERO;
+        for event in &events {
+            let duration = event.duration();
+            if !duration.is_positive() {
+                return Err(VoiceError::NonPositiveDuration);
+            }
+            total = total + duration;
+        }
+        if total != measure_length {
+            return Err(VoiceError::WrongLength {
+                expected: measure_length,
+                actual: total,
+            });
+        }
+        check_beam_contiguity(&events)?;
+        Ok(Voice { events })
+    }
+
+    pub fn events(&self) -> &[Event] {
+        &self.events
+    }
+}
+
+fn check_beam_contiguity(events: &[Event]) -> Result<(), VoiceError> {
+    use std::collections::HashMap;
+
+    let mut runs: HashMap<crate::SpanId, Vec<usize>> = HashMap::new();
+    for (index, event) in events.iter().enumerate() {
+        if let Some(id) = event.beam_id() {
+            runs.entry(id).or_default().push(index);
+        }
+    }
+    for (_id, positions) in runs {
+        if positions.len() < 2 {
+            return Err(VoiceError::SingletonBeam);
+        }
+        let is_contiguous = positions
+            .iter()
+            .zip(positions.iter().skip(1))
+            .all(|(a, b)| b - a == 1);
+        if !is_contiguous {
+            return Err(VoiceError::DiscontiguousBeam(positions));
+        }
+    }
+    Ok(())
+}
+
+/// Attribute changes that take effect at the start of a measure. `None`
+/// means "unchanged from the previous measure" (or treble/C major/4-4 if
+/// this is the first measure and the field was never set).
+#[derive(Clone, Debug, Default)]
+pub struct MeasureAttributes {
+    pub clef: Option<Clef>,
+    pub key: Option<Key>,
+    pub time: Option<Time>,
+}
+
+#[derive(Error, Debug)]
+pub enum MeasureError {
+    #[error("measure has no voices")]
+    NoVoices,
+    #[error(transparent)]
+    Voice(#[from] VoiceError),
+}
+
+#[derive(Clone, Debug)]
+pub struct Measure {
+    attributes: MeasureAttributes,
+    voices: Vec<Voice>,
+}
+
+impl Measure {
+    /// Builds a measure from raw event lists, one per voice, validating
+    /// each against `length`. This is the "sanitizer" entry point described
+    /// in the plan is expected to call `Voice::new` per voice ahead of time
+    /// and fall back to a measure rest on failure; `Measure::new` itself
+    /// never silently fixes anything.
+    pub fn new(attributes: MeasureAttributes, voices: Vec<Voice>) -> Result<Self, MeasureError> {
+        if voices.is_empty() {
+            return Err(MeasureError::NoVoices);
+        }
+        Ok(Measure { attributes, voices })
+    }
+
+    /// A single-voice measure containing one measure rest — the
+    /// irreducible, always-valid building block used by the skeleton
+    /// fallback and by the sanitizer when nothing better can be built.
+    pub fn rest(length: Rational, attributes: MeasureAttributes) -> Self {
+        let voice = Voice::new(vec![Event::rest(length)], length)
+            .expect("a single rest spanning the measure length is always valid");
+        Measure {
+            attributes,
+            voices: vec![voice],
+        }
+    }
+
+    pub fn attributes(&self) -> &MeasureAttributes {
+        &self.attributes
+    }
+
+    pub fn voices(&self) -> &[Voice] {
+        &self.voices
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Pitch;
+    use crate::Step;
+
+    #[test]
+    fn full_measure_rest_is_valid() {
+        let voice = Voice::new(vec![Event::rest(Rational::WHOLE)], Rational::WHOLE).unwrap();
+        assert_eq!(voice.events().len(), 1);
+    }
+
+    #[test]
+    fn short_voice_is_rejected() {
+        let err = Voice::new(vec![Event::rest(Rational::QUARTER)], Rational::WHOLE).unwrap_err();
+        assert!(matches!(err, VoiceError::WrongLength { .. }));
+    }
+
+    #[test]
+    fn overfull_voice_is_rejected() {
+        let events = vec![Event::rest(Rational::WHOLE), Event::rest(Rational::QUARTER)];
+        let err = Voice::new(events, Rational::WHOLE).unwrap_err();
+        assert!(matches!(err, VoiceError::WrongLength { .. }));
+    }
+
+    #[test]
+    fn four_quarters_fill_four_four() {
+        let pitch = Pitch::new(Step::C, 0, 4).unwrap();
+        let events = vec![
+            Event::note(pitch, Rational::QUARTER),
+            Event::note(pitch, Rational::QUARTER),
+            Event::note(pitch, Rational::QUARTER),
+            Event::note(pitch, Rational::QUARTER),
+        ];
+        assert!(Voice::new(events, Rational::WHOLE).is_ok());
+    }
+
+    #[test]
+    fn measure_needs_at_least_one_voice() {
+        let attrs = MeasureAttributes::default();
+        assert!(matches!(
+            Measure::new(attrs, vec![]),
+            Err(MeasureError::NoVoices)
+        ));
+    }
+
+    #[test]
+    fn discontiguous_beam_is_rejected() {
+        let pitch = Pitch::new(Step::C, 0, 4).unwrap();
+        let mut registry = crate::SpanRegistry::new();
+        let beam = registry.open();
+        let beamed = |id| match Event::note(pitch, Rational::EIGHTH) {
+            Event::Chord {
+                notes,
+                duration,
+                slur_starts,
+                slur_stops,
+                tuplet_start,
+                tuplet_stop,
+                ..
+            } => Event::Chord {
+                notes,
+                duration,
+                slur_starts,
+                slur_stops,
+                tuplet_start,
+                tuplet_stop,
+                beam_id: id,
+            },
+            _ => unreachable!(),
+        };
+        let events = vec![
+            beamed(Some(beam)),
+            Event::rest(Rational::EIGHTH),
+            beamed(Some(beam)),
+            Event::rest(Rational::new(5, 8)),
+        ];
+        let err = Voice::new(events, Rational::WHOLE).unwrap_err();
+        assert!(matches!(err, VoiceError::DiscontiguousBeam(_)));
+    }
+}

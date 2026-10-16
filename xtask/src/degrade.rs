@@ -21,7 +21,8 @@ pub fn flatten_png(path: &Path) -> Result<bool> {
         let a = a as f32 / 255.0;
         Luma([(l * a + 255.0 * (1.0 - a)).round() as u8])
     });
-    gray.save(path).with_context(|| format!("writing {}", path.display()))?;
+    gray.save(path)
+        .with_context(|| format!("writing {}", path.display()))?;
     Ok(true)
 }
 
@@ -55,11 +56,21 @@ pub fn params_for(unit_id: &str, page: usize) -> DegradeParams {
 }
 
 pub fn degrade(src: &Path, out: &Path, p: &DegradeParams, unit_id: &str) -> Result<()> {
-    let img = image::open(src).with_context(|| format!("opening {}", src.display()))?.to_luma8();
+    let img = image::open(src)
+        .with_context(|| format!("opening {}", src.display()))?
+        .to_luma8();
     let (w, h) = img.dimensions();
-    let (nw, nh) = (((w as f64) * p.scale).round() as u32, ((h as f64) * p.scale).round() as u32);
+    let (nw, nh) = (
+        ((w as f64) * p.scale).round() as u32,
+        ((h as f64) * p.scale).round() as u32,
+    );
     let mut img = image::imageops::resize(&img, nw.max(1), nh.max(1), FilterType::Triangle);
-    img = rotate_about_center(&img, p.rotate_deg.to_radians() as f32, Interpolation::Bilinear, Luma([255]));
+    img = rotate_about_center(
+        &img,
+        p.rotate_deg.to_radians() as f32,
+        Interpolation::Bilinear,
+        Luma([255]),
+    );
     if p.blur_sigma > 0.3 {
         img = imageproc::filter::gaussian_blur_f32(&img, p.blur_sigma as f32);
     }

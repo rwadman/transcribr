@@ -48,8 +48,15 @@ fn ascii_words(s: &str) -> String {
 
 /// File/directory-safe name: "Trumpet in B♭" -> "trumpet-in-bb".
 pub fn slugify(s: &str) -> String {
-    let slug = ascii_words(s).split_whitespace().collect::<Vec<_>>().join("-");
-    if slug.is_empty() { "untitled".into() } else { slug }
+    let slug = ascii_words(s)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-");
+    if slug.is_empty() {
+        "untitled".into()
+    } else {
+        slug
+    }
 }
 
 /// Key for matching titles and part names: "Trumpet_in_Bb" and "Trumpet in B♭" both give "trumpetinbb".
@@ -107,7 +114,9 @@ pub fn page_files(dir: &Path, stem: &str, ext: &str) -> Vec<(usize, PathBuf)> {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
-            let n = name.strip_prefix(&format!("{stem}-"))?.strip_suffix(&format!(".{ext}"))?;
+            let n = name
+                .strip_prefix(&format!("{stem}-"))?
+                .strip_suffix(&format!(".{ext}"))?;
             Some((n.parse().ok()?, e.path()))
         })
         .collect();

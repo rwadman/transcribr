@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: fmt, clippy, test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace
+
+  mscore-smoke-test:
+    name: MuseScore round-trip (best-effort)
+    runs-on: ubuntu-latest
+    # Best-effort for now: Ubuntu's apt package is MuseScore 3, not the
+    # MuseScore 4.7.5 this was verified against locally (PLAN.md §5 notes
+    # real behavior differences between MuseScore versions). This still
+    # catches gross corruption — a measure/note/rest count mismatch, or no
+    # output file at all — without blocking merges on a MuseScore-3-only
+    # quirk until a MuseScore 4 CLI is available in CI.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install MuseScore 3 (provides the `mscore3` CLI)
+        run: sudo apt-get update && sudo apt-get install -y musescore3 xvfb
+
+      - name: Build transcribr
+        run: cargo build -p transcribr-cli
+
+      - name: Generate a skeleton score
+        run: ./target/debug/transcribr --empty 3x16 -o /tmp/skeleton.musicxml
+
+      - name: Run the MuseScore smoke test
+        env:
+          MSCORE_BIN: mscore3
+        run: xvfb-run -a ./scripts/mscore-smoke-test.sh /tmp/skeleton.musicxml

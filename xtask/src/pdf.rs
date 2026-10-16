@@ -18,7 +18,12 @@ pub struct PdfInfo {
 
 fn decode_pdf_string(b: &[u8]) -> String {
     if let Some(rest) = b.strip_prefix(&[0xFE, 0xFF]) {
-        let units: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes(*c))
+            .collect();
         String::from_utf16_lossy(&units)
     } else {
         b.iter().map(|&c| c as char).collect()
@@ -64,7 +69,15 @@ pub fn inspect(bytes: &[u8]) -> PdfInfo {
             fonts += 1;
         }
     }
-    PdfInfo { pages, musescore: producer.contains("MuseScore"), producer, images, fonts, kind: kind_of(images, fonts).into(), error: None }
+    PdfInfo {
+        pages,
+        musescore: producer.contains("MuseScore"),
+        producer,
+        images,
+        fonts,
+        kind: kind_of(images, fonts).into(),
+        error: None,
+    }
 }
 
 fn kind_of(images: usize, fonts: usize) -> &'static str {
@@ -78,7 +91,12 @@ fn kind_of(images: usize, fonts: usize) -> &'static str {
 /// Fallback for PDFs lopdf rejects (e.g. the slightly malformed cross-reference tables Qt writes,
 /// which viewers repair silently). Reads uncompressed object dictionaries straight from the bytes.
 fn scan_raw(bytes: &[u8], lopdf_error: String) -> PdfInfo {
-    let count = |re: &str| regex::bytes::Regex::new(re).unwrap().find_iter(bytes).count();
+    let count = |re: &str| {
+        regex::bytes::Regex::new(re)
+            .unwrap()
+            .find_iter(bytes)
+            .count()
+    };
     let pages = count(r"/Type\s*/Page\b");
     let images = count(r"/Subtype\s*/Image\b");
     let fonts = count(r"/Type\s*/Font\b");
@@ -86,7 +104,9 @@ fn scan_raw(bytes: &[u8], lopdf_error: String) -> PdfInfo {
     for key in ["Producer", "Creator"] {
         let re = regex::bytes::Regex::new(&format!(r"/{key}\s*\(")).unwrap();
         if let Some(m) = re.find(bytes) {
-            let v = decode_pdf_string(&literal_string(&bytes[m.end()..])).trim().to_string();
+            let v = decode_pdf_string(&literal_string(&bytes[m.end()..]))
+                .trim()
+                .to_string();
             if !v.is_empty() && !producer.contains(&v) {
                 producer.push(v);
             }
@@ -94,9 +114,25 @@ fn scan_raw(bytes: &[u8], lopdf_error: String) -> PdfInfo {
     }
     let producer = producer.join(" / ");
     if pages == 0 {
-        return PdfInfo { pages, producer, images, fonts, kind: "unknown".into(), musescore: false, error: Some(lopdf_error) };
+        return PdfInfo {
+            pages,
+            producer,
+            images,
+            fonts,
+            kind: "unknown".into(),
+            musescore: false,
+            error: Some(lopdf_error),
+        };
     }
-    PdfInfo { pages, musescore: producer.contains("MuseScore"), producer, images, fonts, kind: kind_of(images, fonts).into(), error: Some(format!("{lopdf_error} (read with the fallback scanner)")) }
+    PdfInfo {
+        pages,
+        musescore: producer.contains("MuseScore"),
+        producer,
+        images,
+        fonts,
+        kind: kind_of(images, fonts).into(),
+        error: Some(format!("{lopdf_error} (read with the fallback scanner)")),
+    }
 }
 
 /// Body of a PDF literal string, starting just after its opening parenthesis.

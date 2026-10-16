@@ -21,6 +21,9 @@ pub struct JobEntry {
     pub out: Vec<String>,
 }
 
+/// Part name and .mscz bytes for each part of a score.
+pub type Parts = Vec<(String, Vec<u8>)>;
+
 pub struct MuseScore {
     pub bin: PathBuf,
 }
@@ -96,18 +99,32 @@ impl MuseScore {
     }
 
     /// Run batch jobs in chunks, `parallel` MuseScore processes at a time.
-    pub fn run_jobs(&self, entries: &[JobEntry], style: Option<&Path>, dpi: u32, parallel: usize, work: &Path, phase: &str) -> Result<()> {
+    pub fn run_jobs(
+        &self,
+        entries: &[JobEntry],
+        style: Option<&Path>,
+        dpi: u32,
+        parallel: usize,
+        work: &Path,
+        phase: &str,
+    ) -> Result<()> {
         if entries.is_empty() {
             return Ok(());
         }
         fs::create_dir_all(work)?;
-        let chunks: Vec<(usize, Vec<JobEntry>)> = entries.chunks(10).map(<[JobEntry]>::to_vec).enumerate().collect();
+        let chunks: Vec<(usize, Vec<JobEntry>)> = entries
+            .chunks(10)
+            .map(<[JobEntry]>::to_vec)
+            .enumerate()
+            .collect();
         let total = chunks.len();
         let queue = Mutex::new(VecDeque::from(chunks));
         std::thread::scope(|s| {
             for _ in 0..parallel.max(1) {
                 s.spawn(|| loop {
-                    let Some((i, chunk)) = queue.lock().unwrap().pop_front() else { break };
+                    let Some((i, chunk)) = queue.lock().unwrap().pop_front() else {
+                        break;
+                    };
                     let job = work.join(format!("{phase}-{i:03}.json"));
                     let log = work.join(format!("{phase}-{i:03}.log"));
                     if fs::write(&job, serde_json::to_vec_pretty(&chunk).unwrap()).is_err() {
@@ -117,7 +134,11 @@ impl MuseScore {
                     args.push("-j".into());
                     args.push(job.into());
                     let code = self.run(&args, &log, Duration::from_secs(20 * 60));
-                    eprintln!("  [{phase}] batch {}/{total} finished ({})", i + 1, describe(&code));
+                    eprintln!(
+                        "  [{phase}] batch {}/{total} finished ({})",
+                        i + 1,
+                        describe(&code)
+                    );
                 });
             }
         });
@@ -125,7 +146,14 @@ impl MuseScore {
     }
 
     /// Export one output file (used to retry what a batch job didn't produce).
-    pub fn export_one(&self, input: &Path, output: &Path, style: Option<&Path>, dpi: u32, log: &Path) -> Result<Outcome> {
+    pub fn export_one(
+        &self,
+        input: &Path,
+        output: &Path,
+        style: Option<&Path>,
+        dpi: u32,
+        log: &Path,
+    ) -> Result<Outcome> {
         let mut args = Self::common_args(style, dpi);
         args.push("-o".into());
         args.push(output.into());
@@ -134,18 +162,25 @@ impl MuseScore {
     }
 
     /// Split a score into its parts. Returns (part name, .mscz bytes); the list includes "Score".
-    pub fn score_parts(&self, input: &Path, json_out: &Path, log: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+    pub fn score_parts(&self, input: &Path, json_out: &Path, log: &Path) -> Result<Parts> {
         #[derive(Deserialize)]
         struct PartsJson {
             parts: Vec<String>,
             #[serde(rename = "partsBin")]
             parts_bin: Vec<String>,
         }
-        let args: Vec<OsString> = vec!["--score-parts".into(), input.into(), "-o".into(), json_out.into()];
+        let args: Vec<OsString> = vec![
+            "--score-parts".into(),
+            input.into(),
+            "-o".into(),
+            json_out.into(),
+        ];
         let code = self.run(&args, log, Duration::from_secs(5 * 60))?;
-        let text = fs::read(json_out).with_context(|| format!("MuseScore wrote no parts data ({})", describe(&Ok(code))))?;
+        let text = fs::read(json_out)
+            .with_context(|| format!("MuseScore wrote no parts data ({})", describe(&Ok(code))))?;
         let _ = fs::remove_file(json_out);
-        let parsed: PartsJson = serde_json::from_slice(&text).context("parsing MuseScore parts data")?;
+        let parsed: PartsJson =
+            serde_json::from_slice(&text).context("parsing MuseScore parts data")?;
         let b64 = base64::engine::general_purpose::STANDARD;
         parsed
             .parts

@@ -103,7 +103,10 @@ struct Found {
 
 impl Found {
     fn stem(&self) -> String {
-        Path::new(&self.refs[0].path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        Path::new(&self.refs[0].path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
     }
 }
 
@@ -165,7 +168,15 @@ struct Unit {
 }
 
 impl Unit {
-    fn new(id: String, kind: &str, title: String, dir: String, source_hash: String, sources: Vec<SourceRef>, split: String) -> Self {
+    fn new(
+        id: String,
+        kind: &str,
+        title: String,
+        dir: String,
+        source_hash: String,
+        sources: Vec<SourceRef>,
+        split: String,
+    ) -> Self {
         Unit {
             id,
             kind: kind.into(),
@@ -212,18 +223,31 @@ struct Stale {
 }
 
 pub fn run(args: Args) -> Result<()> {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
-    let root = args.root.clone().unwrap_or_else(|| workspace.join("corpus"));
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let root = args
+        .root
+        .clone()
+        .unwrap_or_else(|| workspace.join("corpus"));
     fs::create_dir_all(&root)?;
     let cfg_path = root.join("sources.toml");
     if !cfg_path.exists() {
         fs::write(&cfg_path, EXAMPLE_CONFIG)?;
-        bail!("Created {} with example sources. Check the paths, then run again.", cfg_path.display());
+        bail!(
+            "Created {} with example sources. Check the paths, then run again.",
+            cfg_path.display()
+        );
     }
-    let cfg: Config = toml::from_str(&fs::read_to_string(&cfg_path)?).with_context(|| format!("reading {}", cfg_path.display()))?;
+    let cfg: Config = toml::from_str(&fs::read_to_string(&cfg_path)?)
+        .with_context(|| format!("reading {}", cfg_path.display()))?;
     for v in &cfg.variants {
         if !STYLES.iter().any(|s| s.0 == v) {
-            bail!("Unknown variant \"{v}\" in sources.toml. Known: {}", default_variants().join(", "));
+            bail!(
+                "Unknown variant \"{v}\" in sources.toml. Known: {}",
+                default_variants().join(", ")
+            );
         }
     }
     let ms = MuseScore::locate(cfg.musescore.as_deref())?;
@@ -240,9 +264,17 @@ pub fn run(args: Args) -> Result<()> {
     if let Some(n) = args.limit {
         scores.truncate(n);
     }
-    eprintln!("  {} scores, {} PDFs, {} skipped", scores.len(), pdfs.len(), skipped.len());
+    eprintln!(
+        "  {} scores, {} PDFs, {} skipped",
+        scores.len(),
+        pdfs.len(),
+        skipped.len()
+    );
 
-    let mut units = scores.iter().map(|f| score_unit(&root, f)).collect::<Result<Vec<_>>>()?;
+    let mut units = scores
+        .iter()
+        .map(|f| score_unit(&root, f))
+        .collect::<Result<Vec<_>>>()?;
     extract_parts(&ms, &root, &work, &mut units, args.jobs)?;
 
     for u in units.iter_mut() {
@@ -250,16 +282,48 @@ pub fn run(args: Args) -> Result<()> {
             u.errors.push(format!("preparing render.mscz: {e:#}"));
         }
     }
-    export(&ms, &root, &work, &mut units, &ExportSpec { phase: "base", style: None, dpi: cfg.dpi, sub: None, outputs: &["truth.musicxml", "score.pdf", "page.png", "page.svg"] }, args.jobs)?;
-    let variants: Vec<String> = if args.no_variants { vec![] } else { cfg.variants.clone() };
+    export(
+        &ms,
+        &root,
+        &work,
+        &mut units,
+        &ExportSpec {
+            phase: "base",
+            style: None,
+            dpi: cfg.dpi,
+            sub: None,
+            outputs: &["truth.musicxml", "score.pdf", "page.png", "page.svg"],
+        },
+        args.jobs,
+    )?;
+    let variants: Vec<String> = if args.no_variants {
+        vec![]
+    } else {
+        cfg.variants.clone()
+    };
     for v in &variants {
         let style = write_style(&root, v)?;
         let sub = format!("variants/{v}");
-        export(&ms, &root, &work, &mut units, &ExportSpec { phase: v, style: Some(style), dpi: cfg.variant_dpi, sub: Some(sub), outputs: &["truth.musicxml", "page.png"] }, args.jobs)?;
+        export(
+            &ms,
+            &root,
+            &work,
+            &mut units,
+            &ExportSpec {
+                phase: v,
+                style: Some(style),
+                dpi: cfg.variant_dpi,
+                sub: Some(sub),
+                outputs: &["truth.musicxml", "page.png"],
+            },
+            args.jobs,
+        )?;
     }
 
     eprintln!("Post-processing page images…");
-    units.par_iter_mut().for_each(|u| postprocess(&root, u, &variants, !args.no_degrade));
+    units
+        .par_iter_mut()
+        .for_each(|u| postprocess(&root, u, &variants, !args.no_degrade));
 
     eprintln!("Sorting {} PDFs into tiers…", pdfs.len());
     let (inputs, stale) = place_pdfs(&root, &mut units, &pdfs, args.limit.is_some())?;
@@ -285,7 +349,18 @@ pub fn run(args: Args) -> Result<()> {
     }
     write_json(
         &root.join("manifest.json"),
-        &Manifest { generated_by: "cargo xtask corpus", musescore: &version, dpi: cfg.dpi, variant_dpi: cfg.variant_dpi, variants: &variants, sources_unchanged: changes.is_empty(), units: &units, inputs: &inputs, stale: &stale, skipped: &skipped },
+        &Manifest {
+            generated_by: "cargo xtask corpus",
+            musescore: &version,
+            dpi: cfg.dpi,
+            variant_dpi: cfg.variant_dpi,
+            variants: &variants,
+            sources_unchanged: changes.is_empty(),
+            units: &units,
+            inputs: &inputs,
+            stale: &stale,
+            skipped: &skipped,
+        },
     )?;
     if args.limit.is_none() {
         remove_orphans(&root, &units, &inputs)?;
@@ -310,41 +385,83 @@ fn discover(cfg: &Config) -> (Vec<Found>, Vec<Found>, Vec<Skipped>) {
     for src in &cfg.sources {
         let root = expand_tilde(&src.path);
         if !root.is_dir() {
-            skipped.push(Skipped { source: SourceRef { source: src.name.clone(), path: String::new() }, reason: format!("folder not found: {}", root.display()) });
+            skipped.push(Skipped {
+                source: SourceRef {
+                    source: src.name.clone(),
+                    path: String::new(),
+                },
+                reason: format!("folder not found: {}", root.display()),
+            });
             continue;
         }
-        let walker = walkdir::WalkDir::new(&root).follow_links(false).into_iter().filter_entry(|e| {
-            let name = e.file_name().to_string_lossy();
-            e.depth() == 0 || (!name.starts_with('.') && !src.exclude.iter().any(|x| *x == name))
-        });
+        let walker = walkdir::WalkDir::new(&root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|e| {
+                let name = e.file_name().to_string_lossy();
+                e.depth() == 0
+                    || (!name.starts_with('.') && !src.exclude.iter().any(|x| *x == name))
+            });
         for entry in walker.flatten() {
             if !entry.file_type().is_file() {
                 continue;
             }
-            let ext = entry.path().extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+            let ext = entry
+                .path()
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase);
             let map = match ext.as_deref() {
                 Some("mscz") => &mut mscz,
                 Some("pdf") => &mut pdfs,
                 _ => continue,
             };
-            let rel = entry.path().strip_prefix(&root).unwrap().to_string_lossy().into_owned();
-            let sref = SourceRef { source: src.name.clone(), path: rel };
+            let rel = entry
+                .path()
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let sref = SourceRef {
+                source: src.name.clone(),
+                path: rel,
+            };
             let Ok(meta) = entry.metadata() else { continue };
             if is_dataless(&meta) {
-                skipped.push(Skipped { source: sref, reason: "online-only (Google Drive hasn't downloaded it)".into() });
+                skipped.push(Skipped {
+                    source: sref,
+                    reason: "online-only (Google Drive hasn't downloaded it)".into(),
+                });
                 continue;
             }
             match read_with_retry(entry.path()) {
-                Ok(bytes) if bytes.is_empty() => skipped.push(Skipped { source: sref, reason: "empty file".into() }),
+                Ok(bytes) if bytes.is_empty() => skipped.push(Skipped {
+                    source: sref,
+                    reason: "empty file".into(),
+                }),
                 Ok(bytes) => {
                     let hash = sha256_hex(&bytes);
-                    map.entry(hash.clone()).or_insert_with(|| Found { hash, refs: vec![], bytes }).refs.push(sref);
+                    map.entry(hash.clone())
+                        .or_insert_with(|| Found {
+                            hash,
+                            refs: vec![],
+                            bytes,
+                        })
+                        .refs
+                        .push(sref);
                 }
-                Err(e) => skipped.push(Skipped { source: sref, reason: format!("unreadable: {e}") }),
+                Err(e) => skipped.push(Skipped {
+                    source: sref,
+                    reason: format!("unreadable: {e}"),
+                }),
             }
         }
     }
-    (mscz.into_values().collect(), pdfs.into_values().collect(), skipped)
+    (
+        mscz.into_values().collect(),
+        pdfs.into_values().collect(),
+        skipped,
+    )
 }
 
 // ---------- 2–3. score and part units ----------
@@ -352,7 +469,12 @@ fn discover(cfg: &Config) -> (Vec<Found>, Vec<Found>, Vec<Skipped>) {
 /// Dev or test, from the normalized title, so different files of the same tune
 /// (e.g. a library copy and the band's copy) never end up on both sides.
 fn split_of(title: &str) -> String {
-    if seed_of(&norm(title)) % 5 == 0 { "test" } else { "dev" }.into()
+    if seed_of(&norm(title)).is_multiple_of(5) {
+        "test"
+    } else {
+        "dev"
+    }
+    .into()
 }
 
 fn load_meta(dir: &Path) -> Option<Unit> {
@@ -374,7 +496,15 @@ fn score_unit(root: &Path, f: &Found) -> Result<Unit> {
     fs::create_dir_all(&dir)?;
     write_if_missing(&dir.join("source.mscz"), &f.bytes)?;
     let split = split_of(&title);
-    let mut u = Unit::new(id, "score", title.clone(), dir_rel, f.hash.clone(), f.refs.clone(), split);
+    let mut u = Unit::new(
+        id,
+        "score",
+        title.clone(),
+        dir_rel,
+        f.hash.clone(),
+        f.refs.clone(),
+        split,
+    );
     if let Some(old) = load_meta(&dir).filter(|o| o.source_hash == f.hash) {
         u.parts_extracted = old.parts_extracted;
         u.parts = old.parts;
@@ -383,16 +513,32 @@ fn score_unit(root: &Path, f: &Found) -> Result<Unit> {
 }
 
 fn part_unit(root: &Path, score: &Unit, p: &PartRef) -> Result<Unit> {
-    let slug = p.id.strip_prefix(&format!("{}--", score.id)).unwrap_or(&p.id);
+    let slug =
+        p.id.strip_prefix(&format!("{}--", score.id))
+            .unwrap_or(&p.id);
     let dir_rel = format!("{}/parts/{slug}", score.dir);
     let bytes = fs::read(root.join(&dir_rel).join("source.mscz"))?;
-    let mut u = Unit::new(p.id.clone(), "part", score.title.clone(), dir_rel, sha256_hex(&bytes), score.sources.clone(), score.split.clone());
+    let mut u = Unit::new(
+        p.id.clone(),
+        "part",
+        score.title.clone(),
+        dir_rel,
+        sha256_hex(&bytes),
+        score.sources.clone(),
+        score.split.clone(),
+    );
     u.parent = Some(score.id.clone());
     u.part_name = Some(p.name.clone());
     Ok(u)
 }
 
-fn extract_parts(ms: &MuseScore, root: &Path, work: &Path, units: &mut Vec<Unit>, jobs: usize) -> Result<()> {
+fn extract_parts(
+    ms: &MuseScore,
+    root: &Path,
+    work: &Path,
+    units: &mut Vec<Unit>,
+    jobs: usize,
+) -> Result<()> {
     let todo: Vec<usize> = (0..units.len())
         .filter(|&i| {
             let u = &units[i];
@@ -402,13 +548,22 @@ fn extract_parts(ms: &MuseScore, root: &Path, work: &Path, units: &mut Vec<Unit>
     if !todo.is_empty() {
         eprintln!("Extracting parts from {} scores…", todo.len());
     }
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs.max(1)).build()?;
-    let results: Vec<(usize, Result<Vec<(String, Vec<u8>)>>)> = pool.install(|| {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(jobs.max(1))
+        .build()?;
+    let results: Vec<(usize, Result<crate::musescore::Parts>)> = pool.install(|| {
         todo.par_iter()
             .map(|&i| {
                 let u = &units[i];
                 let src = root.join(&u.dir).join("source.mscz");
-                (i, ms.score_parts(&src, &work.join(format!("parts-{}.json", u.id)), &work.join(format!("parts-{}.log", u.id))))
+                (
+                    i,
+                    ms.score_parts(
+                        &src,
+                        &work.join(format!("parts-{}.json", u.id)),
+                        &work.join(format!("parts-{}.log", u.id)),
+                    ),
+                )
             })
             .collect()
     });
@@ -423,7 +578,10 @@ fn extract_parts(ms: &MuseScore, root: &Path, work: &Path, units: &mut Vec<Unit>
                         let mut slug = slugify(&name);
                         let base = slug.clone();
                         let mut k = 2;
-                        while refs.iter().any(|r: &PartRef| r.id.ends_with(&format!("--{slug}"))) {
+                        while refs
+                            .iter()
+                            .any(|r: &PartRef| r.id.ends_with(&format!("--{slug}")))
+                        {
                             slug = format!("{base}-{k}");
                             k += 1;
                         }
@@ -433,13 +591,18 @@ fn extract_parts(ms: &MuseScore, root: &Path, work: &Path, units: &mut Vec<Unit>
                         if fs::read(&src).map(|b| sha256_hex(&b)).ok() != Some(sha256_hex(&bytes)) {
                             fs::write(&src, &bytes)?;
                         }
-                        refs.push(PartRef { id: format!("{}--{slug}", units[i].id), name });
+                        refs.push(PartRef {
+                            id: format!("{}--{slug}", units[i].id),
+                            name,
+                        });
                     }
                 }
                 units[i].parts = refs;
                 units[i].parts_extracted = true;
             }
-            Err(e) => units[i].errors.push(format!("splitting into parts failed: {e:#}")),
+            Err(e) => units[i]
+                .errors
+                .push(format!("splitting into parts failed: {e:#}")),
         }
     }
     let mut parts = Vec::new();
@@ -466,46 +629,92 @@ struct ExportSpec<'a> {
 
 fn output_done(dir: &Path, name: &str) -> bool {
     match name.strip_prefix("page.") {
-        Some(ext) => dir.join(format!("page-1.{ext}")).exists() || dir.join(format!("page-1.{ext}.gz")).exists(),
+        Some(ext) => {
+            dir.join(format!("page-1.{ext}")).exists()
+                || dir.join(format!("page-1.{ext}.gz")).exists()
+        }
         None => dir.join(name).exists(),
     }
 }
 
-fn export(ms: &MuseScore, root: &Path, work: &Path, units: &mut [Unit], spec: &ExportSpec, jobs: usize) -> Result<()> {
+fn export(
+    ms: &MuseScore,
+    root: &Path,
+    work: &Path,
+    units: &mut [Unit],
+    spec: &ExportSpec,
+    jobs: usize,
+) -> Result<()> {
     let target = |u: &Unit| match &spec.sub {
         Some(s) => root.join(&u.dir).join(s),
         None => root.join(&u.dir),
     };
-    let todo: Vec<usize> = (0..units.len()).filter(|&i| spec.outputs.iter().any(|o| !output_done(&target(&units[i]), o))).collect();
+    let todo: Vec<usize> = (0..units.len())
+        .filter(|&i| {
+            spec.outputs
+                .iter()
+                .any(|o| !output_done(&target(&units[i]), o))
+        })
+        .collect();
     if todo.is_empty() {
         return Ok(());
     }
-    eprintln!("Exporting {} scores and parts with MuseScore ({})…", todo.len(), spec.phase);
+    eprintln!(
+        "Exporting {} scores and parts with MuseScore ({})…",
+        todo.len(),
+        spec.phase
+    );
     let path = |p: PathBuf| p.to_string_lossy().into_owned();
     let entries: Vec<JobEntry> = todo
         .iter()
         .map(|&i| {
             let d = target(&units[i]);
             fs::create_dir_all(&d).ok();
-            JobEntry { input: path(root.join(&units[i].dir).join("render.mscz")), out: spec.outputs.iter().map(|o| path(d.join(o))).collect() }
+            JobEntry {
+                input: path(root.join(&units[i].dir).join("render.mscz")),
+                out: spec.outputs.iter().map(|o| path(d.join(o))).collect(),
+            }
         })
         .collect();
-    ms.run_jobs(&entries, spec.style.as_deref(), spec.dpi, jobs, work, spec.phase)?;
+    ms.run_jobs(
+        &entries,
+        spec.style.as_deref(),
+        spec.dpi,
+        jobs,
+        work,
+        spec.phase,
+    )?;
 
     // Retry whatever the batch didn't produce, one output per process.
     let mut missing: Vec<(usize, &str)> = Vec::new();
     for &i in &todo {
         let d = target(&units[i]);
-        missing.extend(spec.outputs.iter().filter(|o| !output_done(&d, o)).map(|o| (i, *o)));
+        missing.extend(
+            spec.outputs
+                .iter()
+                .filter(|o| !output_done(&d, o))
+                .map(|o| (i, *o)),
+        );
     }
     if !missing.is_empty() {
-        eprintln!("  retrying {} missing outputs one at a time…", missing.len());
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(jobs.max(1)).build()?;
+        eprintln!(
+            "  retrying {} missing outputs one at a time…",
+            missing.len()
+        );
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(jobs.max(1))
+            .build()?;
         pool.install(|| {
             missing.par_iter().for_each(|&(i, o)| {
                 let u = &units[i];
                 let log = work.join(format!("{}-retry-{}.log", spec.phase, u.id));
-                let _ = ms.export_one(&root.join(&u.dir).join("render.mscz"), &target(u).join(o), spec.style.as_deref(), spec.dpi, &log);
+                let _ = ms.export_one(
+                    &root.join(&u.dir).join("render.mscz"),
+                    &target(u).join(o),
+                    spec.style.as_deref(),
+                    spec.dpi,
+                    &log,
+                );
             })
         });
     }
@@ -564,7 +773,10 @@ fn write_style(root: &Path, name: &str) -> Result<PathBuf> {
 fn gzip_file(path: &Path) -> Result<()> {
     use std::io::Write;
     let bytes = fs::read(path)?;
-    let mut gz = flate2::write::GzEncoder::new(fs::File::create(path.with_extension("svg.gz"))?, flate2::Compression::default());
+    let mut gz = flate2::write::GzEncoder::new(
+        fs::File::create(path.with_extension("svg.gz"))?,
+        flate2::Compression::default(),
+    );
     gz.write_all(&bytes)?;
     gz.finish()?;
     fs::remove_file(path)?;
@@ -582,7 +794,8 @@ fn postprocess(root: &Path, u: &mut Unit, variants: &[String], do_degrade: bool)
     }
     for (_, svg) in page_files(&dir, "page", "svg") {
         if let Err(e) = gzip_file(&svg) {
-            u.errors.push(format!("compressing {}: {e:#}", svg.display()));
+            u.errors
+                .push(format!("compressing {}: {e:#}", svg.display()));
         }
     }
     u.degraded.clear();
@@ -622,45 +835,93 @@ fn postprocess(root: &Path, u: &mut Unit, variants: &[String], do_degrade: bool)
             }
         }
         let stats = musicxml::stats(&vd.join("truth.musicxml")).ok();
-        u.variants.insert(v.clone(), VariantInfo { pages: vp.len(), stats });
+        u.variants.insert(
+            v.clone(),
+            VariantInfo {
+                pages: vp.len(),
+                stats,
+            },
+        );
     }
 }
 
 // ---------- 7. PDFs: attach, mark stale, or keep as inputs without truth ----------
 
-fn place_pdfs(root: &Path, units: &mut [Unit], pdfs: &[Found], attach_only: bool) -> Result<(Vec<InputMeta>, Vec<Stale>)> {
+fn place_pdfs(
+    root: &Path,
+    units: &mut [Unit],
+    pdfs: &[Found],
+    attach_only: bool,
+) -> Result<(Vec<InputMeta>, Vec<Stale>)> {
     let infos: Vec<PdfInfo> = pdfs.par_iter().map(|f| pdf::inspect(&f.bytes)).collect();
-    let scores: Vec<(usize, String)> = units.iter().enumerate().filter(|(_, u)| u.kind == "score").map(|(i, u)| (i, norm(&u.title))).filter(|(_, t)| !t.is_empty()).collect();
+    let scores: Vec<(usize, String)> = units
+        .iter()
+        .enumerate()
+        .filter(|(_, u)| u.kind == "score")
+        .map(|(i, u)| (i, norm(&u.title)))
+        .filter(|(_, t)| !t.is_empty())
+        .collect();
     let (mut inputs, mut stale) = (Vec::new(), Vec::new());
     for (f, info) in pdfs.iter().zip(&infos) {
         let stem = f.stem();
         let n = norm(&stem);
         // Longest score title the file name starts with; the rest names the part: "Blue Skies-Trumpet_in_Bb".
-        let longest = scores.iter().filter(|(_, t)| n.starts_with(t.as_str())).map(|(_, t)| t.len()).max();
+        let longest = scores
+            .iter()
+            .filter(|(_, t)| n.starts_with(t.as_str()))
+            .map(|(_, t)| t.len())
+            .max();
         let mut targets: Vec<(usize, Option<usize>)> = Vec::new();
         if let Some(len) = longest {
             let rest = &n[len..];
-            for (si, _) in scores.iter().filter(|(_, t)| t.len() == len && n.starts_with(t.as_str())) {
+            for (si, _) in scores
+                .iter()
+                .filter(|(_, t)| t.len() == len && n.starts_with(t.as_str()))
+            {
                 let target = if ["", "score", "partitur", "fullscore"].contains(&rest) {
                     Some(*si)
                 } else {
-                    units.iter().position(|u| u.parent.as_deref() == Some(units[*si].id.as_str()) && u.part_name.as_deref().map(norm).as_deref() == Some(rest))
+                    units.iter().position(|u| {
+                        u.parent.as_deref() == Some(units[*si].id.as_str())
+                            && u.part_name.as_deref().map(norm).as_deref() == Some(rest)
+                    })
                 };
                 targets.push((*si, target));
             }
         }
         // Same title in several scores (big band vs octet): prefer a matching page count, then the shallower path.
-        targets.sort_by_key(|&(si, t)| (t.is_none(), t.map(|t| units[t].pages != info.pages).unwrap_or(true), units[si].sources[0].path.matches('/').count()));
+        targets.sort_by_key(|&(si, t)| {
+            (
+                t.is_none(),
+                t.map(|t| units[t].pages != info.pages).unwrap_or(true),
+                units[si].sources[0].path.matches('/').count(),
+            )
+        });
         let target = targets.first().and_then(|&(_, t)| t);
 
         if let Some(t) = target.filter(|_| info.musescore && info.kind != "scan") {
             if info.pages > 0 && units[t].pages == info.pages {
-                let rel = format!("{}/inputs/{}-{}.pdf", units[t].dir, slugify(&f.refs[0].source), slugify(&stem));
+                let rel = format!(
+                    "{}/inputs/{}-{}.pdf",
+                    units[t].dir,
+                    slugify(&f.refs[0].source),
+                    slugify(&stem)
+                );
                 fs::create_dir_all(root.join(&units[t].dir).join("inputs"))?;
                 write_if_missing(&root.join(&rel), &f.bytes)?;
-                units[t].inputs.push(AttachedInput { file: rel, source: f.refs[0].clone(), pages: info.pages, producer: info.producer.clone() });
+                units[t].inputs.push(AttachedInput {
+                    file: rel,
+                    source: f.refs[0].clone(),
+                    pages: info.pages,
+                    producer: info.producer.clone(),
+                });
             } else {
-                stale.push(Stale { source: f.refs[0].clone(), unit: units[t].id.clone(), pdf_pages: info.pages, fresh_pages: units[t].pages });
+                stale.push(Stale {
+                    source: f.refs[0].clone(),
+                    unit: units[t].id.clone(),
+                    pdf_pages: info.pages,
+                    fresh_pages: units[t].pages,
+                });
             }
             continue;
         }
@@ -672,9 +933,21 @@ fn place_pdfs(root: &Path, units: &mut [Unit], pdfs: &[Found], attach_only: bool
         fs::create_dir_all(root.join(&dir_rel))?;
         write_if_missing(&root.join(&dir_rel).join("input.pdf"), &f.bytes)?;
         let possible_truth = target.map(|t| units[t].id.clone());
-        let split = target.map(|t| units[t].split.clone()).unwrap_or_else(|| split_of(&stem));
+        let split = target
+            .map(|t| units[t].split.clone())
+            .unwrap_or_else(|| split_of(&stem));
         let tier = if info.kind == "scan" { "C" } else { "B" };
-        let meta = InputMeta { id, dir: dir_rel.clone(), tier: tier.into(), title: stem, sources: f.refs.clone(), hash: f.hash.clone(), pdf: info.clone(), possible_truth, split };
+        let meta = InputMeta {
+            id,
+            dir: dir_rel.clone(),
+            tier: tier.into(),
+            title: stem,
+            sources: f.refs.clone(),
+            hash: f.hash.clone(),
+            pdf: info.clone(),
+            possible_truth,
+            split,
+        };
         write_json(&root.join(&dir_rel).join("meta.json"), &meta)?;
         inputs.push(meta);
     }
@@ -690,10 +963,21 @@ fn snapshot(cfg: &Config) -> Snapshot {
     let mut snap = Snapshot::new();
     for src in &cfg.sources {
         let root = expand_tilde(&src.path);
-        for e in walkdir::WalkDir::new(&root).follow_links(false).into_iter().flatten() {
+        for e in walkdir::WalkDir::new(&root)
+            .follow_links(false)
+            .into_iter()
+            .flatten()
+        {
             if let Ok(m) = e.metadata() {
-                let rel = e.path().strip_prefix(&root).unwrap_or(e.path()).to_string_lossy();
-                snap.insert(format!("{}:{}", src.name, rel), (if m.is_file() { m.len() } else { 0 }, m.modified().ok()));
+                let rel = e
+                    .path()
+                    .strip_prefix(&root)
+                    .unwrap_or(e.path())
+                    .to_string_lossy();
+                snap.insert(
+                    format!("{}:{}", src.name, rel),
+                    (if m.is_file() { m.len() } else { 0 }, m.modified().ok()),
+                );
             }
         }
     }
@@ -709,14 +993,23 @@ fn diff(a: &Snapshot, b: &Snapshot) -> Vec<String> {
             _ => {}
         }
     }
-    out.extend(b.keys().filter(|k| !a.contains_key(*k)).map(|k| format!("added: {k}")));
+    out.extend(
+        b.keys()
+            .filter(|k| !a.contains_key(*k))
+            .map(|k| format!("added: {k}")),
+    );
     out
 }
 
 /// Remove unit and input folders that no longer correspond to anything in the sources
 /// (a score deleted from the library, or a PDF that is now attached to its score).
 fn remove_orphans(root: &Path, units: &[Unit], inputs: &[InputMeta]) -> Result<()> {
-    let keep: std::collections::HashSet<&str> = units.iter().filter(|u| u.kind == "score").map(|u| u.dir.as_str()).chain(inputs.iter().map(|i| i.dir.as_str())).collect();
+    let keep: std::collections::HashSet<&str> = units
+        .iter()
+        .filter(|u| u.kind == "score")
+        .map(|u| u.dir.as_str())
+        .chain(inputs.iter().map(|i| i.dir.as_str()))
+        .collect();
     for top in ["scores", "inputs"] {
         for e in fs::read_dir(root.join(top)).into_iter().flatten().flatten() {
             let rel = format!("{top}/{}", e.file_name().to_string_lossy());
@@ -727,7 +1020,11 @@ fn remove_orphans(root: &Path, units: &[Unit], inputs: &[InputMeta]) -> Result<(
     }
     for u in units.iter().filter(|u| u.kind == "score") {
         let parts_dir = root.join(&u.dir).join("parts");
-        let keep: Vec<String> = u.parts.iter().map(|p| p.id.trim_start_matches(&format!("{}--", u.id)).to_string()).collect();
+        let keep: Vec<String> = u
+            .parts
+            .iter()
+            .map(|p| p.id.trim_start_matches(&format!("{}--", u.id)).to_string())
+            .collect();
         for e in fs::read_dir(&parts_dir).into_iter().flatten().flatten() {
             if !keep.contains(&e.file_name().to_string_lossy().into_owned()) {
                 fs::remove_dir_all(e.path())?;
@@ -751,37 +1048,80 @@ fn write_committed_manifest(path: &Path, units: &[Unit], inputs: &[InputMeta]) -
         input: Vec<Entry<'a>>,
     }
     let committed = Committed {
-        unit: units.iter().map(|u| Entry { id: &u.id, kind: &u.kind, split: &u.split, sha256: &u.source_hash[..16] }).collect(),
-        input: inputs.iter().map(|i| Entry { id: &i.id, kind: if i.tier == "C" { "scan" } else { "vector" }, split: &i.split, sha256: &i.hash[..16] }).collect(),
+        unit: units
+            .iter()
+            .map(|u| Entry {
+                id: &u.id,
+                kind: &u.kind,
+                split: &u.split,
+                sha256: &u.source_hash[..16],
+            })
+            .collect(),
+        input: inputs
+            .iter()
+            .map(|i| Entry {
+                id: &i.id,
+                kind: if i.tier == "C" { "scan" } else { "vector" },
+                split: &i.split,
+                sha256: &i.hash[..16],
+            })
+            .collect(),
     };
     let header = "# Generated by `cargo xtask corpus`. What the local, git-ignored corpus/ contains.\n# Rebuild it with the sources in corpus/sources.toml; see PLAN.md §5.\n\n";
     fs::write(path, format!("{header}{}", toml::to_string(&committed)?))?;
     Ok(())
 }
 
-fn report(root: &Path, version: &str, units: &[Unit], inputs: &[InputMeta], stale: &[Stale], skipped: &[Skipped], changes: &[String]) -> String {
+fn report(
+    root: &Path,
+    version: &str,
+    units: &[Unit],
+    inputs: &[InputMeta],
+    stale: &[Stale],
+    skipped: &[Skipped],
+    changes: &[String],
+) -> String {
     let scores: Vec<&Unit> = units.iter().filter(|u| u.kind == "score").collect();
     let parts: Vec<&Unit> = units.iter().filter(|u| u.kind == "part").collect();
-    let count = |us: &[&Unit], f: &dyn Fn(&Stats) -> usize| us.iter().filter_map(|u| u.stats.as_ref()).map(f).sum::<usize>();
+    let count = |us: &[&Unit], f: &dyn Fn(&Stats) -> usize| {
+        us.iter()
+            .filter_map(|u| u.stats.as_ref())
+            .map(f)
+            .sum::<usize>()
+    };
     let mut by_source: BTreeMap<&str, usize> = BTreeMap::new();
     for u in &scores {
         *by_source.entry(u.sources[0].source.as_str()).or_default() += 1;
     }
     let base_pages: usize = units.iter().map(|u| u.pages).sum();
-    let variant_pages: usize = units.iter().flat_map(|u| u.variants.values()).map(|v| v.pages).sum();
+    let variant_pages: usize = units
+        .iter()
+        .flat_map(|u| u.variants.values())
+        .map(|v| v.pages)
+        .sum();
     let degraded: usize = units.iter().map(|u| u.degraded.len()).sum();
     let attached: usize = units.iter().map(|u| u.inputs.len()).sum();
     let test = units.iter().filter(|u| u.split == "test").count();
-    let online_only = skipped.iter().filter(|s| s.reason.starts_with("online-only")).count();
+    let online_only = skipped
+        .iter()
+        .filter(|s| s.reason.starts_with("online-only"))
+        .count();
 
     let mut r = String::new();
-    let _ = writeln!(r, "# Corpus report\n\nBuilt with `cargo xtask corpus` using {version}.\n");
+    let _ = writeln!(
+        r,
+        "# Corpus report\n\nBuilt with `cargo xtask corpus` using {version}.\n"
+    );
     let _ = writeln!(r, "## With ground truth (tier A)\n");
     let _ = writeln!(
         r,
         "- **{} scores** ({}) and **{} parts**: {} units, {} dev / {} test",
         scores.len(),
-        by_source.iter().map(|(s, n)| format!("{n} from {s}")).collect::<Vec<_>>().join(", "),
+        by_source
+            .iter()
+            .map(|(s, n)| format!("{n} from {s}"))
+            .collect::<Vec<_>>()
+            .join(", "),
         parts.len(),
         units.len(),
         units.len() - test,
@@ -789,7 +1129,10 @@ fn report(root: &Path, version: &str, units: &[Unit], inputs: &[InputMeta], stal
     );
     let _ = writeln!(r, "- **Pages:** {base_pages} clean renders, {variant_pages} in style variants, {degraded} degraded scan-like copies");
     let _ = writeln!(r, "- **Old PDFs from the sources** used as extra inputs: {attached}; stale (page count differs from the current score): {}", stale.len());
-    let _ = writeln!(r, "\nContent of the full scores (parts repeat the same music):\n");
+    let _ = writeln!(
+        r,
+        "\nContent of the full scores (parts repeat the same music):\n"
+    );
     let _ = writeln!(r, "| measures | notes | rests | chord notes | tuplets | accidentals | ties | grace notes | chord symbols |");
     let _ = writeln!(r, "|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
     let _ = writeln!(
@@ -809,14 +1152,32 @@ fn report(root: &Path, version: &str, units: &[Unit], inputs: &[InputMeta], stal
         r,
         "\nIn the parts: {} multi-bar rests, {} of {} parts are transposing instruments.",
         count(&parts, &|s| s.multi_rests),
-        parts.iter().filter(|u| u.stats.as_ref().is_some_and(|s| s.transposing)).count(),
+        parts
+            .iter()
+            .filter(|u| u.stats.as_ref().is_some_and(|s| s.transposing))
+            .count(),
         parts.len()
     );
 
     let _ = writeln!(r, "\n## Without ground truth\n");
     let (b, c): (Vec<&InputMeta>, Vec<&InputMeta>) = inputs.iter().partition(|i| i.tier == "B");
     let _ = writeln!(r, "- **Tier B (vector PDFs):** {}", b.len());
-    let _ = writeln!(r, "- **Tier C (scans):** {}{}", c.len(), if c.is_empty() { String::new() } else { format!(": {}", c.iter().map(|i| i.title.as_str()).collect::<Vec<_>>().join(", ")) });
+    let _ = writeln!(
+        r,
+        "- **Tier C (scans):** {}{}",
+        c.len(),
+        if c.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ": {}",
+                c.iter()
+                    .map(|i| i.title.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    );
 
     let _ = writeln!(r, "\n## Skipped\n");
     if skipped.is_empty() {
@@ -825,7 +1186,10 @@ fn report(root: &Path, version: &str, units: &[Unit], inputs: &[InputMeta], stal
     if online_only > 0 {
         let _ = writeln!(r, "- **{online_only} online-only files.** Google Drive hasn't downloaded them. Start Google Drive, mark the folder \"Available offline\", wait for it to sync, then run `cargo xtask corpus` again. Finished work is kept.");
     }
-    for s in skipped.iter().filter(|s| !s.reason.starts_with("online-only")) {
+    for s in skipped
+        .iter()
+        .filter(|s| !s.reason.starts_with("online-only"))
+    {
         let _ = writeln!(r, "- {}:{}: {}", s.source.source, s.source.path, s.reason);
     }
 
@@ -840,13 +1204,20 @@ fn report(root: &Path, version: &str, units: &[Unit], inputs: &[InputMeta], stal
 
     let _ = writeln!(r, "\n## Source folders\n");
     if changes.is_empty() {
-        let _ = writeln!(r, "Unchanged: same files, sizes and modification times before and after the build.");
+        let _ = writeln!(
+            r,
+            "Unchanged: same files, sizes and modification times before and after the build."
+        );
     } else {
         let _ = writeln!(r, "**Changed during the build ({}):**", changes.len());
         for c in changes.iter().take(30) {
             let _ = writeln!(r, "- {c}");
         }
     }
-    let _ = writeln!(r, "\nCorpus size on disk: {:.0} MB", dir_size(root) as f64 / 1e6);
+    let _ = writeln!(
+        r,
+        "\nCorpus size on disk: {:.0} MB",
+        dir_size(root) as f64 / 1e6
+    );
     r
 }
