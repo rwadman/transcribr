@@ -84,8 +84,8 @@ impl PageLayout {
             .iter()
             .map(|system| {
                 let staves = (0..system.staves.len())
-                    .map(|k| (k, self.staves[system.staves[k]].staff.staff_space))
-                    .map(|(k, sp)| RawStaff {
+                    .map(|k| (k, &self.staves[system.staves[k]].staff))
+                    .map(|(k, staff)| RawStaff {
                         measures: system
                             .measures
                             .iter()
@@ -103,7 +103,13 @@ impl PageLayout {
                                                 .tuplet_marks
                                                 .get(k)
                                                 .map_or(&[][..], |v| v.as_slice());
-                                            staff_events(heads, rests, marks, sp)
+                                            staff_events(
+                                                heads,
+                                                rests,
+                                                marks,
+                                                staff.staff_space,
+                                                staff.line_ys[2],
+                                            )
                                         }
                                         _ => Vec::new(),
                                     },

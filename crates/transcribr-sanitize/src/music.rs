@@ -12,6 +12,10 @@ use transcribr_ir::{Clef, ClefSign, Event, Key, NoteHead, Pitch, Rational, Step,
 pub struct RawEvent {
     pub kind: RawEventKind,
     pub durations: Vec<(Rational, f64)>,
+    /// The voice it seems to belong to where the staff has two at once
+    /// (1 stems up or a rest raised, 2 stems down or a rest lowered);
+    /// `None` when there's no telling, or only one voice.
+    pub voice: Option<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -50,6 +54,19 @@ impl RawHead {
 /// three triplet eighths) — so the search tracks the written length of
 /// an open group and only finishes with none open.
 pub fn solve(events: &[RawEvent], length: Rational) -> Option<Vec<Rational>> {
+    solve_up_to(events, length, true)
+}
+
+/// The longest total of at most `length` the events can add up to (no
+/// triplet group left open), for a voice that is only partly written.
+fn longest_fill(events: &[RawEvent], length: Rational) -> Option<Rational> {
+    let durations = solve_up_to(events, length, false)?;
+    Some(durations.into_iter().fold(Rational::ZERO, |a, d| a + d))
+}
+
+/// [`solve`], or with `exact` false, the cheapest of the longest totals
+/// up to `length`.
+fn solve_up_to(events: &[RawEvent], length: Rational, exact: bool) -> Option<Vec<Rational>> {
     if events.len() == 1 && events[0].kind == RawEventKind::MeasureRest {
         return Some(vec![length]);
     }
@@ -85,7 +102,15 @@ pub fn solve(events: &[RawEvent], length: Rational) -> Option<Vec<Rational>> {
         reachable = next.iter().map(|(&state, &(c, _, _))| (state, c)).collect();
         layers.push(next);
     }
-    let mut state: State = (length, Rational::ZERO);
+    let mut state: State = if exact {
+        (length, Rational::ZERO)
+    } else {
+        reachable
+            .iter()
+            .filter(|((_, open), _)| open.is_zero())
+            .max_by(|(a, ca), (b, cb)| a.0.cmp(&b.0).then(cb.total_cmp(ca)))
+            .map(|(&state, _)| state)?
+    };
     let mut chosen = Vec::with_capacity(events.len());
     for layer in layers.iter().rev() {
         let &(_, duration, previous) = layer.get(&state)?;
@@ -256,6 +281,67 @@ pub fn voice_events(events: &[RawEvent], length: Rational, clef: Clef, key: Key)
         .and_then(|events| Voice::with_tuplets(events, length, tuplets).ok())
 }
 
+/// The voices for a measure's events: one if they fill it as one, else
+/// two split on their voice hints (unhinted events go with voice 1).
+/// When one of the two voices is only partly written, it is filled out
+/// with rests at the end and the result marked uncertain (`true`).
+pub fn measure_voices(
+    events: &[RawEvent],
+    length: Rational,
+    clef: Clef,
+    key: Key,
+) -> Option<(Vec<Voice>, bool)> {
+    let (upper, lower): (Vec<RawEvent>, Vec<RawEvent>) =
+        events.iter().cloned().partition(|e| e.voice != Some(2));
+    let split = !lower.is_empty() && !upper.is_empty();
+    if split {
+        if let (Some(a), Some(b)) = (
+            voice_events(&upper, length, clef, key),
+            voice_events(&lower, length, clef, key),
+        ) {
+            return Some((vec![a, b], false));
+        }
+    }
+    if let Some(voice) = voice_events(events, length, clef, key) {
+        return Some((vec![voice], false));
+    }
+    if !split {
+        return None;
+    }
+    let padded = |events: &[RawEvent]| {
+        let filled = longest_fill(events, length)?;
+        let mut events = events.to_vec();
+        events.extend(rests_for(length - filled));
+        voice_events(&events, length, clef, key)
+    };
+    let voices = match (
+        voice_events(&upper, length, clef, key),
+        voice_events(&lower, length, clef, key),
+    ) {
+        (Some(a), None) => vec![a, padded(&lower)?],
+        (None, Some(b)) => vec![padded(&upper)?, b],
+        _ => return None,
+    };
+    Some((voices, true))
+}
+
+/// Rests adding up to `left`, longest first.
+fn rests_for(mut left: Rational) -> Vec<RawEvent> {
+    let mut rests = Vec::new();
+    for k in 0..=6 {
+        let value = Rational::new(1, 1 << k);
+        while value <= left {
+            rests.push(RawEvent {
+                kind: RawEventKind::Rest,
+                durations: vec![(value, 0.0)],
+                voice: None,
+            });
+            left = left - value;
+        }
+    }
+    rests
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +353,7 @@ mod tests {
                 .iter()
                 .map(|&(n, d, c)| (Rational::new(n, d), c))
                 .collect(),
+            voice: None,
         }
     }
 
@@ -327,6 +414,7 @@ mod tests {
                 accidental,
             }]),
             durations: vec![(Rational::QUARTER, 0.0)],
+            voice: None,
         };
         // F5 in G major is F#; a natural cancels it for later F5s in the
         // measure but not for F4.
@@ -367,5 +455,57 @@ mod tests {
         assert_eq!((b_flat.step(), b_flat.alter()), (Step::B, -1));
         let e3 = pitch_at(0, Clef::new(ClefSign::G, 2, -1).unwrap(), Key::c_major()).unwrap();
         assert_eq!(e3.octave(), 3);
+    }
+
+    fn in_voice(mut event: RawEvent, voice: u8) -> RawEvent {
+        event.voice = Some(voice);
+        event
+    }
+
+    #[test]
+    fn two_voices_that_each_fill_the_measure_are_kept_apart() {
+        let events = vec![
+            in_voice(notes(6, &[(1, 2, 0.0)]), 1),
+            in_voice(notes(0, &[(1, 4, 0.0)]), 2),
+            in_voice(notes(1, &[(1, 4, 0.0)]), 2),
+            in_voice(notes(7, &[(1, 2, 0.0)]), 1),
+            in_voice(notes(2, &[(1, 2, 0.0)]), 2),
+        ];
+        let (voices, uncertain) =
+            measure_voices(&events, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
+        assert!(!uncertain);
+        assert_eq!(voices.len(), 2);
+        assert_eq!(voices[0].events().len(), 2);
+        assert_eq!(voices[1].events().len(), 3);
+    }
+
+    #[test]
+    fn a_partly_written_second_voice_is_filled_with_rests() {
+        let events = vec![
+            in_voice(notes(6, &[(1, 2, 0.0)]), 1),
+            in_voice(notes(0, &[(1, 4, 0.0)]), 2),
+            in_voice(notes(7, &[(1, 2, 0.0)]), 1),
+        ];
+        let (voices, uncertain) =
+            measure_voices(&events, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
+        assert!(uncertain);
+        assert_eq!(voices.len(), 2);
+        assert!(matches!(voices[1].events()[1], Event::Rest { .. }));
+    }
+
+    #[test]
+    fn hints_are_ignored_when_one_voice_fills_the_measure() {
+        // Stems flip with pitch in a single melody: a "voice 2" that
+        // can't stand alone means the hints were wrong.
+        let events = vec![
+            in_voice(notes(0, &[(1, 4, 0.0)]), 1),
+            in_voice(notes(8, &[(1, 4, 0.0)]), 2),
+            in_voice(notes(1, &[(1, 4, 0.0)]), 1),
+            in_voice(notes(9, &[(1, 4, 0.0)]), 2),
+        ];
+        let (voices, uncertain) =
+            measure_voices(&events, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
+        assert!(!uncertain);
+        assert_eq!(voices.len(), 1);
     }
 }
