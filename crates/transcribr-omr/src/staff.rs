@@ -38,25 +38,43 @@ pub fn detect_staves(binary: &GrayImage) -> Vec<Staff> {
 /// The run length, not the row's total ink, is what counts: a short
 /// staff (a one-measure final system) still has long runs, while a row
 /// of text has a lot of ink but only short runs. Consecutive candidate
-/// rows are collapsed into one line, giving its center and thickness.
-fn find_line_candidates(binary: &GrayImage, min_run: u32) -> Vec<(f64, f64)> {
+/// rows are collapsed into one line.
+fn find_line_candidates(binary: &GrayImage, min_run: u32) -> Vec<Line> {
     let (width, height) = binary.dimensions();
-    let is_line_row = |y: u32| longest_run(binary, y, width) >= min_run;
+    let runs: Vec<u32> = (0..height).map(|y| longest_run(binary, y, width)).collect();
     let thickness = typical_line_thickness(binary);
 
     let mut lines = Vec::new();
     let mut run_start: Option<u32> = None;
     for y in 0..=height {
-        match (y < height && is_line_row(y), run_start) {
+        match (y < height && runs[y as usize] >= min_run, run_start) {
             (true, None) => run_start = Some(y),
             (false, Some(start)) => {
-                lines.push(refine_band(binary, start, y, thickness));
+                let (center, thickness) = refine_band(binary, start, y, thickness);
+                let length = runs[start as usize..y as usize]
+                    .iter()
+                    .copied()
+                    .max()
+                    .unwrap_or(0);
+                lines.push(Line {
+                    center,
+                    thickness,
+                    length,
+                });
                 run_start = None;
             }
             _ => {}
         }
     }
     lines
+}
+
+/// A staff-line candidate: center row, thickness, and its longest run.
+#[derive(Clone, Copy, Debug)]
+struct Line {
+    center: f64,
+    thickness: f64,
+    length: u32,
 }
 
 /// The most common vertical ink run on the page. Staff lines are by far
@@ -165,36 +183,50 @@ fn longest_run(binary: &GrayImage, y: u32, width: u32) -> u32 {
 /// staff, an ossia) and stray long lines (a horizontal beam, a text
 /// underline) don't throw off the others. Lines that don't fit any such
 /// group are dropped rather than guessed at.
-fn group_into_staves(lines: &[(f64, f64)]) -> Vec<Staff> {
+fn group_into_staves(lines: &[Line]) -> Vec<Staff> {
     let mut staves = Vec::new();
     let mut i = 0;
     while i + 5 <= lines.len() {
-        let group = &lines[i..i + 5];
-        let gaps: Vec<f64> = group.windows(2).map(|w| w[1].0 - w[0].0).collect();
-        let min_gap = gaps.iter().copied().fold(f64::INFINITY, f64::min);
-        let max_gap = gaps.iter().copied().fold(0.0, f64::max);
-        let mean_gap = gaps.iter().sum::<f64>() / 4.0;
-        let thickness = group.iter().map(|(_, t)| t).sum::<f64>() / 5.0;
-        let thickest = group.iter().map(|&(_, t)| t).fold(0.0, f64::max);
-
-        let even = max_gap <= min_gap * 1.25 + 1.0;
-        let thin = thickest <= mean_gap * 0.5;
-        if even && thin && min_gap >= 4.0 {
-            let mut line_ys = [0.0; 5];
-            for (slot, (y, _)) in line_ys.iter_mut().zip(group) {
-                *slot = *y;
-            }
-            staves.push(Staff {
-                line_ys,
-                staff_space: mean_gap,
-                line_thickness: thickness,
-            });
-            i += 5;
-        } else {
+        if !is_staff(&lines[i..i + 5]) {
+            i += 1;
+            continue;
+        }
+        // A stray long line one space above a staff (a nearly flat beam)
+        // also makes an evenly spaced five; if the five one line lower
+        // fit too, keep whichever extra line is longer: staff lines run
+        // the full width of the staff.
+        while i + 6 <= lines.len()
+            && is_staff(&lines[i + 1..i + 6])
+            && lines[i + 5].length > lines[i].length
+        {
             i += 1;
         }
+        let group = &lines[i..i + 5];
+        let mut line_ys = [0.0; 5];
+        for (slot, line) in line_ys.iter_mut().zip(group) {
+            *slot = line.center;
+        }
+        staves.push(Staff {
+            line_ys,
+            staff_space: (group[4].center - group[0].center) / 4.0,
+            line_thickness: group.iter().map(|l| l.thickness).sum::<f64>() / 5.0,
+        });
+        i += 5;
     }
     staves
+}
+
+/// Five lines evenly spaced and thin compared to their spacing.
+fn is_staff(group: &[Line]) -> bool {
+    let gaps: Vec<f64> = group
+        .windows(2)
+        .map(|w| w[1].center - w[0].center)
+        .collect();
+    let min_gap = gaps.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_gap = gaps.iter().copied().fold(0.0, f64::max);
+    let mean_gap = gaps.iter().sum::<f64>() / 4.0;
+    let thickest = group.iter().map(|l| l.thickness).fold(0.0, f64::max);
+    max_gap <= min_gap * 1.25 + 1.0 && thickest <= mean_gap * 0.5 && min_gap >= 4.0
 }
 
 #[cfg(test)]
@@ -281,6 +313,20 @@ mod tests {
         let staves = detect_staves(&image);
         assert_eq!(staves.len(), 1);
         assert!((staves[0].line_ys[2] - 34.5).abs() < 1.0);
+    }
+
+    #[test]
+    fn short_line_one_space_above_does_not_shift_the_staff() {
+        let mut image = staff_image(400, 30, 12, 2);
+        // A flat beam, half the staff's length, one space above it.
+        for y in 18..20 {
+            for x in 100..300 {
+                image.put_pixel(x, y, Luma([0]));
+            }
+        }
+        let staves = detect_staves(&image);
+        assert_eq!(staves.len(), 1);
+        assert!((staves[0].top() - 30.5).abs() < 1.0);
     }
 
     #[test]
