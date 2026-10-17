@@ -42,6 +42,13 @@ pub struct Counts {
     pub matched_key: usize,
     #[serde(default)]
     pub matched_time: usize,
+    /// Notes tied to the next, and matched notes tied in both.
+    #[serde(default)]
+    pub truth_ties: usize,
+    #[serde(default)]
+    pub pred_ties: usize,
+    #[serde(default)]
+    pub matched_ties: usize,
 }
 
 impl Counts {
@@ -68,6 +75,9 @@ impl Counts {
         self.matched_multi_rests += o.matched_multi_rests;
         self.matched_clef += o.matched_clef;
         self.matched_key += o.matched_key;
+        self.truth_ties += o.truth_ties;
+        self.pred_ties += o.pred_ties;
+        self.matched_ties += o.matched_ties;
         self.matched_time += o.matched_time;
     }
 }
@@ -153,6 +163,7 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
                 Kind::Rest => c.pred_rests += 1,
                 Kind::Note { .. } => c.pred_notes += 1,
             }
+            c.pred_ties += e.tie as usize;
         }
     }
     for (ti, pi) in align_measures(truth, pred) {
@@ -176,6 +187,7 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
                 Kind::Note { .. } => c.matched_notes += 1,
             }
             c.matched_accidentals += te.accidental as usize;
+            c.matched_ties += (te.tie && pe.tie) as usize;
             c.matched_tuplet_events += (te.tuplet && same_duration) as usize;
         }
         let exact = t.events.len() == p.events.len()
@@ -196,6 +208,7 @@ fn count_truth(m: &Measure, c: &mut Counts) {
             Kind::Note { .. } => c.truth_notes += 1,
         }
         c.truth_accidentals += e.accidental as usize;
+        c.truth_ties += e.tie as usize;
         c.truth_tuplet_events += e.tuplet as usize;
     }
 }
@@ -283,6 +296,7 @@ mod tests {
             },
             tuplet: false,
             accidental: false,
+            tie: false,
         }
     }
 
@@ -293,6 +307,7 @@ mod tests {
             kind: Kind::Rest,
             tuplet: false,
             accidental: false,
+            tie: false,
         }
     }
 

@@ -11,10 +11,13 @@ const BARLINE: Rgb<u8> = Rgb([20, 150, 60]);
 const SYSTEM: Rgb<u8> = Rgb([150, 40, 200]);
 const MEASURE: Rgb<u8> = Rgb([40, 110, 220]);
 const UNCERTAIN: Rgb<u8> = Rgb([245, 150, 20]);
+const HEAD: Rgb<u8> = Rgb([20, 170, 200]);
+const TIE: Rgb<u8> = Rgb([230, 30, 180]);
 
 /// Staff lines in red, barlines in green, a purple bar left of each
 /// system, measures as blue boxes (orange when uncertain; filled when a
-/// multi-bar rest).
+/// multi-bar rest). Noteheads are cyan squares, with a magenta bar to
+/// the right where a tie leaves them.
 pub fn draw_layout_overlay(gray: &GrayImage, layout: &PageLayout) -> RgbImage {
     let mut out = RgbImage::from_fn(gray.width(), gray.height(), |x, y| {
         let v = gray.get_pixel(x, y)[0] / 2 + 128;
@@ -78,6 +81,23 @@ pub fn draw_layout_overlay(gray: &GrayImage, layout: &PageLayout) -> RgbImage {
                     rect.height().saturating_sub(2 * inset as u32).max(1),
                 );
                 draw_hollow_rect_mut(&mut out, r, color);
+            }
+            let sp = upper.staff.staff_space;
+            for head in measure.heads.iter().flatten() {
+                let (x, y) = (head.x as i32, head.y as i32);
+                let half = (sp / 4.0) as i32;
+                draw_filled_rect_mut(
+                    &mut out,
+                    Rect::at(x - half, y - half).of_size(2 * half as u32, 2 * half as u32),
+                    HEAD,
+                );
+                if head.tied {
+                    draw_filled_rect_mut(
+                        &mut out,
+                        Rect::at(x + half, y - 2).of_size((1.5 * sp) as u32, 5),
+                        TIE,
+                    );
+                }
             }
         }
     }

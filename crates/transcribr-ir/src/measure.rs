@@ -1,7 +1,7 @@
 use thiserror::Error;
 
 use crate::attributes::{Clef, Key, Time};
-use crate::event::Event;
+use crate::event::{Event, NoteHead};
 use crate::rational::Rational;
 
 #[derive(Error, Debug)]
@@ -106,6 +106,17 @@ impl Voice {
 
     pub fn events(&self) -> &[Event] {
         &self.events
+    }
+
+    /// The noteheads of event `index`, if it's a chord, to tie them.
+    /// Ties and pitches don't bear on whether the voice adds up, so they
+    /// can change after it's built (the part's tie registry keeps the
+    /// ties paired).
+    pub fn heads_mut(&mut self, index: usize) -> Option<&mut Vec<NoteHead>> {
+        match self.events.get_mut(index)? {
+            Event::Chord { notes, .. } => Some(notes),
+            Event::Rest { .. } => None,
+        }
     }
 }
 
@@ -247,6 +258,10 @@ impl Measure {
 
     pub fn voices(&self) -> &[Voice] {
         &self.voices
+    }
+
+    pub fn voice_mut(&mut self, index: usize) -> Option<&mut Voice> {
+        self.voices.get_mut(index)
     }
 
     /// The measure's length (every voice sums to it, so the first voice's

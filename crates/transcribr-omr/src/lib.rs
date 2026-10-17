@@ -12,6 +12,7 @@ mod notes;
 mod rests;
 mod signatures;
 mod staff;
+mod ties;
 
 pub use debug::draw_layout_overlay;
 pub use digits::{DigitReading, DigitTemplates, Glyph, GLYPH_HEIGHT, GLYPH_WIDTH};

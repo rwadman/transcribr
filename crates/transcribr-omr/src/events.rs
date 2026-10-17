@@ -142,6 +142,7 @@ pub fn staff_events(
                 .map(|h| RawHead {
                     position: h.position,
                     accidental: h.accidental,
+                    tied: h.tied,
                 })
                 .collect();
             (
@@ -237,6 +238,7 @@ mod tests {
             beams,
             dotted: false,
             accidental: None,
+            tied: false,
         }
     }
 
