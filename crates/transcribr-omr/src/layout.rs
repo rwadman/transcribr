@@ -5,12 +5,13 @@
 use image::{GrayImage, Luma};
 use transcribr_sanitize::{RawMeasure, RawPage, RawStaff, RawSystem};
 
+use crate::accidentals::attach_accidentals;
 use crate::digits::DigitTemplates;
 use crate::events::staff_events;
 use crate::multirest::{count_glyphs, find_bar, read_count, MultiRest};
 use crate::notes::{detect_heads, Head};
 use crate::rests::{detect_rests, Rest};
-use crate::signatures::{read_header, HeaderReading, SignatureTemplates};
+use crate::signatures::{read_header, shapes_in, HeaderReading, SignatureTemplates, Symbol};
 use crate::staff::{detect_staves, Staff};
 
 /// A barline, or a group of lines read as one (double or final barline).
@@ -57,6 +58,9 @@ pub struct MeasureBox {
     pub heads: Vec<Vec<Head>>,
     /// Rests found in this measure, one list per staff of the system.
     pub rests: Vec<Vec<Rest>>,
+    /// Where a triplet "3" is printed in this measure (x centers), one
+    /// list per staff of the system.
+    pub tuplet_marks: Vec<Vec<f64>>,
 }
 
 #[derive(Debug, Clone)]
@@ -95,7 +99,11 @@ impl PageLayout {
                                     time: signature.time,
                                     events: match (m.heads.get(k), m.rests.get(k)) {
                                         (Some(heads), Some(rests)) => {
-                                            staff_events(heads, rests, sp)
+                                            let marks = m
+                                                .tuplet_marks
+                                                .get(k)
+                                                .map_or(&[][..], |v| v.as_slice());
+                                            staff_events(heads, rests, marks, sp)
                                         }
                                         _ => Vec::new(),
                                     },
@@ -185,6 +193,7 @@ fn read_music(
         if measure.multi_rest.is_some() {
             measure.heads = vec![Vec::new(); count];
             measure.rests = vec![Vec::new(); count];
+            measure.tuplet_marks = vec![Vec::new(); count];
             continue;
         }
         let ranges: Vec<(usize, u32)> = system
@@ -201,13 +210,44 @@ fn read_music(
             .collect();
         measure.heads = ranges
             .iter()
-            .map(|&(i, from)| detect_heads(clean, &staves[i].staff, from, measure.x1))
+            .map(|&(i, from)| {
+                let staff = &staves[i].staff;
+                let mut heads = detect_heads(clean, staff, from, measure.x1);
+                attach_accidentals(clean, staff, &mut heads, from, measure.x1, templates);
+                heads
+            })
             .collect();
         measure.rests = ranges
             .iter()
             .map(|&(i, from)| detect_rests(clean, &staves[i].staff, from, measure.x1, templates))
             .collect();
+        measure.tuplet_marks = ranges
+            .iter()
+            .map(|&(i, from)| tuplet_marks(clean, &staves[i].staff, from, measure.x1, templates))
+            .collect();
     }
+}
+
+/// Centers of the triplet "3"s printed above or below the staff.
+fn tuplet_marks(
+    clean: &GrayImage,
+    staff: &Staff,
+    x0: u32,
+    x1: u32,
+    templates: &SignatureTemplates,
+) -> Vec<f64> {
+    let sp = staff.staff_space;
+    let y0 = (staff.top() - 5.0 * sp).max(0.0) as u32;
+    let y1 = (staff.bottom() + 5.0 * sp) as u32;
+    shapes_in(clean, x0, y0, x1, y1)
+        .iter()
+        .filter(|s| {
+            templates
+                .classify(s, sp, |sym| *sym == Symbol::Tuplet3)
+                .is_some()
+        })
+        .map(|s| (s.x0 + s.x1) as f64 / 2.0)
+        .collect()
 }
 
 /// A measure is a multi-bar rest when every staff of its system shows the
@@ -614,6 +654,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
                 signatures: Vec::new(),
                 heads: Vec::new(),
                 rests: Vec::new(),
+                tuplet_marks: Vec::new(),
             });
         }
         start = bar.x1;
@@ -632,6 +673,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
             signatures: Vec::new(),
             heads: Vec::new(),
             rests: Vec::new(),
+            tuplet_marks: Vec::new(),
         });
     }
 

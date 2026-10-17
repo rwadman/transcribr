@@ -17,6 +17,20 @@ pub enum VoiceError {
     DiscontiguousBeam(Vec<usize>),
     #[error("beam id is used by only one event; a beam needs at least two")]
     SingletonBeam,
+    #[error("tuplet {0:?} is empty, out of range, overlaps another, or has a zero ratio")]
+    BadTuplet(Tuplet),
+}
+
+/// A tuplet bracket over events `first..=last` of a voice: `actual`
+/// notes in the time of `normal` (3 in 2 for a triplet). The events'
+/// durations are their sounding lengths; each is written as the note
+/// value `duration * actual / normal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tuplet {
+    pub first: usize,
+    pub last: usize,
+    pub actual: u8,
+    pub normal: u8,
 }
 
 /// One voice within a measure. The only way to build one is
@@ -26,6 +40,7 @@ pub enum VoiceError {
 #[derive(Clone, Debug)]
 pub struct Voice {
     events: Vec<Event>,
+    tuplets: Vec<Tuplet>,
 }
 
 impl Voice {
@@ -45,7 +60,48 @@ impl Voice {
             });
         }
         check_beam_contiguity(&events)?;
-        Ok(Voice { events })
+        Ok(Voice {
+            events,
+            tuplets: Vec::new(),
+        })
+    }
+
+    /// [`Voice::new`] with tuplet brackets. Each must cover at least one
+    /// event, lie within the voice, have a nonzero ratio, and not overlap
+    /// another (they are kept in order).
+    pub fn with_tuplets(
+        events: Vec<Event>,
+        measure_length: Rational,
+        mut tuplets: Vec<Tuplet>,
+    ) -> Result<Self, VoiceError> {
+        let mut voice = Voice::new(events, measure_length)?;
+        tuplets.sort_by_key(|t| t.first);
+        let mut next_free = 0;
+        for &t in &tuplets {
+            if t.first < next_free
+                || t.last < t.first
+                || t.last >= voice.events.len()
+                || t.actual == 0
+                || t.normal == 0
+            {
+                return Err(VoiceError::BadTuplet(t));
+            }
+            next_free = t.last + 1;
+        }
+        voice.tuplets = tuplets;
+        Ok(voice)
+    }
+
+    pub fn tuplets(&self) -> &[Tuplet] {
+        &self.tuplets
+    }
+
+    /// The tuplet event `index` belongs to, if any.
+    pub fn tuplet_of(&self, index: usize) -> Option<Tuplet> {
+        self.tuplets
+            .iter()
+            .copied()
+            .find(|t| (t.first..=t.last).contains(&index))
     }
 
     pub fn events(&self) -> &[Event] {
@@ -242,6 +298,29 @@ mod tests {
             Event::note(pitch, Rational::QUARTER),
         ];
         assert!(Voice::new(events, Rational::WHOLE).is_ok());
+    }
+
+    #[test]
+    fn overlapping_tuplets_are_rejected() {
+        let third = Rational::new(1, 12);
+        let events = (0..12).map(|_| Event::rest(third)).collect::<Vec<_>>();
+        let t = |first, last| Tuplet {
+            first,
+            last,
+            actual: 3,
+            normal: 2,
+        };
+        assert!(
+            Voice::with_tuplets(events.clone(), Rational::WHOLE, vec![t(0, 2), t(3, 5)]).is_ok()
+        );
+        assert!(matches!(
+            Voice::with_tuplets(events.clone(), Rational::WHOLE, vec![t(0, 3), t(3, 5)]),
+            Err(VoiceError::BadTuplet(_))
+        ));
+        assert!(matches!(
+            Voice::with_tuplets(events, Rational::WHOLE, vec![t(10, 12)]),
+            Err(VoiceError::BadTuplet(_))
+        ));
     }
 
     #[test]

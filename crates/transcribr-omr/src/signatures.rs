@@ -109,6 +109,8 @@ pub enum Symbol {
     RestEighth,
     Rest16th,
     Rest32nd,
+    /// The "3" over or under a triplet.
+    Tuplet3,
 }
 
 impl Symbol {
@@ -130,6 +132,7 @@ impl Symbol {
             Symbol::RestEighth => "rest-eighth".into(),
             Symbol::Rest16th => "rest-16th".into(),
             Symbol::Rest32nd => "rest-32nd".into(),
+            Symbol::Tuplet3 => "tuplet-3".into(),
         }
     }
 
@@ -150,6 +153,7 @@ impl Symbol {
             "rest-eighth" => Symbol::RestEighth,
             "rest-16th" => Symbol::Rest16th,
             "rest-32nd" => Symbol::Rest32nd,
+            "tuplet-3" => Symbol::Tuplet3,
             other => Symbol::Digit(
                 other
                     .strip_prefix("digit-")?
@@ -400,15 +404,35 @@ pub fn read_header(
         let clef_sized = rest
             .get(clef_index)
             .is_some_and(|s| s.height() as f64 >= 3.0 * sp);
-        let clef_shape = rest
+        // Line removal can also break a clef into pieces none of which
+        // looks like it: try the biggest piece (with an octave "8") and
+        // the pieces together over a clef's width.
+        let mut candidates: Vec<Shape> = rest
             .get(clef_index)
-            .map(|first| with_attachments(first, &all, sp));
-        if let Some(Symbol::Clef(clef)) = clef_shape
-            .as_ref()
-            .and_then(|s| templates.classify(s, sp, Symbol::is_clef))
-        {
+            .map(|first| with_attachments(first, &all, sp))
+            .into_iter()
+            .collect();
+        if let Some(first) = rest.first() {
+            for reach in [2.0, 2.6, 3.2] {
+                let limit = first.x0 as f64 + reach * sp;
+                let pixels: Vec<Pixel> = rest
+                    .iter()
+                    .filter(|s| ((s.x0 + s.x1) as f64 / 2.0) <= limit)
+                    .flat_map(|s| s.pixels.iter().copied())
+                    .collect();
+                candidates.extend(Shape::from_pixels(pixels));
+            }
+        }
+        // The most complete reading that still looks like a clef: a
+        // partial one (without its octave "8") would match the plain clef.
+        candidates.sort_by_key(|c| std::cmp::Reverse(c.pixels.len()));
+        let best = candidates.iter().find_map(|c| {
+            let (symbol, score) = templates.classify_scored(c, sp, Symbol::is_clef)?;
+            Some((symbol, score, c.x1))
+        });
+        if let Some((Symbol::Clef(clef), _, clef_x1)) = best {
             reading.clef = Some(clef);
-            let mut end = rest[clef_index].x1;
+            let mut end = rest[clef_index].x1.max(clef_x1);
             rest = &rest[clef_index + 1..];
             // Pieces of the clef itself (line removal can split one off)
             // start within it; a percussion clef is two bars, each read
@@ -544,7 +568,7 @@ fn read_accidental(
         return Some((symbol, 1));
     }
     let next = shapes.get(1)?;
-    let touching = next.x0 as f64 <= first.x1 as f64 + (0.15 * sp).max(3.0)
+    let touching = next.x0 as f64 <= first.x1 as f64 + (0.25 * sp).max(3.0)
         && next.y0 <= first.y1
         && first.y0 <= next.y1;
     if !touching {

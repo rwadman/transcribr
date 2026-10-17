@@ -5,7 +5,7 @@
 use proptest::prelude::*;
 use transcribr_ir::Rational;
 use transcribr_sanitize::{
-    sanitize, RawClef, RawEvent, RawEventKind, RawMeasure, RawPage, RawStaff, RawSystem,
+    sanitize, RawClef, RawEvent, RawEventKind, RawHead, RawMeasure, RawPage, RawStaff, RawSystem,
 };
 
 fn arb_clef() -> impl Strategy<Value = RawClef> {
@@ -22,7 +22,17 @@ fn arb_clef() -> impl Strategy<Value = RawClef> {
 /// no note can show (1/3, 5/16), whole rests among other events.
 fn arb_event() -> impl Strategy<Value = RawEvent> {
     let kind = prop_oneof![
-        prop::collection::vec(-40i32..60, 1..4).prop_map(RawEventKind::Notes),
+        prop::collection::vec((-40i32..60, prop::option::of(-3i8..=3)), 1..4).prop_map(|heads| {
+            RawEventKind::Notes(
+                heads
+                    .into_iter()
+                    .map(|(position, accidental)| RawHead {
+                        position,
+                        accidental,
+                    })
+                    .collect(),
+            )
+        }),
         Just(RawEventKind::Rest),
         Just(RawEventKind::MeasureRest),
     ];

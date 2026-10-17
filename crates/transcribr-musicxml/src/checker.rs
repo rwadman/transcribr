@@ -48,6 +48,13 @@ pub enum CheckError {
         part_id: String,
         measure_number: String,
     },
+    #[error("part {part_id} measure {measure_number}: tuplet stopped without a start, or started inside another")]
+    BadTuplet {
+        part_id: String,
+        measure_number: String,
+    },
+    #[error("part {part_id}: a tuplet started but never stopped")]
+    UnclosedTuplet { part_id: String },
     #[error("part {part_id}: multiple-rest runs {remaining} measure(s) past the end of the part")]
     MultiRestOverrun { part_id: String, remaining: u32 },
 }
@@ -78,6 +85,7 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
     // Measures still to be covered by the current multiple-rest,
     // counting the current measure while it is open.
     let mut multi_rest_remaining: u32 = 0;
+    let mut tuplet_open = false;
     let mut measure_has_notes = false;
 
     loop {
@@ -129,6 +137,24 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                     "rest" => {
                         if let Some(note) = in_note.as_mut() {
                             note.is_rest = true;
+                        }
+                    }
+                    "tuplet" => {
+                        let kind = e
+                            .attributes()
+                            .flatten()
+                            .find(|a| a.key.as_ref() == b"type")
+                            .map(|a| a.value.to_vec());
+                        let bad = match kind.as_deref() {
+                            Some(b"start") => std::mem::replace(&mut tuplet_open, true),
+                            Some(b"stop") => !std::mem::replace(&mut tuplet_open, false),
+                            _ => false,
+                        };
+                        if bad {
+                            return Err(CheckError::BadTuplet {
+                                part_id: current_part.clone(),
+                                measure_number: current_measure.clone(),
+                            });
                         }
                     }
                     "tie" => {
@@ -250,6 +276,11 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                             }
                             multi_rest_remaining -= 1;
                         }
+                    }
+                    "part" if tuplet_open => {
+                        return Err(CheckError::UnclosedTuplet {
+                            part_id: current_part.clone(),
+                        });
                     }
                     "part" if multi_rest_remaining > 0 => {
                         return Err(CheckError::MultiRestOverrun {
