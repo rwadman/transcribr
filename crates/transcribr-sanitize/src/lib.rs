@@ -475,6 +475,7 @@ mod tests {
                 kind: RawEventKind::Notes(vec![RawHead::plain(0)]),
                 durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
                 voice: None,
+                tuplet: None,
             }],
             ..Default::default()
         };
@@ -552,6 +553,7 @@ mod tests {
             }]),
             durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
             voice: None,
+            tuplet: None,
         };
         // F#4 tied over two barlines to F4 heads drawn without a sharp.
         let measures = vec![

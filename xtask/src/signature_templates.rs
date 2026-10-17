@@ -153,12 +153,23 @@ pub fn run(args: Args) -> Result<()> {
         )?;
     }
 
-    let tuplets_xml = work.join("tuplets.musicxml");
-    let verified = transcribr_musicxml::write_verified(&tuplet_score()?);
-    if verified.fell_back_to_skeleton {
-        bail!("tuplet score failed verification");
+    // One score per tuplet number, so each number's glyphs are labelled
+    // by the score they came from.
+    let tuplets: Vec<(String, Symbol)> = (2..=9u8)
+        .map(|n| (format!("tuplets-{n}"), Symbol::Tuplet(n)))
+        .collect();
+    for (stem, symbol) in &tuplets {
+        let score = match symbol {
+            Symbol::Tuplet(3) => tuplet_score()?,
+            Symbol::Tuplet(n) => n_tuplet_score(*n)?,
+            _ => unreachable!(),
+        };
+        let verified = transcribr_musicxml::write_verified(&score);
+        if verified.fell_back_to_skeleton {
+            bail!("{stem} score failed verification");
+        }
+        std::fs::write(work.join(format!("{stem}.musicxml")), verified.musicxml)?;
     }
-    std::fs::write(&tuplets_xml, verified.musicxml)?;
 
     let mut samples: Vec<Sample> = Vec::new();
     let mut seen = HashSet::new();
@@ -189,13 +200,13 @@ pub fn run(args: Args) -> Result<()> {
                     out: vec![out("png"), out("svg")],
                 }
             })
-            .chain(std::iter::once(JobEntry {
-                input: tuplets_xml.display().to_string(),
+            .chain(tuplets.iter().map(|(stem, _)| JobEntry {
+                input: work.join(format!("{stem}.musicxml")).display().to_string(),
                 out: vec![
-                    work.join(format!("{font}-tuplets.png"))
+                    work.join(format!("{font}-{stem}.png"))
                         .display()
                         .to_string(),
-                    work.join(format!("{font}-tuplets.svg"))
+                    work.join(format!("{font}-{stem}.svg"))
                         .display()
                         .to_string(),
                 ],
@@ -240,25 +251,27 @@ pub fn run(args: Args) -> Result<()> {
 
         // The tuplet numbers: SVG paths of class Tuplet (the brackets are
         // short polylines).
-        let png = work.join(format!("{font}-tuplets-1.png"));
-        let svg = work.join(format!("{font}-tuplets-1.svg"));
-        if png.exists() && svg.exists() {
-            let page = Page::load(&png)?;
-            let svg = std::fs::read_to_string(&svg)?;
-            let scale = page.width as f64 / svg_width(&svg)?;
-            for (class, bbox, shape) in svg_elements(&svg, scale) {
-                if class != "Tuplet" || shape.len() <= 20 {
-                    continue;
-                }
-                if let Some(glyph) = page.union_in(bbox) {
-                    let sample = sample(Symbol::Tuplet3, &glyph, page.staff.staff_space);
-                    if seen.insert((sample.symbol.name(), sample.glyph.to_rows())) {
-                        samples.push(sample);
+        for (stem, symbol) in &tuplets {
+            let png = work.join(format!("{font}-{stem}-1.png"));
+            let svg = work.join(format!("{font}-{stem}-1.svg"));
+            if png.exists() && svg.exists() {
+                let page = Page::load(&png)?;
+                let svg = std::fs::read_to_string(&svg)?;
+                let scale = page.width as f64 / svg_width(&svg)?;
+                for (class, bbox, shape) in svg_elements(&svg, scale) {
+                    if class != "Tuplet" || shape.len() <= 20 {
+                        continue;
+                    }
+                    if let Some(glyph) = page.union_in(bbox) {
+                        let sample = sample(*symbol, &glyph, page.staff.staff_space);
+                        if seen.insert((sample.symbol.name(), sample.glyph.to_rows())) {
+                            samples.push(sample);
+                        }
                     }
                 }
+            } else {
+                eprintln!("  {font} {stem}: MuseScore wrote no page, skipped");
             }
-        } else {
-            eprintln!("  {font} tuplets: MuseScore wrote no page, skipped");
         }
     }
     samples.sort_by_key(|s| s.symbol.name());
@@ -429,6 +442,75 @@ fn tuplet_score() -> Result<Score> {
         )?,
     ];
     let part = PartBuilder::new().finish("Tuplets", measures)?;
+    Ok(Score::new(vec![part])?)
+}
+
+/// `n`-tuplets in their usual ratio: eighths and sixteenths, stems up
+/// and down, one group starting with a rest, each group in a 4/4 measure
+/// of its own filled out with rests.
+fn n_tuplet_score(n: u8) -> Result<Score> {
+    let m = Tuplet::usual_normal(n);
+    let steps = [
+        Step::C,
+        Step::D,
+        Step::E,
+        Step::F,
+        Step::G,
+        Step::A,
+        Step::B,
+    ];
+    let mut measures = Vec::new();
+    for (k, (value, octave, rest_first)) in [
+        (Rational::EIGHTH, 4, false),
+        (Rational::EIGHTH, 5, false),
+        (Rational::SIXTEENTH, 4, true),
+        (Rational::SIXTEENTH, 5, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sounding = value.scaled(m as i64, n as i64);
+        let mut events = Vec::new();
+        for i in 0..n as usize {
+            events.push(if rest_first && i == 0 {
+                Event::rest(sounding)
+            } else {
+                Event::note(Pitch::new(steps[i % 7], 0, octave)?, sounding)
+            });
+        }
+        let mut left = Rational::WHOLE - value.scaled(m as i64, 1);
+        for d in [
+            Rational::HALF,
+            Rational::QUARTER,
+            Rational::EIGHTH,
+            Rational::SIXTEENTH,
+        ] {
+            while d <= left {
+                events.push(Event::rest(d));
+                left = left - d;
+            }
+        }
+        let group = Tuplet {
+            first: 0,
+            last: n as usize - 1,
+            actual: n,
+            normal: m,
+        };
+        let attributes = if k == 0 {
+            MeasureAttributes {
+                clef: Some(Clef::treble()),
+                key: Some(Key::c_major()),
+                time: Some(Time::new(4, 4)?),
+            }
+        } else {
+            MeasureAttributes::default()
+        };
+        measures.push(Measure::new(
+            attributes,
+            vec![Voice::with_tuplets(events, Rational::WHOLE, vec![group])?],
+        )?);
+    }
+    let part = PartBuilder::new().finish(format!("{n}-tuplets"), measures)?;
     Ok(Score::new(vec![part])?)
 }
 

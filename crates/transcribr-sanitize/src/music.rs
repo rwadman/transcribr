@@ -12,6 +12,10 @@ use transcribr_ir::{Clef, ClefSign, Event, Key, NoteHead, Pitch, Rational, Step,
 pub struct RawEvent {
     pub kind: RawEventKind,
     pub durations: Vec<(Rational, f64)>,
+    /// The tuplet (actual, normal) of a printed number this event sits
+    /// under (5:4 under a "5"). Its durations that aren't plain note
+    /// values are in that ratio; without a number, they are triplets.
+    pub tuplet: Option<(u8, u8)>,
     /// The voice it seems to belong to where the staff has two at once
     /// (1 stems up or a rest raised, 2 stems down or a rest lowered);
     /// `None` when there's no telling, or only one voice.
@@ -51,11 +55,13 @@ impl RawHead {
 /// Picks one duration per event so that they add up to exactly
 /// `length`, at the lowest total cost. `None` if no combination does.
 ///
-/// A duration with a factor of 3 in its denominator is a triplet value
-/// (two thirds of a written note value). Triplets must come in complete
-/// groups — written values adding up to three of one note value (3/8 for
-/// three triplet eighths) — so the search tracks the written length of
-/// an open group and only finishes with none open.
+/// A duration that isn't a plain note value (a power-of-two denominator)
+/// is a tuplet value: in the ratio of the number the event sits under, or
+/// else a triplet (two thirds of a written note value). Tuplets must come
+/// in complete groups — `n` written values of one note value for an
+/// `n`-tuplet (3/8 for three triplet eighths) — so the search tracks the
+/// ratio and written length of an open group and only finishes with none
+/// open.
 pub fn solve(events: &[RawEvent], length: Rational) -> Option<Vec<Rational>> {
     solve_up_to(events, length, true)
 }
@@ -73,11 +79,11 @@ fn solve_up_to(events: &[RawEvent], length: Rational, exact: bool) -> Option<Vec
     if events.len() == 1 && events[0].kind == RawEventKind::MeasureRest {
         return Some(vec![length]);
     }
-    type State = (Rational, Rational);
+    type State = (Rational, Open);
     // For each event, reachable (total, open triplet) states -> (cost,
     // chosen duration, previous state).
     let mut layers: Vec<HashMap<State, (f64, Rational, State)>> = Vec::new();
-    let start: State = (Rational::ZERO, Rational::ZERO);
+    let start: State = (Rational::ZERO, CLOSED);
     let mut reachable: HashMap<State, f64> = HashMap::from([(start, 0.0)]);
     for event in events {
         let options: Vec<(Rational, f64)> = match event.kind {
@@ -89,7 +95,8 @@ fn solve_up_to(events: &[RawEvent], length: Rational, exact: bool) -> Option<Vec
             let (total, open) = previous;
             for &(duration, extra) in &options {
                 let sum = total + duration;
-                let Some(open_after) = advance_group(open, duration) else {
+                let ratio = ratio_of(event, duration);
+                let Some(open_after) = advance_group(open, ratio, duration) else {
                     continue;
                 };
                 if sum > length {
@@ -106,11 +113,11 @@ fn solve_up_to(events: &[RawEvent], length: Rational, exact: bool) -> Option<Vec
         layers.push(next);
     }
     let mut state: State = if exact {
-        (length, Rational::ZERO)
+        (length, CLOSED)
     } else {
         reachable
             .iter()
-            .filter(|((_, open), _)| open.is_zero())
+            .filter(|((_, open), _)| *open == CLOSED)
             .max_by(|(a, ca), (b, cb)| a.0.cmp(&b.0).then(cb.total_cmp(ca)))
             .map(|(&state, _)| state)?
     };
@@ -124,31 +131,67 @@ fn solve_up_to(events: &[RawEvent], length: Rational, exact: bool) -> Option<Vec
     Some(chosen)
 }
 
-/// Written lengths a complete triplet group can add up to.
-const TRIPLET_GROUPS: [(i64, i64); 5] = [(3, 32), (3, 16), (3, 8), (3, 4), (3, 2)];
+/// An open tuplet group: its ratio (actual, normal), written length so
+/// far, and shortest written value.
+type Open = (u8, u8, Rational, Rational);
+const CLOSED: Open = (0, 0, Rational::ZERO, Rational::ZERO);
 
-fn is_triplet(duration: Rational) -> bool {
-    duration.den() % 3 == 0
+/// A plain note value: a power of two, or dotted ones (their
+/// denominators are powers of two too).
+fn is_plain(duration: Rational) -> bool {
+    let den = duration.den();
+    den > 0 && den & (den - 1) == 0
 }
 
-/// The open triplet group's written length after `duration`: `None` if
-/// this breaks a group (a plain value while one is open, or a group that
-/// can no longer close).
-fn advance_group(open: Rational, duration: Rational) -> Option<Rational> {
-    if !is_triplet(duration) {
-        return open.is_zero().then_some(Rational::ZERO);
+/// The tuplet ratio `duration` would be in for `event`: none for a plain
+/// value.
+fn ratio_of(event: &RawEvent, duration: Rational) -> Option<(u8, u8)> {
+    let printed = event.tuplet.filter(|&(n, m)| n > 0 && m > 0);
+    (!is_plain(duration)).then(|| printed.unwrap_or((3, 2)))
+}
+
+/// The written value of a sounding `duration` in `ratio`.
+fn written(ratio: Option<(u8, u8)>, duration: Rational) -> Rational {
+    match ratio {
+        Some((n, m)) => duration.scaled(n as i64, m as i64),
+        None => duration,
     }
-    let written = open + duration.scaled(3, 2);
-    if TRIPLET_GROUPS
-        .iter()
-        .any(|&(n, d)| written == Rational::new(n, d))
-    {
-        Some(Rational::ZERO)
-    } else if written < Rational::new(3, 2) {
-        Some(written)
+}
+
+/// The open group after `duration` (in `ratio`): `None` if this breaks a
+/// group (a plain value or another ratio while one is open, or a group
+/// that can no longer close).
+fn advance_group(open: Open, ratio: Option<(u8, u8)>, duration: Rational) -> Option<Open> {
+    let Some((n, m)) = ratio else {
+        return (open == CLOSED).then_some(CLOSED);
+    };
+    if open != CLOSED && (open.0, open.1) != (n, m) {
+        return None;
+    }
+    let value = written(ratio, duration);
+    let total = open.2 + value;
+    let shortest = if open == CLOSED {
+        value
+    } else {
+        open.3.min(value)
+    };
+    if closes(total, n, shortest) {
+        Some(CLOSED)
+    } else if total < Rational::new(n as i64, 2) {
+        Some((n, m, total, shortest))
     } else {
         None
     }
+}
+
+/// Whether `written` is `n` of one note value, a half down to a 32nd, and
+/// none shorter than the group's `shortest` (three sixteenths are half a
+/// sextuplet of sixteenths, not a whole one of 32nds).
+fn closes(written: Rational, n: u8, shortest: Rational) -> bool {
+    (1..=5).any(|k| {
+        let unit = Rational::new(1, 1 << k);
+        unit >= shortest && written == unit.scaled(n as i64, 1)
+    })
 }
 
 /// The pitch at staff `position` under `clef` and `key`: the step and
@@ -240,32 +283,38 @@ fn tied_voice(
             RawEventKind::Rest | RawEventKind::MeasureRest
         )
         && durations[0] == length;
-    let written = |d: Rational| if is_triplet(d) { d.scaled(3, 2) } else { d };
-    if !single_measure_rest && !durations.iter().all(|&d| writable(written(d))) {
+    let ratios: Vec<Option<(u8, u8)>> = events
+        .iter()
+        .zip(&durations)
+        .map(|(e, &d)| ratio_of(e, d))
+        .collect();
+    if !single_measure_rest
+        && !ratios
+            .iter()
+            .zip(&durations)
+            .all(|(&r, &d)| writable(written(r, d)))
+    {
         return None;
     }
-    // The triplet groups, closed where the solver closed them.
+    // The tuplet groups, closed where the solver closed them.
     let mut tuplets = Vec::new();
-    let mut open: Option<(usize, Rational)> = None;
-    for (i, &d) in durations.iter().enumerate() {
-        if !is_triplet(d) {
+    let mut open = CLOSED;
+    let mut first = 0;
+    for (i, (&ratio, &d)) in ratios.iter().zip(&durations).enumerate() {
+        let Some((n, m)) = ratio else {
             continue;
+        };
+        if open == CLOSED {
+            first = i;
         }
-        let (first, sum) = open.unwrap_or((i, Rational::ZERO));
-        let sum = sum + written(d);
-        if TRIPLET_GROUPS
-            .iter()
-            .any(|&(n, m)| sum == Rational::new(n, m))
-        {
+        open = advance_group(open, ratio, d)?;
+        if open == CLOSED {
             tuplets.push(Tuplet {
                 first,
                 last: i,
-                actual: 3,
-                normal: 2,
+                actual: n,
+                normal: m,
             });
-            open = None;
-        } else {
-            open = Some((first, sum));
         }
     }
     // An accidental holds for the rest of the measure at its staff
@@ -371,6 +420,7 @@ fn rests_for(mut left: Rational) -> Vec<RawEvent> {
                 kind: RawEventKind::Rest,
                 durations: vec![(value, 0.0)],
                 voice: None,
+                tuplet: None,
             });
             left = left - value;
         }
@@ -390,6 +440,7 @@ mod tests {
                 .map(|&(n, d, c)| (Rational::new(n, d), c))
                 .collect(),
             voice: None,
+            tuplet: None,
         }
     }
 
@@ -452,6 +503,7 @@ mod tests {
             }]),
             durations: vec![(Rational::QUARTER, 0.0)],
             voice: None,
+            tuplet: None,
         };
         // F5 in G major is F#; a natural cancels it for later F5s in the
         // measure but not for F4.
@@ -547,5 +599,40 @@ mod tests {
         } = measure_voices(&events, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
         assert!(!uncertain);
         assert_eq!(voices.len(), 1);
+    }
+
+    #[test]
+    fn a_printed_five_makes_a_quintuplet() {
+        // Five sixteenths under a "5" in the time of a quarter, then a
+        // dotted half.
+        let fifth = || RawEvent {
+            tuplet: Some((5, 4)),
+            ..notes(0, &[(1, 16, 2.0), (1, 20, 0.2)])
+        };
+        let mut events: Vec<RawEvent> = (0..5).map(|_| fifth()).collect();
+        events.push(notes(0, &[(3, 4, 0.0)]));
+        let voice = voice_events(&events, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
+        assert_eq!(
+            voice.tuplets(),
+            &[Tuplet {
+                first: 0,
+                last: 4,
+                actual: 5,
+                normal: 4
+            }]
+        );
+    }
+
+    #[test]
+    fn a_printed_six_is_one_sextuplet_not_two_triplets() {
+        let sixth = || RawEvent {
+            tuplet: Some((6, 4)),
+            ..notes(0, &[(1, 16, 2.0), (1, 24, 0.2)])
+        };
+        let mut events: Vec<RawEvent> = (0..6).map(|_| sixth()).collect();
+        events.push(notes(0, &[(3, 4, 0.0)]));
+        let voice = voice_events(&events, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
+        assert_eq!(voice.tuplets().len(), 1);
+        assert_eq!((voice.tuplets()[0].actual, voice.tuplets()[0].last), (6, 5));
     }
 }

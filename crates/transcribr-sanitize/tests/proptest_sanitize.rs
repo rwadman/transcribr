@@ -48,17 +48,26 @@ fn arb_event() -> impl Strategy<Value = RawEvent> {
     let duration = prop_oneof![
         (0u32..6).prop_map(|k| Rational::new(1, 1 << k)),
         (1i64..8, 1i64..17).prop_map(|(n, d)| Rational::new(n, d)),
+        (
+            1i64..4,
+            prop_oneof![Just(10i64), Just(20), Just(28), Just(36)]
+        )
+            .prop_map(|(n, d)| Rational::new(n, d)),
     ];
     let voice = prop_oneof![Just(None), Just(Some(1u8)), Just(Some(2u8))];
+    // Printed tuplet numbers, the odd one unlikely (0:0, 4:7).
+    let tuplet = prop::option::of((0u8..12, 0u8..12));
     (
         kind,
         prop::collection::vec((duration, 0.0f64..3.0), 1..4),
         voice,
+        tuplet,
     )
-        .prop_map(|(kind, durations, voice)| RawEvent {
+        .prop_map(|(kind, durations, voice, tuplet)| RawEvent {
             kind,
             durations,
             voice,
+            tuplet,
         })
 }
 

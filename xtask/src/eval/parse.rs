@@ -44,7 +44,8 @@ pub struct Ev {
     pub onset: Rational,
     pub duration: Rational,
     pub kind: Kind,
-    pub tuplet: bool,
+    /// The tuplet ratio (actual, normal) it is in, if any.
+    pub tuplet: Option<(u32, u32)>,
     pub accidental: bool,
     /// Tied to the next note.
     pub tie: bool,
@@ -184,7 +185,12 @@ fn parse_part(part: Node) -> Result<Vec<Staff>> {
                         onset: Rational::new(onset, divisions),
                         duration: Rational::new(ticks, divisions),
                         kind: note_kind(el)?,
-                        tuplet: child(el, "time-modification").is_some(),
+                        tuplet: child(el, "time-modification").map(|t| {
+                            (
+                                child_num(t, "actual-notes").unwrap_or(0),
+                                child_num(t, "normal-notes").unwrap_or(0),
+                            )
+                        }),
                         accidental: child(el, "accidental").is_some(),
                         tie: el
                             .children()

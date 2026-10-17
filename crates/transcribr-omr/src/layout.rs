@@ -59,9 +59,9 @@ pub struct MeasureBox {
     pub heads: Vec<Vec<Head>>,
     /// Rests found in this measure, one list per staff of the system.
     pub rests: Vec<Vec<Rest>>,
-    /// Where a triplet "3" is printed in this measure (x centers), one
-    /// list per staff of the system.
-    pub tuplet_marks: Vec<Vec<f64>>,
+    /// Where a tuplet number is printed in this measure (x and y center)
+    /// and which, one list per staff of the system.
+    pub tuplet_marks: Vec<Vec<(f64, f64, u8)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -236,25 +236,28 @@ fn read_music(
     }
 }
 
-/// Centers of the triplet "3"s printed above or below the staff.
+/// The tuplet numbers printed above or below the staff: center (x, y)
+/// and number.
 fn tuplet_marks(
     clean: &GrayImage,
     staff: &Staff,
     x0: u32,
     x1: u32,
     templates: &SignatureTemplates,
-) -> Vec<f64> {
+) -> Vec<(f64, f64, u8)> {
     let sp = staff.staff_space;
     let y0 = (staff.top() - 5.0 * sp).max(0.0) as u32;
     let y1 = (staff.bottom() + 5.0 * sp) as u32;
     shapes_in(clean, x0, y0, x1, y1)
         .iter()
-        .filter(|s| {
-            templates
-                .classify(s, sp, |sym| *sym == Symbol::Tuplet3)
-                .is_some()
+        .filter_map(|s| {
+            match templates.classify(s, sp, |sym| matches!(sym, Symbol::Tuplet(_)))? {
+                Symbol::Tuplet(n) => {
+                    Some(((s.x0 + s.x1) as f64 / 2.0, (s.y0 + s.y1) as f64 / 2.0, n))
+                }
+                _ => None,
+            }
         })
-        .map(|s| (s.x0 + s.x1) as f64 / 2.0)
         .collect()
 }
 

@@ -2,7 +2,7 @@
 //! sanitizer's events: chords (heads sharing a stem), rests, and the
 //! durations each could have, cheapest first.
 
-use transcribr_ir::Rational;
+use transcribr_ir::{Rational, Tuplet};
 use transcribr_sanitize::{RawEvent, RawEventKind, RawHead};
 
 use crate::notes::{Head, HeadKind};
@@ -15,10 +15,10 @@ const OTHER_DOT: f64 = 1.0;
 /// Cost of reading a note or rest as a triplet value: triplets are
 /// inferred only where the measure won't add up otherwise.
 const TRIPLET: f64 = 2.0;
-/// Costs near a printed triplet "3": the triplet reading becomes the
+/// Costs near a printed tuplet number: the tuplet reading becomes the
 /// likely one.
-const MARKED_TRIPLET: f64 = 0.2;
-const UNMARKED_UNDER_A_THREE: f64 = 2.0;
+const MARKED_TUPLET: f64 = 0.2;
+const UNMARKED_UNDER_A_NUMBER: f64 = 2.0;
 
 /// How far (in staff positions) a rest must sit from its usual height to
 /// be read as raised or lowered for a second voice.
@@ -29,14 +29,15 @@ const TOGETHER: f64 = 0.75;
 
 /// Events in left-to-right order.
 ///
-/// A triplet "3" printed at `tuplet_marks` makes the three events
-/// nearest it cheap to read as triplets and costly to read otherwise.
+/// A tuplet number `n` printed at `tuplet_marks` makes the `n` events
+/// nearest it cheap to read as `n`-tuplets (in the usual ratio, 5:4 for
+/// a "5") and costly to read otherwise.
 /// `middle_y` is the staff's middle line, for telling raised and lowered
 /// rests (a second voice) from ones in their usual place.
 pub fn staff_events(
     heads: &[Head],
     rests: &[Rest],
-    tuplet_marks: &[f64],
+    tuplet_marks: &[(f64, f64, u8)],
     sp: f64,
     middle_y: f64,
 ) -> Vec<RawEvent> {
@@ -102,7 +103,9 @@ pub fn staff_events(
         }
     };
 
-    let mut events: Vec<(f64, RawEvent)> = chords
+    // Each event with its x and how far it reaches up and down (heads
+    // and stem; a rest's body), for finding the tuplet number beyond it.
+    let mut events: Vec<(f64, (f64, f64), RawEvent)> = chords
         .into_iter()
         .map(|chord| {
             let x = chord.iter().map(|h| h.x).fold(f64::INFINITY, f64::min);
@@ -145,12 +148,20 @@ pub fn staff_events(
                     tied: h.tied,
                 })
                 .collect();
+            let mut top = chord.iter().map(|h| h.y).fold(f64::INFINITY, f64::min) - 0.5 * sp;
+            let mut bottom = chord.iter().map(|h| h.y).fold(f64::NEG_INFINITY, f64::max) + 0.5 * sp;
+            if let Some(stem) = first.stem {
+                top = top.min(stem.end_y as f64);
+                bottom = bottom.max(stem.end_y as f64);
+            }
             (
                 x,
+                (top, bottom),
                 RawEvent {
                     kind: RawEventKind::Notes(positions),
                     durations,
                     voice: note_voice(first.stem.map(|s| s.up)),
+                    tuplet: None,
                 },
             )
         })
@@ -171,35 +182,79 @@ pub fn staff_events(
         }
         events.push((
             rest.x,
+            (rest.y - sp, rest.y + sp),
             RawEvent {
                 kind,
                 durations,
                 voice,
+                tuplet: None,
             },
         ));
     }
 
     events.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for &mark in tuplet_marks {
+    for &(mark, mark_y, n) in tuplet_marks {
+        let m = Tuplet::usual_normal(n);
+        let reach = (1.5 * n as f64).max(4.0) * sp;
         let mut nearest: Vec<usize> = (0..events.len())
-            .filter(|&i| (events[i].0 - mark).abs() <= 4.0 * sp)
+            .filter(|&i| (events[i].0 - mark).abs() <= reach)
             .collect();
         nearest.sort_by(|&a, &b| {
             (events[a].0 - mark)
                 .abs()
                 .total_cmp(&(events[b].0 - mark).abs())
         });
-        for &i in nearest.iter().take(3) {
-            for (duration, cost) in &mut events[i].1.durations {
-                if duration.den() % 3 == 0 {
-                    *cost = MARKED_TRIPLET;
-                } else {
-                    *cost += UNMARKED_UNDER_A_THREE;
-                }
+        // A group needs about n notes and rests around its number (a
+        // mixed group has fewer: a quarter and an eighth make a
+        // triplet); a digit with too few, or off to one side of them, is
+        // something else, such as the 7 of a chord symbol.
+        nearest.truncate(n as usize);
+        let needed = if n <= 3 { 2 } else { n as usize - 1 };
+        let (lo, hi) = nearest
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &i| {
+                (lo.min(events[i].0), hi.max(events[i].0))
+            });
+        // It sits just beyond their stems, beam or heads.
+        let close = nearest
+            .iter()
+            .filter(|&&i| {
+                let (top, bottom) = events[i].1;
+                (top - mark_y).max(mark_y - bottom).max(0.0) <= 2.5 * sp
+            })
+            .count();
+        if nearest.len() < needed
+            || mark < lo - sp
+            || mark > hi + 2.0 * sp
+            || 2 * close < nearest.len()
+        {
+            continue;
+        }
+        for &i in &nearest {
+            let event = &mut events[i].2;
+            if event.kind == RawEventKind::MeasureRest {
+                continue;
             }
+            event.tuplet = Some((n, m));
+            // The plain readings, then each also as the printed tuplet.
+            let plain: Vec<(Rational, f64)> = event
+                .durations
+                .iter()
+                .filter(|(d, _)| d.den() & (d.den() - 1) == 0)
+                .copied()
+                .collect();
+            event.durations = plain
+                .iter()
+                .map(|&(d, c)| (d, c + UNMARKED_UNDER_A_NUMBER))
+                .chain(
+                    plain
+                        .iter()
+                        .map(|&(d, c)| (d.scaled(m as i64, n as i64), c + MARKED_TUPLET)),
+                )
+                .collect();
         }
     }
-    events.into_iter().map(|(_, e)| e).collect()
+    events.into_iter().map(|(_, _, e)| e).collect()
 }
 
 /// The value as a triplet note (two thirds of it), for an undotted half
