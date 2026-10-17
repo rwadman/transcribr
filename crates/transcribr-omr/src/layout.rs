@@ -497,10 +497,11 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
     let mut start_uncertain = false;
     // A start-repeat at the beginning of a system is drawn after the
     // clef and key signature, not at the staff's left edge; what lies
-    // before it is not a measure.
+    // before it is not a measure. Clef, a seven-accidental key and a
+    // time signature take up to about 14 spaces.
     let mut boundaries = boundaries.as_slice();
     if let Some((first, _)) = boundaries.first() {
-        if first.repeat_start && (first.x0 as f64 - left as f64) < 10.0 * sp {
+        if first.repeat_start && (first.x0 as f64 - left as f64) < 15.0 * sp {
             start = first.x1;
             boundaries = &boundaries[1..];
         }
@@ -517,7 +518,11 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
         start = bar.x1;
         start_uncertain = *uncertain;
     }
-    if right as f64 - start as f64 >= sp {
+    // Staff lines continuing past the last barline usually carry only a
+    // courtesy key or time signature for the next system; a real measure
+    // left without a closing barline would be much wider than that.
+    let tail = right as f64 - start as f64;
+    if tail >= 10.0 * sp || (measures.is_empty() && tail >= sp) {
         measures.push(MeasureBox {
             x0: start,
             x1: right,
@@ -671,6 +676,18 @@ mod tests {
         let measures = &analyze_page(&page.image).systems[0].measures;
         assert_eq!(measures.len(), 2);
         assert!(measures[0].x0 >= 88);
+    }
+
+    #[test]
+    fn courtesy_signature_after_the_last_barline_is_not_a_measure() {
+        let mut page = Page::new(440, 100);
+        let bottom = page.staff(20);
+        for x in [220, 395] {
+            page.barline(x, 20, bottom);
+        }
+        let measures = &analyze_page(&page.image).systems[0].measures;
+        assert_eq!(measures.len(), 2);
+        assert!(measures.iter().all(|m| !m.uncertain));
     }
 
     #[test]
