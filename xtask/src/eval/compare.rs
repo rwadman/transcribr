@@ -35,6 +35,13 @@ pub struct Counts {
     pub matched_tuplet_events: usize,
     pub truth_multi_rests: usize,
     pub matched_multi_rests: usize,
+    /// Aligned measures whose clef / key / time in force agree with the truth.
+    #[serde(default)]
+    pub matched_clef: usize,
+    #[serde(default)]
+    pub matched_key: usize,
+    #[serde(default)]
+    pub matched_time: usize,
 }
 
 impl Counts {
@@ -59,6 +66,9 @@ impl Counts {
         self.matched_tuplet_events += o.matched_tuplet_events;
         self.truth_multi_rests += o.truth_multi_rests;
         self.matched_multi_rests += o.matched_multi_rests;
+        self.matched_clef += o.matched_clef;
+        self.matched_key += o.matched_key;
+        self.matched_time += o.matched_time;
     }
 }
 
@@ -106,6 +116,10 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
         if t.multi_rest.is_some() && t.multi_rest == p.multi_rest {
             c.matched_multi_rests += 1;
         }
+        let (ts, ps) = (&t.signature, &p.signature);
+        c.matched_clef += (ts.clef == ps.clef) as usize;
+        c.matched_key += (ts.key.unwrap_or(0) == ps.key.unwrap_or(0)) as usize;
+        c.matched_time += (ts.time == ps.time) as usize;
         let pairs = lcs_pairs(&t.events, &p.events);
         for &(a, b) in &pairs {
             let (te, pe) = (&t.events[a], &p.events[b]);
@@ -241,6 +255,7 @@ mod tests {
         Measure {
             events,
             multi_rest: None,
+            signature: Default::default(),
         }
     }
 
