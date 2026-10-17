@@ -4,17 +4,23 @@
 
 mod debug;
 mod digits;
+mod events;
 mod layout;
 mod multirest;
+mod notes;
+mod rests;
 mod signatures;
 mod staff;
 
 pub use debug::draw_layout_overlay;
 pub use digits::{DigitReading, DigitTemplates, Glyph, GLYPH_HEIGHT, GLYPH_WIDTH};
+pub use events::staff_events;
 pub use layout::{
     analyze_page, remove_staff_lines, Barline, MeasureBox, PageLayout, StaffLayout, SystemLayout,
 };
 pub use multirest::MultiRest;
+pub use notes::{detect_heads, Head, HeadKind, Stem};
+pub use rests::{detect_rests, Rest, RestKind};
 pub use signatures::{
     read_header, shapes_in, time_halves, with_attachments, HeaderReading, Sample, Shape,
     SignatureTemplates, Symbol,

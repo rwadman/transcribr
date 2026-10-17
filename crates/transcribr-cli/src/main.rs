@@ -11,8 +11,9 @@ use transcribr_ir::{skeleton, Key, Time};
 #[command(name = "transcribr")]
 struct Cli {
     /// Input files to transcribe (PDFs or images), read as consecutive
-    /// pages in the order given. Recognition currently covers layout
-    /// only: parts, systems and measures, every measure a rest.
+    /// pages in the order given. Recognition covers layout, clefs, keys,
+    /// time signatures, and single-voice notes and rests (no accidentals,
+    /// ties or tuplets yet).
     inputs: Vec<PathBuf>,
 
     /// Make an empty skeleton score instead of transcribing a file, shaped
@@ -134,7 +135,7 @@ fn write_score(score: &transcribr_ir::Score, output: &PathBuf, mxl: bool) -> Res
     Ok(())
 }
 
-/// Load → preprocess → layout (PLAN.md §3 stages 1–5) for every page,
+/// Load → preprocess → layout and symbols (PLAN.md §3) for every page,
 /// writing an overlay per page if `debug_dir` is set.
 fn recognize(
     inputs: &[PathBuf],

@@ -3,7 +3,10 @@
 //! skeleton fallback.
 
 use proptest::prelude::*;
-use transcribr_sanitize::{sanitize, RawClef, RawMeasure, RawPage, RawStaff, RawSystem};
+use transcribr_ir::Rational;
+use transcribr_sanitize::{
+    sanitize, RawClef, RawEvent, RawEventKind, RawMeasure, RawPage, RawStaff, RawSystem,
+};
 
 fn arb_clef() -> impl Strategy<Value = RawClef> {
     prop_oneof![
@@ -15,6 +18,22 @@ fn arb_clef() -> impl Strategy<Value = RawClef> {
     ]
 }
 
+/// Events with arbitrary readings: chords far off the staff, durations
+/// no note can show (1/3, 5/16), whole rests among other events.
+fn arb_event() -> impl Strategy<Value = RawEvent> {
+    let kind = prop_oneof![
+        prop::collection::vec(-40i32..60, 1..4).prop_map(RawEventKind::Notes),
+        Just(RawEventKind::Rest),
+        Just(RawEventKind::MeasureRest),
+    ];
+    let duration = prop_oneof![
+        (0u32..6).prop_map(|k| Rational::new(1, 1 << k)),
+        (1i64..8, 1i64..17).prop_map(|(n, d)| Rational::new(n, d)),
+    ];
+    (kind, prop::collection::vec((duration, 0.0f64..3.0), 1..4))
+        .prop_map(|(kind, durations)| RawEvent { kind, durations })
+}
+
 /// Measures with arbitrary, often unrepresentable signatures: keys past
 /// seven accidentals, beat types that aren't powers of two, zero beats.
 fn arb_measure() -> impl Strategy<Value = RawMeasure> {
@@ -24,14 +43,18 @@ fn arb_measure() -> impl Strategy<Value = RawMeasure> {
         prop::option::weighted(0.3, arb_clef()),
         prop::option::weighted(0.3, -10i8..=10),
         prop::option::weighted(0.3, (0u32..300, 0u32..40)),
+        prop::collection::vec(arb_event(), 0..8),
     )
-        .prop_map(|(multi_rest, uncertain, clef, key, time)| RawMeasure {
-            multi_rest,
-            uncertain,
-            clef,
-            key,
-            time,
-        })
+        .prop_map(
+            |(multi_rest, uncertain, clef, key, time, events)| RawMeasure {
+                multi_rest,
+                uncertain,
+                clef,
+                key,
+                time,
+                events,
+            },
+        )
 }
 
 fn arb_page() -> impl Strategy<Value = RawPage> {
