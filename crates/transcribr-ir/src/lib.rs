@@ -13,7 +13,9 @@ mod rational;
 mod score;
 mod span;
 
-pub use attributes::{Clef, ClefError, ClefSign, Key, KeyError, Time, TimeError, TimeSymbol};
+pub use attributes::{
+    Clef, ClefError, ClefSign, Key, KeyError, Time, TimeError, TimeSymbol, Transpose,
+};
 pub use event::{Event, NoteHead};
 pub use measure::{Measure, MeasureAttributes, MeasureError, Tuplet, Voice, VoiceError};
 pub use part::{Part, PartBuilder, PartError};

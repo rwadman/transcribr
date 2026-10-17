@@ -1,5 +1,6 @@
 use thiserror::Error;
 
+use crate::attributes::Transpose;
 use crate::measure::Measure;
 use crate::span::{SpanError, SpanRegistry};
 
@@ -26,12 +27,29 @@ pub enum PartError {
 #[derive(Clone, Debug)]
 pub struct Part {
     name: String,
+    transpose: Option<Transpose>,
     measures: Vec<Measure>,
 }
 
 impl Part {
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// `None` for an instrument written at concert pitch.
+    pub fn transpose(&self) -> Option<Transpose> {
+        self.transpose
+    }
+
+    /// The same part, played on another instrument.
+    pub fn with_instrument(
+        mut self,
+        name: impl Into<String>,
+        transpose: Option<Transpose>,
+    ) -> Part {
+        self.name = name.into();
+        self.transpose = transpose;
+        self
     }
 
     pub fn measures(&self) -> &[Measure] {
@@ -69,6 +87,7 @@ impl PartBuilder {
         check_multi_rests(&measures)?;
         Ok(Part {
             name: name.into(),
+            transpose: None,
             measures,
         })
     }

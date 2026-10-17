@@ -31,6 +31,14 @@ pub fn write_verified(score: &Score) -> Verified {
     let fallback =
         transcribr_ir::skeleton(&part_names, measure_count, Key::c_major(), Time::common())
             .expect("a skeleton of plain measure rests is always a valid score");
+    // Still for the same instruments.
+    let fallback = score
+        .parts()
+        .iter()
+        .enumerate()
+        .fold(fallback, |s, (i, p)| {
+            s.with_instrument(i, p.name(), p.transpose())
+        });
     let xml = write_musicxml(&fallback).expect("writing a skeleton never fails");
     check_musicxml(&xml).expect("a written skeleton always passes the checker");
     Verified {

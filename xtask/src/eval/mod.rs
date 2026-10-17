@@ -589,6 +589,10 @@ fn metrics(s: &Summary) -> Vec<(&'static str, Option<f64>)> {
         ),
         ("ties (F1)", f1(c.matched_ties, c.truth_ties, c.pred_ties)),
         (
+            "transposition (% of staves)",
+            pct(c.matched_transpose, c.paired_staves),
+        ),
+        (
             "multi-bar rests (recall)",
             pct(c.matched_multi_rests, c.truth_multi_rests),
         ),
