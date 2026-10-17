@@ -60,7 +60,46 @@ pub(crate) fn find_bar(clean: &GrayImage, staff: &Staff, x0: u32, x1: u32) -> Op
         let thickness = vertical_extent(clean, x, y);
         thickness as f64 >= 0.3 * sp && thickness as f64 <= 1.5 * sp
     });
-    thick_enough.then_some((a, b))
+    let shaped = thick_enough
+        && has_serif(clean, staff, a, y)
+        && has_serif(clean, staff, b, y)
+        && staff_otherwise_empty(clean, staff, a, b);
+    shaped.then_some((a, b))
+}
+
+/// The short vertical stroke at each end of the bar, from the second to
+/// the fourth line. (A beam lying on the middle line has stems at its
+/// ends instead, running much further in one direction.)
+fn has_serif(clean: &GrayImage, staff: &Staff, end_x: u32, y: u32) -> bool {
+    let sp = staff.staff_space;
+    let reach = (sp / 2.0) as u32;
+    (end_x.saturating_sub(reach)..=(end_x + reach).min(clean.width() - 1)).any(|x| {
+        let extent = vertical_extent(clean, x, y) as f64;
+        (1.5 * sp..=2.6 * sp).contains(&extent)
+    })
+}
+
+/// Apart from the bar and its serifs (within a space and a bit of the
+/// middle line), a multi-bar rest leaves the staff empty; notes always
+/// put a notehead or stem there.
+fn staff_otherwise_empty(clean: &GrayImage, staff: &Staff, a: u32, b: u32) -> bool {
+    let sp = staff.staff_space;
+    let middle = staff.line_ys[2];
+    let bands = [
+        (staff.top(), middle - 1.2 * sp),
+        (middle + 1.2 * sp, staff.bottom()),
+    ];
+    let mut ink = 0usize;
+    let mut total = 0usize;
+    for (y0, y1) in bands {
+        for y in (y0.round() as u32)..=(y1.round() as u32).min(clean.height() - 1) {
+            for x in a..=b {
+                total += 1;
+                ink += (clean.get_pixel(x, y)[0] == 0) as usize;
+            }
+        }
+    }
+    total > 0 && (ink as f64) < 0.03 * total as f64
 }
 
 /// Contiguous ink rows through `(x, y)`.

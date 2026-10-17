@@ -15,6 +15,8 @@ use crate::staff::{detect_staves, Staff};
 pub struct Barline {
     pub x0: u32,
     pub x1: u32,
+    /// Has repeat dots on its right (a start-repeat barline).
+    pub repeat_start: bool,
 }
 
 impl Barline {
@@ -269,7 +271,11 @@ fn find_barlines(clean: &GrayImage, staff: &Staff, left: u32, right: u32) -> Vec
         }
         match strokes.last_mut() {
             Some(stroke) if stroke.x1 + 1 == x => stroke.x1 = x,
-            _ => strokes.push(Barline { x0: x, x1: x }),
+            _ => strokes.push(Barline {
+                x0: x,
+                x1: x,
+                repeat_start: false,
+            }),
         }
     }
     strokes.retain(|s| (s.x1 - s.x0 + 1) as f64 <= 0.8 * sp);
@@ -283,35 +289,66 @@ fn find_barlines(clean: &GrayImage, staff: &Staff, left: u32, right: u32) -> Vec
     }
 
     groups.retain(|g| !has_attached_shape(clean, staff, g));
+    for group in &mut groups {
+        group.repeat_start = has_repeat_dots(clean, staff, group.x1);
+    }
     groups.retain(|g| g.x1 as f64 > left as f64 + sp);
     groups
 }
 
-/// Whether a dense shape touches the stroke group on either side
-/// anywhere from a space above the staff to a space below it.
+/// Whether a shape touches the stroke group on either side anywhere
+/// from a space above the staff to a space below it: a notehead or beam
+/// attached to a stem does, while an accidental, dot or rest next to a
+/// barline always leaves a gap.
 fn has_attached_shape(clean: &GrayImage, staff: &Staff, group: &Barline) -> bool {
     let sp = staff.staff_space;
-    let window_w = (0.8 * sp).max(2.0) as i64;
-    let window_h = sp.max(2.0) as i64;
-    let sides = [
-        (group.x0 as i64 - window_w, group.x0 as i64 - 1),
-        (group.x1 as i64 + 1, group.x1 as i64 + window_w),
-    ];
-    let mut top = (staff.top() - sp) as i64;
+    let min_run = (0.4 * sp).max(2.0) as usize;
+    let top = (staff.top() - sp) as i64;
     let bottom = (staff.bottom() + sp) as i64;
-    while top + window_h <= bottom {
-        for &(x0, x1) in &sides {
-            let ink = (top..top + window_h)
-                .flat_map(|y| (x0..=x1).map(move |x| (x, y)))
-                .filter(|&(x, y)| is_ink(clean, x, y))
-                .count();
-            if ink as f64 > 0.4 * (window_w * window_h) as f64 {
-                return true;
+    // Skip the column right next to the stroke: it can be the line's own
+    // partly-inked edge (a 3.4-pixel line covers 4 columns, one only in
+    // places).
+    let sides = [
+        [group.x0 as i64 - 2, group.x0 as i64 - 3],
+        [group.x1 as i64 + 2, group.x1 as i64 + 3],
+    ];
+    sides.iter().any(|columns| {
+        let mut run = 0;
+        for y in top..=bottom {
+            if columns.iter().any(|&x| is_ink(clean, x, y)) {
+                run += 1;
+                if run >= min_run {
+                    return true;
+                }
+            } else {
+                run = 0;
             }
         }
-        top += window_h / 2;
-    }
-    false
+        false
+    })
+}
+
+/// Repeat dots right of `x`: a dot in each of the two middle spaces, and
+/// nothing on the middle line between them.
+fn has_repeat_dots(clean: &GrayImage, staff: &Staff, x: u32) -> bool {
+    let sp = staff.staff_space;
+    let x0 = x as i64 + 2;
+    let x1 = x as i64 + (1.5 * sp) as i64;
+    let half = (0.2 * sp).max(1.0) as i64;
+    let ink_in = |y_center: f64| {
+        let yc = y_center.round() as i64;
+        (yc - half..=yc + half)
+            .flat_map(|y| (x0..=x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| is_ink(clean, x, y))
+            .count()
+    };
+    let dot_area = ((0.3 * sp) * (0.3 * sp)) as usize;
+    let upper = ink_in((staff.line_ys[1] + staff.line_ys[2]) / 2.0);
+    let lower = ink_in((staff.line_ys[2] + staff.line_ys[3]) / 2.0);
+    let middle = (x0..=x1)
+        .filter(|&xx| is_ink(clean, xx, staff.line_ys[2].round() as i64))
+        .count();
+    upper >= dot_area && lower >= dot_area && middle == 0
 }
 
 /// Consecutive staves belong to one system when a vertical line joins
@@ -356,9 +393,13 @@ fn staves_joined(binary: &GrayImage, upper: &StaffLayout, lower: &StaffLayout) -
     })
 }
 
-/// Barlines found on a majority of the system's staves become measure
-/// boundaries for all of them. A barline missing on some staves still
-/// counts, but the measures on either side of it are marked uncertain.
+/// Barlines found at the same position on at least two of the system's
+/// staves (or on its only staff) become measure boundaries for all of
+/// them. Stems were already rejected per staff, and two of them never
+/// line up across staves, so two staves are enough evidence; requiring
+/// more would lose barlines hidden by symbols drawn across them (a
+/// two-bar repeat sign in every horn part). A barline missing on some
+/// staves still counts, but the measures on either side are uncertain.
 fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
     let sp = members
         .iter()
@@ -385,6 +426,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
             Some(c) if bar.center() - c.last_center <= sp / 2.0 => {
                 c.bar.x0 = c.bar.x0.min(bar.x0);
                 c.bar.x1 = c.bar.x1.max(bar.x1);
+                c.bar.repeat_start |= bar.repeat_start;
                 c.last_center = bar.center();
                 if !c.staves.contains(&staff) {
                     c.staves.push(staff);
@@ -397,17 +439,27 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
             }),
         }
     }
-    let majority = members.len().div_ceil(2);
+    let needed = members.len().min(2);
     let boundaries: Vec<(Barline, bool)> = clusters
         .into_iter()
-        .filter(|c| c.staves.len() >= majority)
+        .filter(|c| c.staves.len() >= needed)
         .map(|c| (c.bar, c.staves.len() < members.len()))
         .collect();
 
     let mut measures = Vec::new();
     let mut start = left;
     let mut start_uncertain = false;
-    for (bar, uncertain) in &boundaries {
+    // A start-repeat at the beginning of a system is drawn after the
+    // clef and key signature, not at the staff's left edge; what lies
+    // before it is not a measure.
+    let mut boundaries = boundaries.as_slice();
+    if let Some((first, _)) = boundaries.first() {
+        if first.repeat_start && (first.x0 as f64 - left as f64) < 10.0 * sp {
+            start = first.x1;
+            boundaries = &boundaries[1..];
+        }
+    }
+    for (bar, uncertain) in boundaries {
         if bar.x0 as f64 - start as f64 >= sp {
             measures.push(MeasureBox {
                 x0: start,
@@ -502,6 +554,21 @@ mod tests {
     }
 
     #[test]
+    fn accidental_next_to_a_barline_does_not_hide_it() {
+        let mut page = Page::new(440, 100);
+        let bottom = page.staff(20);
+        for x in [220, 419] {
+            page.barline(x, 20, bottom);
+        }
+        // A sharp's vertical strokes, a few pixels right of the barline.
+        page.fill(227, 28, 228, 52);
+        page.fill(233, 26, 234, 50);
+        page.fill(225, 34, 236, 36);
+        page.fill(225, 42, 236, 44);
+        assert_eq!(analyze_page(&page.image).systems[0].measures.len(), 2);
+    }
+
+    #[test]
     fn staves_joined_at_the_left_edge_form_one_system() {
         let mut page = Page::new(440, 300);
         let bottom_a = page.staff(20);
@@ -524,14 +591,18 @@ mod tests {
 
     #[test]
     fn barline_on_only_some_staves_is_flagged() {
-        let mut page = Page::new(440, 200);
-        page.staff(20);
-        page.staff(120);
-        page.barline(20, 20, 120 + 4 * SPACE + 1);
-        page.barline(220, 20, 20 + 4 * SPACE + 1);
-        for top in [20, 120] {
+        let mut page = Page::new(440, 300);
+        for top in [20, 120, 220] {
+            page.staff(top);
             page.barline(419, top, top + 4 * SPACE + 1);
         }
+        page.barline(20, 20, 220 + 4 * SPACE + 1);
+        // On two of three staves: kept, but uncertain.
+        for top in [20, 120] {
+            page.barline(220, top, top + 4 * SPACE + 1);
+        }
+        // On one staff only: not a measure boundary.
+        page.barline(120, 220, 220 + 4 * SPACE + 1);
         let layout = analyze_page(&page.image);
         let measures = &layout.systems[0].measures;
         assert_eq!(measures.len(), 2);
