@@ -296,36 +296,82 @@ fn find_barlines(clean: &GrayImage, staff: &Staff, left: u32, right: u32) -> Vec
     groups
 }
 
-/// Whether a shape touches the stroke group on either side anywhere
-/// from a space above the staff to a space below it: a notehead or beam
-/// attached to a stem does, while an accidental, dot or rest next to a
-/// barline always leaves a gap.
+/// Whether a shape touches the stroke group on either side near one of
+/// its ends: a stem has its notehead or beam at an end, while a barline's
+/// ends meet nothing. Shapes touching it partway along (a glissando or
+/// slur crossing a barline) don't count, and neither does anything that
+/// only comes near it (an accidental or dot just after a barline).
 fn has_attached_shape(clean: &GrayImage, staff: &Staff, group: &Barline) -> bool {
     let sp = staff.staff_space;
     let min_run = (0.4 * sp).max(2.0) as usize;
-    let top = (staff.top() - sp) as i64;
-    let bottom = (staff.bottom() + sp) as i64;
+    let (stroke_top, stroke_bottom) = stroke_ends(clean, staff, group);
+    let windows = [
+        (
+            stroke_top - (0.3 * sp) as i64,
+            stroke_top + (1.2 * sp) as i64,
+        ),
+        (
+            stroke_bottom - (1.2 * sp) as i64,
+            stroke_bottom + (0.3 * sp) as i64,
+        ),
+    ];
     // Skip the column right next to the stroke: it can be the line's own
     // partly-inked edge (a 3.4-pixel line covers 4 columns, one only in
     // places).
-    let sides = [
-        [group.x0 as i64 - 2, group.x0 as i64 - 3],
-        [group.x1 as i64 + 2, group.x1 as i64 + 3],
-    ];
-    sides.iter().any(|columns| {
-        let mut run = 0;
-        for y in top..=bottom {
-            if columns.iter().any(|&x| is_ink(clean, x, y)) {
+    let reach = (0.8 * sp).max(3.0) as i64;
+    let sides = [(group.x0 as i64 - 2, -1i64), (group.x1 as i64 + 2, 1i64)];
+    sides.iter().any(|&(start, dir)| {
+        let columns = [start, start + dir];
+        windows.iter().any(|&(from, to)| {
+            let mut run = 0;
+            for y in from..=to {
+                if !columns.iter().any(|&x| is_ink(clean, x, y)) {
+                    run = 0;
+                    continue;
+                }
                 run += 1;
-                if run >= min_run {
+                if run >= min_run && solid_beside(clean, start, dir, reach, y + 1 - run as i64, y) {
                     return true;
                 }
-            } else {
-                run = 0;
+            }
+            false
+        })
+    })
+}
+
+/// Whether the box from column `start` outwards (`dir` = -1 left, +1
+/// right) for `reach` columns, rows `y0..=y1`, is mostly ink: a notehead
+/// or beam, not a thin line such as a glissando or slur ending there.
+fn solid_beside(clean: &GrayImage, start: i64, dir: i64, reach: i64, y0: i64, y1: i64) -> bool {
+    let mut ink = 0;
+    let mut total = 0;
+    for y in y0..=y1 {
+        for step in 0..reach {
+            total += 1;
+            ink += is_ink(clean, start + dir * step, y) as usize;
+        }
+    }
+    ink * 10 >= total * 3
+}
+
+/// Top and bottom row of the vertical stroke, followed from the middle of
+/// the staff in its center column (bridging gaps of up to two pixels).
+fn stroke_ends(clean: &GrayImage, staff: &Staff, group: &Barline) -> (i64, i64) {
+    let x = ((group.x0 + group.x1) / 2) as i64;
+    let middle = staff.line_ys[2].round() as i64;
+    let follow = |step: i64| {
+        let mut end = middle;
+        let mut y = middle;
+        loop {
+            y += step;
+            if is_ink(clean, x, y) {
+                end = y;
+            } else if (y - end).abs() > 3 || y < 0 || y >= clean.height() as i64 {
+                return end;
             }
         }
-        false
-    })
+    };
+    (follow(-1), follow(1))
 }
 
 /// Repeat dots right of `x`: a dot in each of the two middle spaces, and
@@ -607,6 +653,24 @@ mod tests {
         let measures = &layout.systems[0].measures;
         assert_eq!(measures.len(), 2);
         assert!(measures[0].uncertain && measures[1].uncertain);
+    }
+
+    #[test]
+    fn start_repeat_after_the_clef_is_not_a_measure_boundary() {
+        let mut page = Page::new(440, 100);
+        let bottom = page.staff(20);
+        // Thick + thin start-repeat 60 px (5 spaces) in, dots in the two
+        // middle spaces to its right.
+        page.fill(80, 20, 84, bottom);
+        page.barline(88, 20, bottom);
+        page.fill(95, 36, 99, 40);
+        page.fill(95, 48, 99, 52);
+        for x in [250, 419] {
+            page.barline(x, 20, bottom);
+        }
+        let measures = &analyze_page(&page.image).systems[0].measures;
+        assert_eq!(measures.len(), 2);
+        assert!(measures[0].x0 >= 88);
     }
 
     #[test]

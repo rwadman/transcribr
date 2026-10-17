@@ -162,27 +162,52 @@ pub(crate) fn count_glyphs(binary: &GrayImage, staff: &Staff, bar: (u32, u32)) -
         b.y1 = b.y1.max(y);
     }
 
-    let (bar_left, bar_right) = ((bar.0 - x0) as f64, (bar.1 - x0) as f64);
     let mut shapes: Vec<(usize, Bounds)> = bounds
         .iter()
         .enumerate()
         .filter_map(|(label, b)| b.map(|b| (label, b)))
-        .filter(|(_, b)| {
-            let height = (b.y1 - b.y0 + 1) as f64;
-            let center = (b.x0 + b.x1) as f64 / 2.0;
-            (1.0 * sp..=3.5 * sp).contains(&height) && (bar_left..=bar_right).contains(&center)
-        })
+        .filter(|(_, b)| (1.0 * sp..=3.5 * sp).contains(&((b.y1 - b.y0 + 1) as f64)))
         .collect();
+    shapes.sort_by_key(|(_, b)| b.x0);
 
-    let Some(&(_, tallest)) = shapes.iter().max_by_key(|(_, b)| b.y1 - b.y0) else {
+    // The count is centered over the bar: start from the shape nearest
+    // the bar's center and take neighbours that sit on the same line, are
+    // about as tall, and leave only a digit-sized gap. Text such as a
+    // tempo or style marking above the same bar is left out.
+    let bar_center = (bar.0 + bar.1) as f64 / 2.0 - x0 as f64;
+    let center = |b: &Bounds| (b.x0 + b.x1) as f64 / 2.0;
+    let Some(anchor) = (0..shapes.len())
+        .min_by(|&i, &j| {
+            let di = (center(&shapes[i].1) - bar_center).abs();
+            let dj = (center(&shapes[j].1) - bar_center).abs();
+            di.total_cmp(&dj)
+        })
+        .filter(|&i| (center(&shapes[i].1) - bar_center).abs() <= 1.5 * sp)
+    else {
         return Vec::new();
     };
-    shapes.retain(|(_, b)| {
-        let overlap = b.y1.min(tallest.y1) as i64 - b.y0.max(tallest.y0) as i64 + 1;
-        let height = (b.y1 - b.y0 + 1).min(tallest.y1 - tallest.y0 + 1) as i64;
-        overlap * 2 >= height
-    });
-    shapes.sort_by_key(|(_, b)| b.x0);
+    let anchor_bounds = shapes[anchor].1;
+    // `left` and `right` are adjacent shapes; `c` is the one being added.
+    let same_number = |left: &Bounds, right: &Bounds, c: &Bounds| {
+        let gap = right.x0 as f64 - left.x1 as f64;
+        let overlap = c.y1.min(anchor_bounds.y1) as i64 - c.y0.max(anchor_bounds.y0) as i64 + 1;
+        let height = (c.y1 - c.y0 + 1) as f64;
+        let anchor_height = (anchor_bounds.y1 - anchor_bounds.y0 + 1) as f64;
+        gap <= 0.6 * sp
+            && overlap as f64 >= 0.8 * height.min(anchor_height)
+            && (height / anchor_height - 1.0).abs() <= 0.25
+    };
+    let mut first = anchor;
+    while first > 0 && same_number(&shapes[first - 1].1, &shapes[first].1, &shapes[first - 1].1) {
+        first -= 1;
+    }
+    let mut last = anchor;
+    while last + 1 < shapes.len()
+        && same_number(&shapes[last].1, &shapes[last + 1].1, &shapes[last + 1].1)
+    {
+        last += 1;
+    }
+    let shapes = shapes[first..=last].to_vec();
 
     shapes
         .into_iter()
