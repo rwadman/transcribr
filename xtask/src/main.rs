@@ -24,14 +24,14 @@ enum Cmd {
     /// (git-ignored: it names personal folders). Read-only against every source;
     /// only ever writes inside corpus/ and corpus.manifest.toml.
     Corpus(corpus::Args),
-    /// Run transcribr over the corpus and report accuracy. Prints a report with every
-    /// metric at zero until recognition exists (milestones M1+).
-    Eval,
+    /// Run transcribr over the corpus, compare each output with its ground truth,
+    /// and fail if any output is corrupt.
+    Eval(eval::Args),
 }
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().cmd {
         Cmd::Corpus(args) => corpus::run(args),
-        Cmd::Eval => eval::run(),
+        Cmd::Eval(args) => eval::run(args),
     }
 }

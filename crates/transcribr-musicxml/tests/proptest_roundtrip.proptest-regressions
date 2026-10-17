@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c6677d482d4732d88e4c4b1f50f38071e0290fdcf9c1468622b2b4f4273e95cc # shrinks to score = Score { parts: [Part { name: "Part 0", measures: [Measure { attributes: MeasureAttributes { clef: None, key: Some(Key { fifths: 0 }), time: Some(Time { beats: 4, beat_type: 4, symbol: Normal }) }, voices: [Voice { events: [Rest { duration: 1/4 }, Rest { duration: 1/8 }, Rest { duration: 5/8 }] }] }] }] }

@@ -10,9 +10,9 @@ use transcribr_ir::{skeleton, Key, Time};
 #[derive(Parser)]
 #[command(name = "transcribr")]
 struct Cli {
-    /// Input file to transcribe (PDF or image). Mutually exclusive with
-    /// `--empty`, which this milestone supports instead.
-    input: Option<PathBuf>,
+    /// Input files to transcribe (PDFs or images), read as consecutive
+    /// pages in the order given. Mutually exclusive with `--empty`.
+    inputs: Vec<PathBuf>,
 
     /// Make an empty skeleton score instead of transcribing a file, shaped
     /// `PARTSxMEASURES` (e.g. `3x16` for 3 parts and 16 measures).
@@ -88,11 +88,11 @@ fn run(cli: Cli) -> Result<(), CliError> {
         return Ok(());
     }
 
-    let Some(input) = &cli.input else {
+    if cli.inputs.is_empty() {
         return Err(CliError::NoInput);
-    };
+    }
 
-    run_pipeline_so_far(input, cli.debug_dir.as_deref())?;
+    run_pipeline_so_far(&cli.inputs, cli.debug_dir.as_deref())?;
 
     if cli.output.is_some() {
         return Err(CliError::TranscriptionNotImplemented);
@@ -126,7 +126,7 @@ fn write_score(score: &transcribr_ir::Score, output: &PathBuf, mxl: bool) -> Res
 /// only ones implemented so far) and, if `debug_dir` is set, writes an
 /// overlay PNG of the detected staff lines for each page.
 fn run_pipeline_so_far(
-    input: &std::path::Path,
+    inputs: &[PathBuf],
     debug_dir: Option<&std::path::Path>,
 ) -> Result<(), CliError> {
     if let Some(dir) = debug_dir {
@@ -136,7 +136,10 @@ fn run_pipeline_so_far(
         })?;
     }
 
-    let pages = transcribr_input::load_pages(input)?;
+    let mut pages = Vec::new();
+    for input in inputs {
+        pages.extend(transcribr_input::load_pages(input)?);
+    }
     for (page_index, page) in pages.iter().enumerate() {
         let binary = transcribr_input::preprocess::binarize_sauvola(&page.gray, 25, 0.2);
         let (deskewed, angle) = transcribr_input::preprocess::deskew(&binary);
