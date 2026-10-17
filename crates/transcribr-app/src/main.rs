@@ -1,0 +1,220 @@
+//! The transcribr desktop app. The window (in `ui/`) shows the pages and
+//! the uncertain measures; these commands do the work, calling the
+//! library directly: recognize, choose readings, write verified output.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod doc;
+mod musescore;
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use doc::{Doc, Opened};
+use serde::Serialize;
+use tauri::ipc::Response;
+use tauri::{AppHandle, Emitter, State};
+use tauri_plugin_dialog::DialogExt;
+
+/// File types the app opens.
+const INPUT_TYPES: &[&str] = &["pdf", "png", "jpg", "jpeg", "tif", "tiff", "bmp"];
+
+#[derive(Default)]
+struct AppState {
+    /// Files given on the command line (`transcribr --review`).
+    initial: Vec<PathBuf>,
+    doc: Mutex<Option<Doc>>,
+}
+
+impl AppState {
+    fn with_doc<T>(&self, f: impl FnOnce(&mut Doc) -> Result<T, String>) -> Result<T, String> {
+        let mut doc = self.doc.lock().map_err(|_| "the app's state is broken")?;
+        f(doc.as_mut().ok_or("no sheet is open")?)
+    }
+}
+
+/// Progress while a sheet is read.
+#[derive(Clone, Serialize)]
+struct Progress {
+    message: String,
+}
+
+#[tauri::command]
+fn initial_files(state: State<'_, AppState>) -> Vec<PathBuf> {
+    state.initial.clone()
+}
+
+#[tauri::command]
+async fn pick_files(app: AppHandle) -> Option<Vec<PathBuf>> {
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Open sheet music")
+        .add_filter("Sheet music (PDF or image)", INPUT_TYPES)
+        .blocking_pick_files()?;
+    picked.into_iter().map(|p| p.into_path().ok()).collect()
+}
+
+#[tauri::command]
+async fn open_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paths: Vec<PathBuf>,
+) -> Result<Opened, String> {
+    if paths.is_empty() {
+        return Err("no file given".into());
+    }
+    let inputs = paths.clone();
+    let doc = tauri::async_runtime::spawn_blocking(move || {
+        let recognized = transcribr_pipeline::recognize(&inputs, |index, _| {
+            let _ = app.emit(
+                "progress",
+                Progress {
+                    message: format!("Read page {}", index + 1),
+                },
+            );
+        })
+        .map_err(|e| e.to_string())?;
+        if recognized.is_empty() {
+            return Err("the file has no pages".to_string());
+        }
+        Ok(Doc::new(inputs, &recognized))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let opened = doc.opened();
+    *state.doc.lock().map_err(|_| "the app's state is broken")? = Some(doc);
+    Ok(opened)
+}
+
+/// A page as PNG, sent as raw bytes rather than JSON.
+#[tauri::command]
+fn page_image(state: State<'_, AppState>, index: usize) -> Result<Response, String> {
+    state.with_doc(|doc| {
+        let png = doc.pages.get(index).ok_or("no such page")?;
+        Ok(Response::new(png.clone()))
+    })
+}
+
+/// Takes a reading; returns the measures still flagged.
+#[tauri::command]
+fn choose(
+    state: State<'_, AppState>,
+    part: usize,
+    measure: usize,
+    reading: usize,
+) -> Result<Vec<(usize, usize)>, String> {
+    state.with_doc(|doc| {
+        doc.saved_is_current = false;
+        doc.choose(part, measure, reading)
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// One measure as a reading would write it, as MusicXML, for showing it
+/// as notation.
+#[tauri::command]
+fn reading_musicxml(
+    state: State<'_, AppState>,
+    part: usize,
+    measure: usize,
+    reading: usize,
+) -> Result<String, String> {
+    state.with_doc(|doc| {
+        transcribr_pipeline::reading_musicxml(&doc.session, part, measure, reading)
+            .ok_or_else(|| "no such reading".to_string())
+    })
+}
+
+#[derive(Serialize)]
+struct Exported {
+    path: PathBuf,
+    /// Verification failed and a blank skeleton was written instead.
+    fell_back_to_skeleton: bool,
+}
+
+/// Asks where to save, then writes the score there (MusicXML, or `.mxl`
+/// by the file name).
+#[tauri::command]
+async fn export(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Exported>, String> {
+    let (title, folder) = state.with_doc(|doc| {
+        let folder = doc
+            .inputs
+            .first()
+            .and_then(|p| p.parent())
+            .map(PathBuf::from);
+        Ok((doc.title(), folder))
+    })?;
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_title("Save the score")
+        .set_file_name(format!("{title}.musicxml"))
+        .add_filter("MusicXML", &["musicxml"])
+        .add_filter("Compressed MusicXML", &["mxl"]);
+    if let Some(folder) = folder {
+        dialog = dialog.set_directory(folder);
+    }
+    let Some(path) = dialog.blocking_save_file() else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|e| e.to_string())?;
+    state.with_doc(|doc| {
+        let written = doc.write(&path);
+        std::fs::write(&path, &written.bytes)
+            .map_err(|e| format!("couldn't save {}: {e}", path.display()))?;
+        doc.saved = Some(path.clone());
+        doc.saved_is_current = true;
+        Ok(Some(Exported {
+            path,
+            fell_back_to_skeleton: written.fell_back_to_skeleton,
+        }))
+    })
+}
+
+/// Opens the score in MuseScore: the saved file if nothing has changed
+/// since it was saved, else a fresh copy in the temporary folder.
+#[tauri::command]
+fn open_in_musescore(state: State<'_, AppState>) -> Result<PathBuf, String> {
+    let path = state.with_doc(|doc| match (&doc.saved, doc.saved_is_current) {
+        (Some(saved), true) => Ok(saved.clone()),
+        _ => {
+            let dir = std::env::temp_dir().join("transcribr");
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let path = dir.join(format!("{}.musicxml", doc.title()));
+            std::fs::write(&path, doc.write(&path).bytes)
+                .map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
+            Ok(path)
+        }
+    })?;
+    musescore::open(&path)?;
+    Ok(path)
+}
+
+fn main() {
+    // Anything that isn't an option is a file to open (macOS may add a
+    // `-psn_…` process serial number to an app's arguments).
+    let initial = std::env::args_os()
+        .skip(1)
+        .filter(|a| !a.to_string_lossy().starts_with('-'))
+        .map(PathBuf::from)
+        .collect();
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState {
+            initial,
+            ..AppState::default()
+        })
+        .invoke_handler(tauri::generate_handler![
+            initial_files,
+            pick_files,
+            open_files,
+            page_image,
+            choose,
+            reading_musicxml,
+            export,
+            open_in_musescore,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running the transcribr app");
+}

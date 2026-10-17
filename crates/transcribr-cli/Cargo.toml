@@ -13,6 +13,7 @@ transcribr-musicxml = { path = "../transcribr-musicxml" }
 transcribr-input = { path = "../transcribr-input" }
 transcribr-omr = { path = "../transcribr-omr" }
 transcribr-sanitize = { path = "../transcribr-sanitize" }
+transcribr-pipeline = { path = "../transcribr-pipeline" }
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

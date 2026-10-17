@@ -1,0 +1,25 @@
+[package]
+name = "transcribr-app"
+version = "0.1.0"
+edition = "2021"
+description = "The transcribr desktop app: drop in a sheet, review the uncertain measures, export MusicXML."
+default-run = "transcribr-app"
+
+# Its own workspace: the app needs a webview and a frontend build, which
+# the library crates and their CI job don't.
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+transcribr-pipeline = { path = "../transcribr-pipeline" }
+transcribr-sanitize = { path = "../transcribr-sanitize" }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+transcribr-omr = { path = "../transcribr-omr" }

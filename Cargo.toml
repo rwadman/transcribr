@@ -6,9 +6,13 @@ members = [
     "crates/transcribr-sanitize",
     "crates/transcribr-input",
     "crates/transcribr-omr",
+    "crates/transcribr-pipeline",
     "crates/transcribr-cli",
     "xtask",
 ]
+# The desktop app is its own workspace: it needs a webview and a
+# frontend build, which the library crates and their CI job do not.
+exclude = ["crates/transcribr-app"]
 
 [workspace.package]
 version = "0.1.0"
