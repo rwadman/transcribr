@@ -5,7 +5,7 @@
 
 mod music;
 
-pub use music::{pitch_at, solve, RawEvent, RawEventKind};
+pub use music::{pitch_at, solve, RawEvent, RawEventKind, RawHead};
 
 use transcribr_ir::{
     skeleton, Clef, ClefSign, Key, Measure, MeasureAttributes, PartBuilder, Score, Time, Voice,

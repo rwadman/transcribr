@@ -16,12 +16,29 @@ pub struct RawEvent {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RawEventKind {
-    /// Noteheads sounding together, by staff position (half staff
-    /// spaces above the bottom line).
-    Notes(Vec<i32>),
+    /// Noteheads sounding together.
+    Notes(Vec<RawHead>),
     Rest,
     /// A whole rest: the whole measure, whatever its length.
     MeasureRest,
+}
+
+/// A notehead: its staff position (half staff spaces above the bottom
+/// line) and the accidental drawn before it, if any (-1 flat, 0
+/// natural, 1 sharp, ±2 double).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawHead {
+    pub position: i32,
+    pub accidental: Option<i8>,
+}
+
+impl RawHead {
+    pub fn plain(position: i32) -> RawHead {
+        RawHead {
+            position,
+            accidental: None,
+        }
+    }
 }
 
 /// Picks one duration per event so that they add up to exactly
@@ -150,15 +167,25 @@ pub fn voice_events(
     if !single_measure_rest && !durations.iter().all(|&d| writable(d)) {
         return None;
     }
+    // An accidental holds for the rest of the measure at its staff
+    // position; elsewhere the key signature decides.
+    let mut held: HashMap<i32, i8> = HashMap::new();
     events
         .iter()
         .zip(durations)
         .map(|(event, duration)| match &event.kind {
             RawEventKind::Rest | RawEventKind::MeasureRest => Some(Event::rest(duration)),
-            RawEventKind::Notes(positions) => {
+            RawEventKind::Notes(raw_heads) => {
                 let mut heads: Vec<NoteHead> = Vec::new();
-                for &p in positions {
-                    let pitch = pitch_at(p, clef, key)?;
+                for head in raw_heads {
+                    if let Some(alter) = head.accidental {
+                        held.insert(head.position, alter);
+                    }
+                    let in_key = pitch_at(head.position, clef, key)?;
+                    let pitch = match held.get(&head.position) {
+                        Some(&alter) => Pitch::new(in_key.step(), alter, in_key.octave()).ok()?,
+                        None => in_key,
+                    };
                     if !heads.iter().any(|h| h.pitch == pitch) {
                         heads.push(NoteHead::new(pitch));
                     }
@@ -175,7 +202,7 @@ mod tests {
 
     fn notes(position: i32, durations: &[(i64, i64, f64)]) -> RawEvent {
         RawEvent {
-            kind: RawEventKind::Notes(vec![position]),
+            kind: RawEventKind::Notes(vec![RawHead::plain(position)]),
             durations: durations
                 .iter()
                 .map(|&(n, d, c)| (Rational::new(n, d), c))
@@ -207,6 +234,40 @@ mod tests {
             notes(0, &[(1, 2, 0.0)]),
         ];
         assert!(solve(&events, Rational::WHOLE).is_none());
+    }
+
+    #[test]
+    fn an_accidental_holds_until_the_end_of_the_measure() {
+        let head = |position, accidental| RawEvent {
+            kind: RawEventKind::Notes(vec![RawHead {
+                position,
+                accidental,
+            }]),
+            durations: vec![(Rational::QUARTER, 0.0)],
+        };
+        // F5 in G major is F#; a natural cancels it for later F5s in the
+        // measure but not for F4.
+        let events = [
+            head(8, None),
+            head(8, Some(0)),
+            head(8, None),
+            head(1, None),
+        ];
+        let voice = voice_events(
+            &events,
+            Rational::WHOLE,
+            Clef::treble(),
+            Key::new(1).unwrap(),
+        )
+        .unwrap();
+        let alters: Vec<i8> = voice
+            .iter()
+            .map(|e| match e {
+                Event::Chord { notes, .. } => notes[0].pitch.alter(),
+                _ => panic!("expected notes"),
+            })
+            .collect();
+        assert_eq!(alters, vec![1, 0, 0, 1]);
     }
 
     #[test]

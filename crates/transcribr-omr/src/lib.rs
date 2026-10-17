@@ -2,6 +2,7 @@
 //! systems, measures, multi-bar rests), and conversion of what was found
 //! into the sanitizer's raw input.
 
+mod accidentals;
 mod debug;
 mod digits;
 mod events;

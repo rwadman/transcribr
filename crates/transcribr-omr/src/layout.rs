@@ -5,6 +5,7 @@
 use image::{GrayImage, Luma};
 use transcribr_sanitize::{RawMeasure, RawPage, RawStaff, RawSystem};
 
+use crate::accidentals::attach_accidentals;
 use crate::digits::DigitTemplates;
 use crate::events::staff_events;
 use crate::multirest::{count_glyphs, find_bar, read_count, MultiRest};
@@ -201,7 +202,12 @@ fn read_music(
             .collect();
         measure.heads = ranges
             .iter()
-            .map(|&(i, from)| detect_heads(clean, &staves[i].staff, from, measure.x1))
+            .map(|&(i, from)| {
+                let staff = &staves[i].staff;
+                let mut heads = detect_heads(clean, staff, from, measure.x1);
+                attach_accidentals(clean, staff, &mut heads, from, measure.x1, templates);
+                heads
+            })
             .collect();
         measure.rests = ranges
             .iter()

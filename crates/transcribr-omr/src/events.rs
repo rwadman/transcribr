@@ -3,7 +3,7 @@
 //! durations each could have, cheapest first.
 
 use transcribr_ir::Rational;
-use transcribr_sanitize::{RawEvent, RawEventKind};
+use transcribr_sanitize::{RawEvent, RawEventKind, RawHead};
 
 use crate::notes::{Head, HeadKind};
 use crate::rests::{Rest, RestKind};
@@ -65,7 +65,13 @@ pub fn staff_events(heads: &[Head], rests: &[Rest], sp: f64) -> Vec<RawEvent> {
                     );
                 }
             }
-            let positions = chord.iter().map(|h| h.position).collect();
+            let positions = chord
+                .iter()
+                .map(|h| RawHead {
+                    position: h.position,
+                    accidental: h.accidental,
+                })
+                .collect();
             (
                 x,
                 RawEvent {
@@ -127,6 +133,7 @@ mod tests {
             }),
             beams,
             dotted: false,
+            accidental: None,
         }
     }
 
@@ -139,7 +146,10 @@ mod tests {
         ];
         let events = staff_events(&heads, &[], 12.0);
         assert_eq!(events.len(), 2);
-        assert_eq!(events[0].kind, RawEventKind::Notes(vec![0, 2]));
+        assert_eq!(
+            events[0].kind,
+            RawEventKind::Notes(vec![RawHead::plain(0), RawHead::plain(2)])
+        );
         assert_eq!(events[0].durations[0].0, Rational::QUARTER);
         assert_eq!(events[1].durations[0].0, Rational::EIGHTH);
     }
