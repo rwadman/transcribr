@@ -587,6 +587,7 @@ fn metrics(s: &Summary) -> Vec<(&'static str, Option<f64>)> {
             "tuplets (recall)",
             pct(c.matched_tuplet_events, c.truth_tuplet_events),
         ),
+        ("ties (F1)", f1(c.matched_ties, c.truth_ties, c.pred_ties)),
         (
             "multi-bar rests (recall)",
             pct(c.matched_multi_rests, c.truth_multi_rests),

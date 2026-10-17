@@ -13,6 +13,7 @@ use crate::notes::{detect_heads, Head};
 use crate::rests::{detect_rests, Rest};
 use crate::signatures::{read_header, shapes_in, HeaderReading, SignatureTemplates, Symbol};
 use crate::staff::{detect_staves, Staff};
+use crate::ties::attach_ties;
 
 /// A barline, or a group of lines read as one (double or final barline).
 /// Columns `x0..=x1`, inclusive.
@@ -220,6 +221,7 @@ fn read_music(
                 let staff = &staves[i].staff;
                 let mut heads = detect_heads(clean, staff, from, measure.x1);
                 attach_accidentals(clean, staff, &mut heads, from, measure.x1, templates);
+                attach_ties(clean, staff, &mut heads, from, measure.x1);
                 heads
             })
             .collect();

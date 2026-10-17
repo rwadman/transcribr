@@ -34,6 +34,8 @@ pub enum RawEventKind {
 pub struct RawHead {
     pub position: i32,
     pub accidental: Option<i8>,
+    /// Tied to the next note at this position.
+    pub tied: bool,
 }
 
 impl RawHead {
@@ -41,6 +43,7 @@ impl RawHead {
         RawHead {
             position,
             accidental: None,
+            tied: false,
         }
     }
 }
@@ -213,7 +216,21 @@ fn key_alter(step: Step, fifths: i8) -> i8 {
 
 /// The voice for a measure's events, or `None` if they can't be made to
 /// fill `length` (the caller then falls back to a measure rest).
+#[cfg(test)]
 pub fn voice_events(events: &[RawEvent], length: Rational, clef: Clef, key: Key) -> Option<Voice> {
+    tied_voice(events, length, clef, key).map(|(voice, _)| voice)
+}
+
+/// Pitches tied on to the next note, per event of a voice.
+pub type Ties = Vec<Vec<Pitch>>;
+
+/// [`voice_events`], with the pitches each event ties on to the next.
+fn tied_voice(
+    events: &[RawEvent],
+    length: Rational,
+    clef: Clef,
+    key: Key,
+) -> Option<(Voice, Ties)> {
     let durations = solve(events, length)?;
     // Each duration must be one written note value (a full-measure rest
     // is written as such, whatever its length).
@@ -254,10 +271,12 @@ pub fn voice_events(events: &[RawEvent], length: Rational, clef: Clef, key: Key)
     // An accidental holds for the rest of the measure at its staff
     // position; elsewhere the key signature decides.
     let mut held: HashMap<i32, i8> = HashMap::new();
-    events
+    let mut ties: Ties = vec![Vec::new(); events.len()];
+    let events = events
         .iter()
         .zip(durations)
-        .map(|(event, duration)| match &event.kind {
+        .zip(&mut ties)
+        .map(|((event, duration), tied)| match &event.kind {
             RawEventKind::Rest | RawEventKind::MeasureRest => Some(Event::rest(duration)),
             RawEventKind::Notes(raw_heads) => {
                 let mut heads: Vec<NoteHead> = Vec::new();
@@ -273,37 +292,57 @@ pub fn voice_events(events: &[RawEvent], length: Rational, clef: Clef, key: Key)
                     if !heads.iter().any(|h| h.pitch == pitch) {
                         heads.push(NoteHead::new(pitch));
                     }
+                    if head.tied && !tied.contains(&pitch) {
+                        tied.push(pitch);
+                    }
                 }
                 (!heads.is_empty()).then(|| Event::chord(heads, duration))
             }
         })
-        .collect::<Option<Vec<Event>>>()
-        .and_then(|events| Voice::with_tuplets(events, length, tuplets).ok())
+        .collect::<Option<Vec<Event>>>()?;
+    let voice = Voice::with_tuplets(events, length, tuplets).ok()?;
+    Some((voice, ties))
+}
+
+/// A measure's voices, as [`measure_voices`] reads them.
+#[derive(Debug)]
+pub struct MeasureVoices {
+    pub voices: Vec<Voice>,
+    /// Per voice, the pitches each event ties on to the next note.
+    pub ties: Vec<Ties>,
+    /// A voice was only partly written and has been filled out.
+    pub uncertain: bool,
 }
 
 /// The voices for a measure's events: one if they fill it as one, else
 /// two split on their voice hints (unhinted events go with voice 1).
 /// When one of the two voices is only partly written, it is filled out
-/// with rests at the end and the result marked uncertain (`true`).
+/// with rests at the end and the result marked uncertain.
 pub fn measure_voices(
     events: &[RawEvent],
     length: Rational,
     clef: Clef,
     key: Key,
-) -> Option<(Vec<Voice>, bool)> {
+) -> Option<MeasureVoices> {
+    let solve = |events: &[RawEvent]| tied_voice(events, length, clef, key);
+    let done = |voices: Vec<(Voice, Ties)>, uncertain| {
+        let (voices, ties) = voices.into_iter().unzip();
+        Some(MeasureVoices {
+            voices,
+            ties,
+            uncertain,
+        })
+    };
     let (upper, lower): (Vec<RawEvent>, Vec<RawEvent>) =
         events.iter().cloned().partition(|e| e.voice != Some(2));
     let split = !lower.is_empty() && !upper.is_empty();
     if split {
-        if let (Some(a), Some(b)) = (
-            voice_events(&upper, length, clef, key),
-            voice_events(&lower, length, clef, key),
-        ) {
-            return Some((vec![a, b], false));
+        if let (Some(a), Some(b)) = (solve(&upper), solve(&lower)) {
+            return done(vec![a, b], false);
         }
     }
-    if let Some(voice) = voice_events(events, length, clef, key) {
-        return Some((vec![voice], false));
+    if let Some(voice) = solve(events) {
+        return done(vec![voice], false);
     }
     if !split {
         return None;
@@ -312,17 +351,14 @@ pub fn measure_voices(
         let filled = longest_fill(events, length)?;
         let mut events = events.to_vec();
         events.extend(rests_for(length - filled));
-        voice_events(&events, length, clef, key)
+        solve(&events)
     };
-    let voices = match (
-        voice_events(&upper, length, clef, key),
-        voice_events(&lower, length, clef, key),
-    ) {
+    let voices = match (solve(&upper), solve(&lower)) {
         (Some(a), None) => vec![a, padded(&lower)?],
         (None, Some(b)) => vec![padded(&upper)?, b],
         _ => return None,
     };
-    Some((voices, true))
+    done(voices, true)
 }
 
 /// Rests adding up to `left`, longest first.
@@ -412,6 +448,7 @@ mod tests {
             kind: RawEventKind::Notes(vec![RawHead {
                 position,
                 accidental,
+                tied: false,
             }]),
             durations: vec![(Rational::QUARTER, 0.0)],
             voice: None,
@@ -471,8 +508,9 @@ mod tests {
             in_voice(notes(7, &[(1, 2, 0.0)]), 1),
             in_voice(notes(2, &[(1, 2, 0.0)]), 2),
         ];
-        let (voices, uncertain) =
-            measure_voices(&events, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
+        let MeasureVoices {
+            voices, uncertain, ..
+        } = measure_voices(&events, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
         assert!(!uncertain);
         assert_eq!(voices.len(), 2);
         assert_eq!(voices[0].events().len(), 2);
@@ -486,8 +524,9 @@ mod tests {
             in_voice(notes(0, &[(1, 4, 0.0)]), 2),
             in_voice(notes(7, &[(1, 2, 0.0)]), 1),
         ];
-        let (voices, uncertain) =
-            measure_voices(&events, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
+        let MeasureVoices {
+            voices, uncertain, ..
+        } = measure_voices(&events, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
         assert!(uncertain);
         assert_eq!(voices.len(), 2);
         assert!(matches!(voices[1].events()[1], Event::Rest { .. }));
@@ -503,8 +542,9 @@ mod tests {
             in_voice(notes(1, &[(1, 4, 0.0)]), 1),
             in_voice(notes(9, &[(1, 4, 0.0)]), 2),
         ];
-        let (voices, uncertain) =
-            measure_voices(&events, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
+        let MeasureVoices {
+            voices, uncertain, ..
+        } = measure_voices(&events, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
         assert!(!uncertain);
         assert_eq!(voices.len(), 1);
     }

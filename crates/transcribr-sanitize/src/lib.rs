@@ -5,10 +5,13 @@
 
 mod music;
 
-pub use music::{measure_voices, pitch_at, solve, RawEvent, RawEventKind, RawHead};
+pub use music::{
+    measure_voices, pitch_at, solve, MeasureVoices, RawEvent, RawEventKind, RawHead, Ties,
+};
 
 use transcribr_ir::{
-    skeleton, Clef, ClefSign, Key, Measure, MeasureAttributes, PartBuilder, Score, Time,
+    skeleton, Clef, ClefSign, Key, Measure, MeasureAttributes, PartBuilder, Pitch, Score,
+    SpanRegistry, Time,
 };
 
 /// Everything recognized on one page, top to bottom.
@@ -89,6 +92,8 @@ pub fn sanitize(pages: &[RawPage]) -> Score {
         .max(1);
 
     let mut parts: Vec<Vec<Measure>> = vec![Vec::new(); part_count];
+    // Per part and measure, per voice, the pitches each event ties on.
+    let mut ties: Vec<Vec<Vec<Ties>>> = vec![Vec::new(); part_count];
     // Each part starts in the first clef and key read for it anywhere: if
     // the first system start was unreadable, its notes are still pitched
     // in the clef that part is in, not in a default.
@@ -176,8 +181,14 @@ pub fn sanitize(pages: &[RawPage]) -> Score {
                         let key = keys[part].unwrap_or_else(Key::c_major);
                         music::measure_voices(&r.events, length, clef, key)
                     });
+                let mut measure_ties = Vec::new();
                 let mut first = match events {
-                    Some(Some((voices, uncertain))) => {
+                    Some(Some(MeasureVoices {
+                        voices,
+                        ties,
+                        uncertain,
+                    })) => {
+                        measure_ties = ties;
                         // Triplets are inferred from the rhythm alone, so
                         // a measure that needed them is worth a look.
                         flag |= uncertain || voices.iter().any(|v| !v.tuplets().is_empty());
@@ -200,6 +211,8 @@ pub fn sanitize(pages: &[RawPage]) -> Score {
                     first = first.with_flag();
                 }
                 parts[part].push(first);
+                ties[part].push(measure_ties);
+                ties[part].extend((1..count).map(|_| Vec::new()));
                 parts[part].extend((1..count).map(|_| {
                     let rest = Measure::rest(length, MeasureAttributes::default());
                     if shared_rest {
@@ -232,7 +245,9 @@ pub fn sanitize(pages: &[RawPage]) -> Score {
                 time: Some(given.time.unwrap_or_else(four_four)),
             };
             measures[0] = with_attributes(&measures[0], attributes);
-            PartBuilder::new().finish(format!("Part {}", index + 1), measures)
+            let mut builder = PartBuilder::new();
+            link_ties(&mut measures, &ties[index], &mut builder.ties);
+            builder.finish(format!("Part {}", index + 1), measures)
         })
         .collect();
 
@@ -277,6 +292,73 @@ fn four_four() -> Time {
 
 fn with_attributes(measure: &Measure, attributes: MeasureAttributes) -> Measure {
     measure.clone().with_attributes(attributes)
+}
+
+/// Ties each note read as tied to the next note of its voice, where that
+/// note has the same step and octave: within a measure, or into the
+/// first event of the next measure (the same voice, else the first). A
+/// tie into the next measure carries the note's accidental with it. A
+/// tie with no such note to land on is dropped.
+fn link_ties(measures: &mut [Measure], ties: &[Vec<Ties>], registry: &mut SpanRegistry) {
+    for m in 0..measures.len() {
+        for (v, voice_ties) in ties.get(m).into_iter().flatten().enumerate() {
+            for (e, pitches) in voice_ties.iter().enumerate() {
+                let within = e + 1 < measures[m].voices()[v].events().len();
+                let (tm, tv, te) = if within {
+                    (m, v, e + 1)
+                } else if m + 1 < measures.len() {
+                    let next = measures[m + 1].voices().len();
+                    (m + 1, if v < next { v } else { 0 }, 0)
+                } else {
+                    continue;
+                };
+                let same_note =
+                    |a: Pitch, b: Pitch| a.step() == b.step() && a.octave() == b.octave();
+                for &read in pitches {
+                    // The head as it is now: a tie into it may have
+                    // carried an accidental in.
+                    let Some((s, pitch)) = measures[m]
+                        .voice_mut(v)
+                        .and_then(|voice| voice.heads_mut(e))
+                        .and_then(|heads| {
+                            heads
+                                .iter()
+                                .position(|h| same_note(h.pitch, read) && h.tie_start.is_none())
+                                .map(|s| (s, heads[s].pitch))
+                        })
+                    else {
+                        continue;
+                    };
+                    let Some(target) = measures[tm].voice_mut(tv).and_then(|t| t.heads_mut(te))
+                    else {
+                        break;
+                    };
+                    let Some(k) = target
+                        .iter()
+                        .position(|h| same_note(h.pitch, pitch) && h.tie_stop.is_none())
+                    else {
+                        continue;
+                    };
+                    // Carrying the accidental mustn't make it a copy of
+                    // another head in the chord.
+                    if target
+                        .iter()
+                        .enumerate()
+                        .any(|(j, h)| j != k && h.pitch == pitch)
+                    {
+                        continue;
+                    }
+                    let id = registry.open();
+                    target[k].pitch = pitch;
+                    target[k].tie_stop = Some(id);
+                    if let Some(source) = measures[m].voice_mut(v).and_then(|x| x.heads_mut(e)) {
+                        source[s].tie_start = Some(id);
+                    }
+                    let _ = registry.close(id);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -458,5 +540,52 @@ mod tests {
         let first = &score.parts()[0].measures()[0];
         assert_eq!(first.attributes().time, Some(Time::new(4, 4).unwrap()));
         assert!(first.flagged());
+    }
+
+    #[test]
+    fn a_tie_across_the_barline_carries_its_accidental() {
+        let note = |accidental, tied| RawEvent {
+            kind: RawEventKind::Notes(vec![RawHead {
+                position: 1,
+                accidental,
+                tied,
+            }]),
+            durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
+            voice: None,
+        };
+        // F#4 tied over two barlines to F4 heads drawn without a sharp.
+        let measures = vec![
+            RawMeasure {
+                events: vec![note(Some(1), true)],
+                ..Default::default()
+            },
+            RawMeasure {
+                events: vec![note(None, true)],
+                ..Default::default()
+            },
+            RawMeasure {
+                events: vec![note(None, false)],
+                ..Default::default()
+            },
+        ];
+        let page = RawPage {
+            systems: vec![RawSystem {
+                staves: vec![RawStaff { measures }],
+            }],
+        };
+        let score = sanitize(&[page]);
+        let head = |m: usize| match &score.parts()[0].measures()[m].voices()[0].events()[0] {
+            transcribr_ir::Event::Chord { notes, .. } => notes[0].clone(),
+            other => panic!("expected a note, got {other:?}"),
+        };
+        assert!(head(0).tie_start.is_some());
+        assert_eq!(head(1).pitch.alter(), 1);
+        assert!(head(1).tie_stop.is_some() && head(1).tie_start.is_some());
+        // Each tie lands on F4 by step and octave and carries the sharp.
+        assert_eq!(head(2).pitch.alter(), 1);
+        assert!(head(2).tie_stop.is_some() && head(2).tie_start.is_none());
+        let xml = transcribr_musicxml::write_verified(&score);
+        assert!(!xml.fell_back_to_skeleton);
+        assert_eq!(xml.musicxml.matches(r#"<tie type="start"/>"#).count(), 2);
     }
 }

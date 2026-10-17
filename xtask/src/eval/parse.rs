@@ -43,6 +43,8 @@ pub struct Ev {
     pub kind: Kind,
     pub tuplet: bool,
     pub accidental: bool,
+    /// Tied to the next note.
+    pub tie: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -169,6 +171,9 @@ fn parse_part(part: Node) -> Result<Vec<Staff>> {
                         kind: note_kind(el)?,
                         tuplet: child(el, "time-modification").is_some(),
                         accidental: child(el, "accidental").is_some(),
+                        tie: el
+                            .children()
+                            .any(|c| c.has_tag_name("tie") && c.attribute("type") == Some("start")),
                     });
                 }
                 _ => {}
