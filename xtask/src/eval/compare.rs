@@ -96,17 +96,14 @@ pub fn compare(truth: &Doc, pred: &Doc) -> Counts {
     c
 }
 
-/// Which predicted staff to compare with which truth staff. With equal
-/// counts, in order. Otherwise an order-preserving pairing that makes
-/// the most measures agree in clef and key, so a staff missing on one
-/// side (an empty piano staff the engraver hid) costs only that staff
-/// instead of shifting every staff below it. Unpaired staves are
-/// compared with nothing.
+/// Which predicted staff to compare with which truth staff: the
+/// order-preserving pairing that makes the most measures agree in clef
+/// and key. A staff missing on one side (an empty staff the engraver
+/// hid) then costs only that staff instead of shifting every staff below
+/// it, even when another staff makes the counts equal again. Unpaired
+/// staves are compared with nothing.
 fn pair_staves(truth: &Doc, pred: &Doc) -> Vec<(Option<usize>, Option<usize>)> {
     let (n, m) = (truth.staves.len(), pred.staves.len());
-    if n == m {
-        return (0..n).map(|i| (Some(i), Some(i))).collect();
-    }
     let agree = |i: usize, j: usize| -> f64 {
         let (t, p) = (&truth.staves[i].measures, &pred.staves[j].measures);
         align_measures(t, p)
