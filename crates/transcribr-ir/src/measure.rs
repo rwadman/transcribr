@@ -33,6 +33,22 @@ pub struct Tuplet {
     pub normal: u8,
 }
 
+impl Tuplet {
+    /// The usual `normal` for a tuplet printed as just `actual`: duplets
+    /// and other powers of two (they belong in compound time) in the
+    /// time of three quarters as many (2:3, 4:3, 8:6), anything else in
+    /// the time of the largest power of two below it (3:2, 5:4, 6:4,
+    /// 7:4, 9:8, …).
+    pub fn usual_normal(actual: u8) -> u8 {
+        match actual {
+            0..=1 => 1,
+            2 => 3,
+            n if n.is_power_of_two() => n / 4 * 3,
+            n => 1 << (7 - (n - 1).leading_zeros()),
+        }
+    }
+}
+
 /// One voice within a measure. The only way to build one is
 /// [`Voice::new`], which checks that the events sum to exactly the
 /// measure's length and that every beam run is contiguous — so an
@@ -336,6 +352,24 @@ mod tests {
             Voice::with_tuplets(events, Rational::WHOLE, vec![t(10, 12)]),
             Err(VoiceError::BadTuplet(_))
         ));
+    }
+
+    #[test]
+    fn usual_tuplet_ratios() {
+        let ratios: Vec<(u8, u8)> = (2..=9).map(|n| (n, Tuplet::usual_normal(n))).collect();
+        assert_eq!(
+            ratios,
+            [
+                (2, 3),
+                (3, 2),
+                (4, 3),
+                (5, 4),
+                (6, 4),
+                (7, 4),
+                (8, 6),
+                (9, 8)
+            ]
+        );
     }
 
     #[test]

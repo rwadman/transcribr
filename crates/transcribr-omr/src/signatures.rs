@@ -109,8 +109,9 @@ pub enum Symbol {
     RestEighth,
     Rest16th,
     Rest32nd,
-    /// The "3" over or under a triplet.
-    Tuplet3,
+    /// The number over or under a tuplet: 3 for a triplet, 5 for a
+    /// quintuplet, ….
+    Tuplet(u8),
 }
 
 impl Symbol {
@@ -132,7 +133,7 @@ impl Symbol {
             Symbol::RestEighth => "rest-eighth".into(),
             Symbol::Rest16th => "rest-16th".into(),
             Symbol::Rest32nd => "rest-32nd".into(),
-            Symbol::Tuplet3 => "tuplet-3".into(),
+            Symbol::Tuplet(n) => format!("tuplet-{n}"),
         }
     }
 
@@ -153,7 +154,9 @@ impl Symbol {
             "rest-eighth" => Symbol::RestEighth,
             "rest-16th" => Symbol::Rest16th,
             "rest-32nd" => Symbol::Rest32nd,
-            "tuplet-3" => Symbol::Tuplet3,
+            other if other.starts_with("tuplet-") => {
+                Symbol::Tuplet(other.strip_prefix("tuplet-")?.parse().ok()?)
+            }
             other => Symbol::Digit(
                 other
                     .strip_prefix("digit-")?

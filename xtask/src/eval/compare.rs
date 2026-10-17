@@ -31,7 +31,8 @@ pub struct Counts {
     pub truth_accidentals: usize,
     pub matched_accidentals: usize,
     pub truth_tuplet_events: usize,
-    /// Tuplet notes/rests matched with the right (tuplet-scaled) duration.
+    /// Tuplet notes/rests matched with the right (tuplet-scaled) duration
+    /// and ratio.
     pub matched_tuplet_events: usize,
     pub truth_multi_rests: usize,
     pub matched_multi_rests: usize,
@@ -200,7 +201,8 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
             }
             c.matched_accidentals += te.accidental as usize;
             c.matched_ties += (te.tie && pe.tie) as usize;
-            c.matched_tuplet_events += (te.tuplet && same_duration) as usize;
+            c.matched_tuplet_events +=
+                (te.tuplet.is_some() && te.tuplet == pe.tuplet && same_duration) as usize;
         }
         let exact = t.events.len() == p.events.len()
             && pairs.len() == t.events.len()
@@ -221,7 +223,7 @@ fn count_truth(m: &Measure, c: &mut Counts) {
         }
         c.truth_accidentals += e.accidental as usize;
         c.truth_ties += e.tie as usize;
-        c.truth_tuplet_events += e.tuplet as usize;
+        c.truth_tuplet_events += e.tuplet.is_some() as usize;
     }
 }
 
@@ -306,7 +308,7 @@ mod tests {
                 alter: 0,
                 octave: 4,
             },
-            tuplet: false,
+            tuplet: None,
             accidental: false,
             tie: false,
         }
@@ -317,7 +319,7 @@ mod tests {
             onset: Rational::whole(onset),
             duration: Rational::whole(dur),
             kind: Kind::Rest,
-            tuplet: false,
+            tuplet: None,
             accidental: false,
             tie: false,
         }
