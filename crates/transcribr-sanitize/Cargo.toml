@@ -5,7 +5,10 @@ edition.workspace = true
 
 [dependencies]
 transcribr-ir = { path = "../transcribr-ir" }
+serde.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 proptest.workspace = true
 transcribr-musicxml = { path = "../transcribr-musicxml" }

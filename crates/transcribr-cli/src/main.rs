@@ -43,6 +43,20 @@ struct Cli {
     /// not given.
     #[arg(long, value_name = "NAME")]
     instrument: Option<String>,
+
+    /// Also save the review session (every measure's likeliest readings,
+    /// why it is flagged, and which reading was taken) as JSON.
+    #[arg(long, value_name = "FILE")]
+    session: Option<PathBuf>,
+
+    /// Debugging: start from a saved session instead of input files.
+    #[arg(long, value_name = "FILE", hide = true)]
+    from_session: Option<PathBuf>,
+
+    /// Debugging: apply choices of reading, a JSON list of
+    /// `{"part": P, "measure": M, "reading": R}`, before writing.
+    #[arg(long, value_name = "FILE", hide = true)]
+    choices: Option<PathBuf>,
 }
 
 #[derive(Error, Debug)]
@@ -59,7 +73,14 @@ enum CliError {
     UnknownInstrument(String),
     #[error(transparent)]
     Input(#[from] transcribr_input::InputError),
-    #[error("io error writing {path}: {source}")]
+    #[error("{path}: {source}")]
+    Json {
+        path: PathBuf,
+        source: serde_json::Error,
+    },
+    #[error(transparent)]
+    Choice(#[from] transcribr_sanitize::ChoiceError),
+    #[error("io error with {path}: {source}")]
     Io {
         path: PathBuf,
         source: std::io::Error,
@@ -97,22 +118,45 @@ fn run(cli: Cli) -> Result<(), CliError> {
         return Ok(());
     }
 
-    if cli.inputs.is_empty() {
+    if cli.inputs.is_empty() && cli.from_session.is_none() {
         return Err(CliError::NoInput);
     }
 
-    if cli.output.is_none() && cli.debug_dir.is_none() {
+    if cli.output.is_none() && cli.debug_dir.is_none() && cli.session.is_none() {
         return Err(CliError::MissingOutput);
     }
     let instrument = match &cli.instrument {
         Some(name) => {
             Some(instrument::parse(name).ok_or_else(|| CliError::UnknownInstrument(name.clone()))?)
         }
-        None => instrument::guess(&cli.inputs[0]),
+        None => cli.inputs.first().and_then(|i| instrument::guess(i)),
     };
-    let raw_pages = recognize(&cli.inputs, cli.debug_dir.as_deref())?;
+    let mut session = match &cli.from_session {
+        Some(path) => read_json(path)?,
+        None => {
+            let raw_pages = recognize(&cli.inputs, cli.debug_dir.as_deref())?;
+            if cli.output.is_none() && cli.session.is_none() {
+                return Ok(());
+            }
+            transcribr_sanitize::Session::from_pages(&raw_pages)
+        }
+    };
+    if let Some(path) = &cli.choices {
+        let choices: Vec<transcribr_sanitize::Choice> = read_json(path)?;
+        session.apply(&choices)?;
+    }
+    if let Some(path) = &cli.session {
+        let json = serde_json::to_string_pretty(&session).map_err(|source| CliError::Json {
+            path: path.clone(),
+            source,
+        })?;
+        std::fs::write(path, json).map_err(|source| CliError::Io {
+            path: path.clone(),
+            source,
+        })?;
+    }
     if let Some(output) = &cli.output {
-        let mut score = transcribr_sanitize::sanitize(&raw_pages);
+        let mut score = session.score();
         // A full score's parts would each need their own name; only a
         // single part is named after the file.
         // A part in the octave-down treble clef is a tenor voice, not a
@@ -128,20 +172,25 @@ fn run(cli: Cli) -> Result<(), CliError> {
             eprintln!("instrument: {}", instrument.name);
         }
         write_score(&score, output, cli.mxl)?;
-        let flagged = score
-            .parts()
-            .iter()
-            .flat_map(|p| p.measures())
-            .filter(|m| m.flagged())
-            .count();
         eprintln!(
-            "wrote {} part(s), {} measure(s); {} measure(s) flagged for review",
+            "wrote {} part(s), {} measure(s)",
             score.parts().len(),
             score.measure_count(),
-            flagged
         );
     }
+    eprintln!("{} measure(s) flagged for review", session.flagged().len());
     Ok(())
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &PathBuf) -> Result<T, CliError> {
+    let text = std::fs::read_to_string(path).map_err(|source| CliError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    serde_json::from_str(&text).map_err(|source| CliError::Json {
+        path: path.clone(),
+        source,
+    })
 }
 
 fn write_score(score: &transcribr_ir::Score, output: &PathBuf, mxl: bool) -> Result<(), CliError> {

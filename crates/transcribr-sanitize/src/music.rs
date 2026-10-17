@@ -2,7 +2,7 @@
 //! durations chosen so the measure adds up (PLAN.md §3, "Rhythm: solve
 //! it, don't count it").
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use transcribr_ir::{Clef, ClefSign, Event, Key, NoteHead, Pitch, Rational, Step, Tuplet, Voice};
 
@@ -63,72 +63,136 @@ impl RawHead {
 /// ratio and written length of an open group and only finishes with none
 /// open.
 pub fn solve(events: &[RawEvent], length: Rational) -> Option<Vec<Rational>> {
-    solve_up_to(events, length, true)
+    solve_best(events, length, 1, true)
+        .into_iter()
+        .next()
+        .map(|(durations, _)| durations)
+}
+
+/// [`solve`], keeping the `k` cheapest distinct solutions, cheapest
+/// first, each with its total cost. Empty if nothing adds up.
+pub fn solve_k(events: &[RawEvent], length: Rational, k: usize) -> Vec<(Vec<Rational>, f64)> {
+    solve_best(events, length, k, true)
 }
 
 /// The longest total of at most `length` the events can add up to (no
 /// triplet group left open), for a voice that is only partly written.
 fn longest_fill(events: &[RawEvent], length: Rational) -> Option<Rational> {
-    let durations = solve_up_to(events, length, false)?;
+    let (durations, _) = solve_best(events, length, 1, false).into_iter().next()?;
     Some(durations.into_iter().fold(Rational::ZERO, |a, d| a + d))
 }
 
-/// [`solve`], or with `exact` false, the cheapest of the longest totals
-/// up to `length`.
-fn solve_up_to(events: &[RawEvent], length: Rational, exact: bool) -> Option<Vec<Rational>> {
+/// A way to reach a state: its cost, the duration chosen for the latest
+/// event, and which way into the previous state it extends.
+#[derive(Clone, Copy)]
+struct Way {
+    cost: f64,
+    duration: Rational,
+    previous: (State, usize),
+}
+
+/// The total so far and the open tuplet group.
+type State = (Rational, Open);
+
+/// The `k` cheapest of [`solve`]'s solutions, or with `exact` false, of
+/// the longest totals up to `length`. Every state keeps its `k` cheapest
+/// ways in (ties in the order found), so the solutions are distinct and
+/// the first is what a plain cheapest-path search finds.
+fn solve_best(
+    events: &[RawEvent],
+    length: Rational,
+    k: usize,
+    exact: bool,
+) -> Vec<(Vec<Rational>, f64)> {
     if events.len() == 1 && events[0].kind == RawEventKind::MeasureRest {
-        return Some(vec![length]);
+        return vec![(vec![length], 0.0)];
     }
-    type State = (Rational, Open);
-    // For each event, reachable (total, open triplet) states -> (cost,
-    // chosen duration, previous state).
-    let mut layers: Vec<HashMap<State, (f64, Rational, State)>> = Vec::new();
+    if k == 0 {
+        return Vec::new();
+    }
+    // For each event, reachable states -> their cheapest ways in. Ordered
+    // maps, so equal costs are broken the same way on every run.
+    let mut layers: Vec<BTreeMap<State, Vec<Way>>> = Vec::new();
     let start: State = (Rational::ZERO, CLOSED);
-    let mut reachable: HashMap<State, f64> = HashMap::from([(start, 0.0)]);
+    let mut reachable: BTreeMap<State, Vec<f64>> = BTreeMap::from([(start, vec![0.0])]);
     for event in events {
-        let options: Vec<(Rational, f64)> = match event.kind {
+        let mut options: Vec<(Rational, f64)> = Vec::new();
+        let durations = match event.kind {
             RawEventKind::MeasureRest => vec![(Rational::WHOLE, 0.0)],
             _ => event.durations.clone(),
         };
-        let mut next: HashMap<State, (f64, Rational, State)> = HashMap::new();
-        for (&previous, &cost) in &reachable {
-            let (total, open) = previous;
-            for &(duration, extra) in &options {
-                let sum = total + duration;
-                let ratio = ratio_of(event, duration);
-                let Some(open_after) = advance_group(open, ratio, duration) else {
+        // The same duration twice would make the same solution twice.
+        for (duration, cost) in durations {
+            match options.iter_mut().find(|(d, _)| *d == duration) {
+                Some(option) => option.1 = option.1.min(cost),
+                None => options.push((duration, cost)),
+            }
+        }
+        let mut next: BTreeMap<State, Vec<Way>> = BTreeMap::new();
+        // Rank by rank, so the cheapest ways are found in the order a
+        // search keeping only one per state finds them.
+        for rank in 0..k {
+            for (&previous, costs) in &reachable {
+                let Some(&cost) = costs.get(rank) else {
                     continue;
                 };
-                if sum > length {
-                    continue;
-                }
-                let state = (sum, open_after);
-                let candidate = (cost + extra, duration, previous);
-                if next.get(&state).is_none_or(|&(c, _, _)| candidate.0 < c) {
-                    next.insert(state, candidate);
+                let (total, open) = previous;
+                for &(duration, extra) in &options {
+                    let sum = total + duration;
+                    let ratio = ratio_of(event, duration);
+                    let Some(open_after) = advance_group(open, ratio, duration) else {
+                        continue;
+                    };
+                    if sum > length {
+                        continue;
+                    }
+                    let ways = next.entry((sum, open_after)).or_default();
+                    let step = Way {
+                        cost: cost + extra,
+                        duration,
+                        previous: (previous, rank),
+                    };
+                    let at = ways.partition_point(|w| w.cost <= step.cost);
+                    if at < k {
+                        ways.insert(at, step);
+                        ways.truncate(k);
+                    }
                 }
             }
         }
-        reachable = next.iter().map(|(&state, &(c, _, _))| (state, c)).collect();
+        reachable = next
+            .iter()
+            .map(|(&state, ways)| (state, ways.iter().map(|w| w.cost).collect()))
+            .collect();
         layers.push(next);
     }
-    let mut state: State = if exact {
-        (length, CLOSED)
+    let finish: Vec<(State, usize)> = if exact {
+        let ways = reachable.get(&(length, CLOSED)).map_or(0, |c| c.len());
+        (0..ways).map(|rank| ((length, CLOSED), rank)).collect()
     } else {
-        reachable
-            .iter()
-            .filter(|((_, open), _)| *open == CLOSED)
-            .max_by(|(a, ca), (b, cb)| a.0.cmp(&b.0).then(cb.total_cmp(ca)))
-            .map(|(&state, _)| state)?
+        // The longest closed total; among its ways, the cheapest.
+        let longest = reachable
+            .keys()
+            .filter(|(_, open)| *open == CLOSED)
+            .max_by_key(|(total, _)| *total);
+        longest
+            .map(|&state| (0..reachable[&state].len()).map(|r| (state, r)).collect())
+            .unwrap_or_default()
     };
-    let mut chosen = Vec::with_capacity(events.len());
-    for layer in layers.iter().rev() {
-        let &(_, duration, previous) = layer.get(&state)?;
-        chosen.push(duration);
-        state = previous;
-    }
-    chosen.reverse();
-    Some(chosen)
+    finish
+        .into_iter()
+        .filter_map(|mut at| {
+            let cost = reachable.get(&at.0)?.get(at.1).copied()?;
+            let mut chosen = Vec::with_capacity(events.len());
+            for layer in layers.iter().rev() {
+                let step = layer.get(&at.0)?.get(at.1)?;
+                chosen.push(step.duration);
+                at = step.previous;
+            }
+            chosen.reverse();
+            Some((chosen, cost))
+        })
+        .collect()
 }
 
 /// An open tuplet group: its ratio (actual, normal), written length so
@@ -274,7 +338,39 @@ fn tied_voice(
     clef: Clef,
     key: Key,
 ) -> Option<(Voice, Ties)> {
-    let durations = solve(events, length)?;
+    build_voice(events, &solve(events, length)?, length, clef, key)
+}
+
+/// A voice built from one of the solver's solutions, and its cost.
+type Built = (Voice, Ties, f64);
+
+/// The voices for the `k` cheapest solutions, cheapest first: `None`
+/// where a solution can't be written. Empty if nothing adds up.
+fn tied_voices(
+    events: &[RawEvent],
+    length: Rational,
+    clef: Clef,
+    key: Key,
+    k: usize,
+) -> Vec<Option<Built>> {
+    solve_k(events, length, k)
+        .into_iter()
+        .map(|(durations, cost)| {
+            build_voice(events, &durations, length, clef, key).map(|(v, t)| (v, t, cost))
+        })
+        .collect()
+}
+
+/// The voice for `events` with the given `durations`, if every one can
+/// be written.
+fn build_voice(
+    events: &[RawEvent],
+    durations: &[Rational],
+    length: Rational,
+    clef: Clef,
+    key: Key,
+) -> Option<(Voice, Ties)> {
+    let durations = durations.to_vec();
     // Each duration must be one written note value (a full-measure rest
     // is written as such, whatever its length).
     let single_measure_rest = events.len() == 1
@@ -354,13 +450,26 @@ fn tied_voice(
 }
 
 /// A measure's voices, as [`measure_voices`] reads them.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MeasureVoices {
     pub voices: Vec<Voice>,
     /// Per voice, the pitches each event ties on to the next note.
     pub ties: Vec<Ties>,
     /// A voice was only partly written and has been filled out.
     pub uncertain: bool,
+    /// The solver's total cost for the durations (lower is likelier).
+    pub cost: f64,
+}
+
+impl MeasureVoices {
+    fn of(voices: &[&Built], uncertain: bool) -> MeasureVoices {
+        MeasureVoices {
+            voices: voices.iter().map(|b| b.0.clone()).collect(),
+            ties: voices.iter().map(|b| b.1.clone()).collect(),
+            uncertain,
+            cost: voices.iter().map(|b| b.2).sum(),
+        }
+    }
 }
 
 /// The voices for a measure's events: one if they fill it as one, else
@@ -373,41 +482,91 @@ pub fn measure_voices(
     clef: Clef,
     key: Key,
 ) -> Option<MeasureVoices> {
-    let solve = |events: &[RawEvent]| tied_voice(events, length, clef, key);
-    let done = |voices: Vec<(Voice, Ties)>, uncertain| {
-        let (voices, ties) = voices.into_iter().unzip();
-        Some(MeasureVoices {
-            voices,
-            ties,
-            uncertain,
-        })
-    };
+    measure_readings(events, length, clef, key, 1).0
+}
+
+/// [`measure_voices`] — the reading taken by default — and up to `k - 1`
+/// other readings, cheapest first: the other two-voice and one-voice
+/// solutions among the `k` cheapest of each, and, where nothing fills the
+/// measure, the events as one voice filled out with rests.
+pub fn measure_readings(
+    events: &[RawEvent],
+    length: Rational,
+    clef: Clef,
+    key: Key,
+    k: usize,
+) -> (Option<MeasureVoices>, Vec<MeasureVoices>) {
+    let solve = |events: &[RawEvent]| tied_voices(events, length, clef, key, k.max(1));
+    let cheapest = |built: &[Option<Built>]| built.first().cloned().flatten();
     let (upper, lower): (Vec<RawEvent>, Vec<RawEvent>) =
         events.iter().cloned().partition(|e| e.voice != Some(2));
     let split = !lower.is_empty() && !upper.is_empty();
-    if split {
-        if let (Some(a), Some(b)) = (solve(&upper), solve(&lower)) {
-            return done(vec![a, b], false);
-        }
-    }
-    if let Some(voice) = solve(events) {
-        return done(vec![voice], false);
-    }
-    if !split {
-        return None;
-    }
+    let (uppers, lowers) = if split {
+        (solve(&upper), solve(&lower))
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let singles = solve(events);
     let padded = |events: &[RawEvent]| {
         let filled = longest_fill(events, length)?;
         let mut events = events.to_vec();
         events.extend(rests_for(length - filled));
-        solve(&events)
+        tied_voice(&events, length, clef, key).map(|(v, t)| (v, t, 0.0))
     };
-    let voices = match (solve(&upper), solve(&lower)) {
-        (Some(a), None) => vec![a, padded(&lower)?],
-        (None, Some(b)) => vec![padded(&upper)?, b],
-        _ => return None,
+
+    // Every reading, keyed by where it came from: two voices (their
+    // ranks), one voice (its rank), or filled out.
+    #[derive(Clone, Copy, PartialEq)]
+    enum From {
+        Two(usize, usize),
+        One(usize),
+        Filled,
+    }
+    let mut all: Vec<(From, MeasureVoices)> = Vec::new();
+    for (i, a) in uppers.iter().enumerate() {
+        for (j, b) in lowers.iter().enumerate() {
+            if let (Some(a), Some(b)) = (a, b) {
+                all.push((From::Two(i, j), MeasureVoices::of(&[a, b], false)));
+            }
+        }
+    }
+    for (i, one) in singles.iter().enumerate() {
+        if let Some(one) = one {
+            all.push((From::One(i), MeasureVoices::of(&[one], false)));
+        }
+    }
+
+    let chosen = if split && cheapest(&uppers).is_some() && cheapest(&lowers).is_some() {
+        Some(From::Two(0, 0))
+    } else if cheapest(&singles).is_some() {
+        Some(From::One(0))
+    } else if !split {
+        None
+    } else {
+        let filled = match (cheapest(&uppers), cheapest(&lowers)) {
+            (Some(a), None) => padded(&lower).map(|b| [a, b]),
+            (None, Some(b)) => padded(&upper).map(|a| [a, b]),
+            _ => None,
+        };
+        filled.map(|[a, b]| {
+            all.push((From::Filled, MeasureVoices::of(&[&a, &b], true)));
+            From::Filled
+        })
     };
-    done(voices, true)
+    if chosen.is_none() {
+        if let Some(one) = padded(events) {
+            all.push((From::Filled, MeasureVoices::of(&[&one], true)));
+        }
+    }
+
+    let default = chosen.and_then(|c| {
+        let at = all.iter().position(|(from, _)| *from == c)?;
+        Some(all.remove(at).1)
+    });
+    let mut others: Vec<MeasureVoices> = all.into_iter().map(|(_, m)| m).collect();
+    others.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+    others.truncate(k.saturating_sub(1));
+    (default, others)
 }
 
 /// Rests adding up to `left`, longest first.
@@ -634,5 +793,93 @@ mod tests {
         let voice = voice_events(&events, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
         assert_eq!(voice.tuplets().len(), 1);
         assert_eq!((voice.tuplets()[0].actual, voice.tuplets()[0].last), (6, 5));
+    }
+
+    /// Every way to pick a duration per event that adds up to `length`
+    /// with no tuplet group left open, and its cost.
+    fn every_solution(events: &[RawEvent], length: Rational) -> Vec<(Vec<Rational>, f64)> {
+        let mut found = Vec::new();
+        let mut stack = vec![(Vec::new(), 0.0, Rational::ZERO, CLOSED)];
+        while let Some((chosen, cost, total, open)) = stack.pop() {
+            let Some(event) = events.get(chosen.len()) else {
+                if total == length && open == CLOSED {
+                    found.push((chosen, cost));
+                }
+                continue;
+            };
+            let mut seen = Vec::new();
+            for &(duration, extra) in &event.durations {
+                if seen.contains(&duration) {
+                    continue;
+                }
+                seen.push(duration);
+                let extra = event
+                    .durations
+                    .iter()
+                    .filter(|(d, _)| *d == duration)
+                    .map(|(_, c)| *c)
+                    .fold(extra, f64::min);
+                let Some(after) = advance_group(open, ratio_of(event, duration), duration) else {
+                    continue;
+                };
+                if total + duration <= length {
+                    let mut chosen = chosen.clone();
+                    chosen.push(duration);
+                    stack.push((chosen, cost + extra, total + duration, after));
+                }
+            }
+        }
+        found
+    }
+
+    proptest::proptest! {
+        /// The k cheapest are the k cheapest of every solution, distinct,
+        /// and the first is what [`solve`] picks.
+        #[test]
+        fn k_best_matches_brute_force(
+            picks in proptest::collection::vec(
+                (
+                    proptest::collection::vec((0usize..6, 0u8..4), 1..4),
+                    proptest::option::of(proptest::sample::select(vec![(3u8, 2u8), (5, 4)])),
+                ),
+                1..7,
+            ),
+            k in 1usize..5,
+        ) {
+            let values = [
+                Rational::new(1, 4),
+                Rational::new(1, 8),
+                Rational::new(1, 2),
+                Rational::new(1, 12),
+                Rational::new(3, 8),
+                Rational::new(1, 20),
+            ];
+            let events: Vec<RawEvent> = picks
+                .iter()
+                .map(|(options, tuplet)| RawEvent {
+                    durations: options
+                        .iter()
+                        .map(|&(v, c)| (values[v], c as f64 * 0.5))
+                        .collect(),
+                    tuplet: *tuplet,
+                    ..notes(0, &[])
+                })
+                .collect();
+            for length in [Rational::new(1, 2), Rational::new(3, 4), Rational::WHOLE] {
+                let best = solve_k(&events, length, k);
+                let mut every = every_solution(&events, length);
+                every.sort_by(|a, b| a.1.total_cmp(&b.1));
+                proptest::prop_assert_eq!(best.len(), every.len().min(k));
+                for (i, (durations, cost)) in best.iter().enumerate() {
+                    proptest::prop_assert!((cost - every[i].1).abs() < 1e-9);
+                    let total = durations.iter().fold(Rational::ZERO, |a, &d| a + d);
+                    proptest::prop_assert_eq!(total, length);
+                    proptest::prop_assert!(best[..i].iter().all(|(other, _)| other != durations));
+                    let listed = every.iter().find(|(d, _)| d == durations);
+                    proptest::prop_assert!(listed.is_some_and(|(_, c)| (c - cost).abs() < 1e-9));
+                }
+                proptest::prop_assert_eq!(best.first().map(|b| b.0.clone()), solve(&events, length));
+            }
+        }
     }
 }

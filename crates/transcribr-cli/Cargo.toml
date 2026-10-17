@@ -14,5 +14,7 @@ transcribr-input = { path = "../transcribr-input" }
 transcribr-omr = { path = "../transcribr-omr" }
 transcribr-sanitize = { path = "../transcribr-sanitize" }
 clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 image.workspace = true
