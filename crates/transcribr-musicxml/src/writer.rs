@@ -3,7 +3,9 @@ use quick_xml::writer::Writer as XmlWriter;
 use std::io::Cursor;
 use thiserror::Error;
 
-use transcribr_ir::{Clef, ClefSign, Key, Measure, MeasureAttributes, Score, Time, TimeSymbol};
+use transcribr_ir::{
+    Clef, ClefSign, Key, Measure, MeasureAttributes, Score, Time, TimeSymbol, Tuplet,
+};
 
 use crate::divisions::{divisions_for, event_ticks};
 use crate::note_type::type_and_dots;
@@ -124,11 +126,14 @@ fn write_measure(
                 write_event(
                     w,
                     event,
+                    voice.tuplet_of(event_index),
                     &voice_number,
                     divisions,
-                    measure_index,
-                    voice_index,
-                    event_index,
+                    EventIndex {
+                        measure: measure_index,
+                        voice: voice_index,
+                        event: event_index,
+                    },
                 )?;
             }
         }
@@ -292,23 +297,36 @@ fn write_full_measure_rest(
     Ok(())
 }
 
+/// Where an event is, for error messages.
+struct EventIndex {
+    measure: usize,
+    voice: usize,
+    event: usize,
+}
+
 fn write_event(
     w: &mut XmlWriter<Cursor<Vec<u8>>>,
     event: &transcribr_ir::Event,
+    tuplet: Option<Tuplet>,
     voice_number: &str,
     divisions: i64,
-    measure_index: usize,
-    voice_index: usize,
-    event_index: usize,
+    at: EventIndex,
 ) -> Result<(), WriteError> {
     let duration = event.duration();
     let ticks = event_ticks(event, divisions);
-    let (type_name, dots) = type_and_dots(duration).ok_or(WriteError::UnwritableDuration {
-        measure_index,
-        voice_index,
-        event_index,
+    // In a tuplet, the note value written is the sounding duration scaled
+    // back up (a triplet eighth sounds 1/12 and is written as 1/8).
+    let written = match tuplet {
+        Some(t) => duration.scaled(t.actual as i64, t.normal as i64),
+        None => duration,
+    };
+    let (type_name, dots) = type_and_dots(written).ok_or(WriteError::UnwritableDuration {
+        measure_index: at.measure,
+        voice_index: at.voice,
+        event_index: at.event,
         duration,
     })?;
+    let bracket = tuplet.map(|t| (at.event == t.first, at.event == t.last));
 
     match event {
         transcribr_ir::Event::Rest { .. } => {
@@ -319,6 +337,12 @@ fn write_event(
             write_text_element(w, "type", type_name)?;
             for _ in 0..dots {
                 w.write_event(Event::Empty(BytesStart::new("dot")))?;
+            }
+            write_time_modification(w, tuplet)?;
+            if let Some((start, stop)) = bracket.filter(|(a, b)| *a || *b) {
+                w.write_event(Event::Start(BytesStart::new("notations")))?;
+                write_tuplet_marks(w, start, stop)?;
+                w.write_event(Event::End(quick_xml::events::BytesEnd::new("notations")))?;
             }
             w.write_event(Event::End(quick_xml::events::BytesEnd::new("note")))?;
         }
@@ -345,8 +369,15 @@ fn write_event(
                 for _ in 0..dots {
                     w.write_event(Event::Empty(BytesStart::new("dot")))?;
                 }
-                if note_head.tie_start.is_some() || note_head.tie_stop.is_some() {
+                write_time_modification(w, tuplet)?;
+                // The bracket is marked once per chord, on its first note.
+                let marks = bracket.filter(|(a, b)| note_index == 0 && (*a || *b));
+                if note_head.tie_start.is_some() || note_head.tie_stop.is_some() || marks.is_some()
+                {
                     w.write_event(Event::Start(BytesStart::new("notations")))?;
+                    if let Some((start, stop)) = marks {
+                        write_tuplet_marks(w, start, stop)?;
+                    }
                     if note_head.tie_stop.is_some() {
                         let mut tied = BytesStart::new("tied");
                         tied.push_attribute(("type", "stop"));
@@ -361,6 +392,37 @@ fn write_event(
                 }
                 w.write_event(Event::End(quick_xml::events::BytesEnd::new("note")))?;
             }
+        }
+    }
+    Ok(())
+}
+
+fn write_time_modification(
+    w: &mut XmlWriter<Cursor<Vec<u8>>>,
+    tuplet: Option<Tuplet>,
+) -> Result<(), WriteError> {
+    if let Some(t) = tuplet {
+        w.write_event(Event::Start(BytesStart::new("time-modification")))?;
+        write_text_element(w, "actual-notes", &t.actual.to_string())?;
+        write_text_element(w, "normal-notes", &t.normal.to_string())?;
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new(
+            "time-modification",
+        )))?;
+    }
+    Ok(())
+}
+
+fn write_tuplet_marks(
+    w: &mut XmlWriter<Cursor<Vec<u8>>>,
+    start: bool,
+    stop: bool,
+) -> Result<(), WriteError> {
+    for (on, kind) in [(start, "start"), (stop, "stop")] {
+        if on {
+            let mut mark = BytesStart::new("tuplet");
+            mark.push_attribute(("type", kind));
+            mark.push_attribute(("number", "1"));
+            w.write_event(Event::Empty(mark))?;
         }
     }
     Ok(())
