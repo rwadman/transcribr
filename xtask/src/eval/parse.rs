@@ -22,6 +22,18 @@ pub struct Measure {
     pub events: Vec<Ev>,
     /// Set on the first measure of a multi-measure rest: how many measures it spans.
     pub multi_rest: Option<u32>,
+    /// Clef, key and time in force at the start of this measure.
+    pub signature: Signature,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Signature {
+    /// Sign, line and octave change, e.g. ("G", 2, 0).
+    pub clef: Option<(String, i8, i8)>,
+    /// Sharps (positive) or flats (negative).
+    pub key: Option<i8>,
+    /// Beats and beat type; a common/cut time symbol counts as 4/4 or 2/2.
+    pub time: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,15 +103,28 @@ fn parse_part(part: Node) -> Result<Vec<Staff>> {
         .max(1);
     let mut staves: Vec<Staff> = (0..staff_count).map(|_| Staff::default()).collect();
     let mut divisions: i64 = 1;
+    let mut signatures: Vec<Signature> = vec![Signature::default(); staff_count];
 
     for measure in measures {
         let mut current: Vec<Measure> = vec![Measure::default(); staff_count];
         let mut cursor: i64 = 0;
         let mut last_onset: i64 = 0;
+        // The signature a measure is read with is the one in force when
+        // its music starts; a change later in the measure belongs to what
+        // follows.
+        let mut started = false;
 
         for el in measure.children().filter(|n| n.is_element()) {
-            match el.tag_name().name() {
+            let name = el.tag_name().name();
+            if !started && matches!(name, "note" | "backup" | "forward") {
+                started = true;
+                for (m, sig) in current.iter_mut().zip(&signatures) {
+                    m.signature = sig.clone();
+                }
+            }
+            match name {
                 "attributes" => {
+                    update_signatures(el, &mut signatures);
                     if let Some(d) = child_num::<i64>(el, "divisions") {
                         if d > 0 {
                             divisions = d;
@@ -150,12 +175,65 @@ fn parse_part(part: Node) -> Result<Vec<Staff>> {
             }
         }
 
+        if !started {
+            for (m, sig) in current.iter_mut().zip(&signatures) {
+                m.signature = sig.clone();
+            }
+        }
         for (staff, mut m) in staves.iter_mut().zip(current) {
             m.events.sort_by_key(|e| (e.onset, e.kind));
             staff.measures.push(m);
         }
     }
     Ok(staves)
+}
+
+/// Applies an `<attributes>` element's clef, key and time to the staves
+/// they're for (`number` picks a staff; without it, all of them).
+fn update_signatures(attributes: Node, signatures: &mut [Signature]) {
+    let count = signatures.len();
+    let staves = |el: Node| -> Vec<usize> {
+        match el.attribute("number").and_then(|n| n.parse::<usize>().ok()) {
+            Some(n) if n >= 1 && n <= count => vec![n - 1],
+            _ => (0..count).collect(),
+        }
+    };
+    for el in attributes.children().filter(|n| n.is_element()) {
+        match el.tag_name().name() {
+            "clef" => {
+                let sign = child_text(el, "sign").unwrap_or("G").to_string();
+                // A percussion clef's line is optional and means nothing.
+                let line = match sign.as_str() {
+                    "percussion" => 0,
+                    _ => child_num::<i8>(el, "line").unwrap_or(0),
+                };
+                let octave = child_num::<i8>(el, "clef-octave-change").unwrap_or(0);
+                for i in staves(el) {
+                    signatures[i].clef = Some((sign.clone(), line, octave));
+                }
+            }
+            "key" => {
+                if let Some(fifths) = child_num::<i8>(el, "fifths") {
+                    for i in staves(el) {
+                        signatures[i].key = Some(fifths);
+                    }
+                }
+            }
+            "time" => {
+                let beats = child_text(el, "beats").and_then(|b| {
+                    b.split('+')
+                        .map(|x| x.trim().parse::<u32>().ok())
+                        .sum::<Option<u32>>()
+                });
+                if let (Some(beats), Some(beat_type)) = (beats, child_num::<u32>(el, "beat-type")) {
+                    for i in staves(el) {
+                        signatures[i].time = Some((beats, beat_type));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 fn note_kind(note: Node) -> Result<Kind> {
@@ -194,6 +272,24 @@ fn note_kind(note: Node) -> Result<Kind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signatures_carry_over_and_follow_staff_numbers() {
+        let xml = r#"<score-partwise version="4.0"><part id="P1">
+<measure number="1"><attributes><divisions>1</divisions><key><fifths>-2</fifths></key>
+<time><beats>3</beats><beat-type>4</beat-type></time><staves>2</staves>
+<clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>
+<note><rest/><duration>3</duration><staff>1</staff></note></measure>
+<measure number="2"><attributes><clef number="2"><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef></attributes>
+<note><rest/><duration>3</duration><staff>1</staff></note></measure>
+</part></score-partwise>"#;
+        let doc = parse(xml).unwrap();
+        let lower = &doc.staves[1].measures;
+        assert_eq!(lower[0].signature.clef, Some(("F".into(), 4, 0)));
+        assert_eq!(lower[1].signature.clef, Some(("G".into(), 2, -1)));
+        assert_eq!(lower[1].signature.key, Some(-2));
+        assert_eq!(lower[1].signature.time, Some((3, 4)));
+    }
 
     const PIANO: &str = r#"<?xml version="1.0"?>
 <!DOCTYPE score-partwise PUBLIC "-//Recordare//DTD MusicXML 4.0 Partwise//EN" "http://www.musicxml.org/dtds/partwise.dtd">

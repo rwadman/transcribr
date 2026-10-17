@@ -591,6 +591,15 @@ fn metrics(s: &Summary) -> Vec<(&'static str, Option<f64>)> {
             "multi-bar rests (recall)",
             pct(c.matched_multi_rests, c.truth_multi_rests),
         ),
+        (
+            "clef (% of aligned)",
+            pct(c.matched_clef, c.aligned_measures),
+        ),
+        ("key (% of aligned)", pct(c.matched_key, c.aligned_measures)),
+        (
+            "time (% of aligned)",
+            pct(c.matched_time, c.aligned_measures),
+        ),
     ]
 }
 

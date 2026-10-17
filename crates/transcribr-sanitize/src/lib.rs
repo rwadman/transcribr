@@ -3,7 +3,9 @@
 //! wrong music, but never an invalid score. Anything it had to repair is
 //! flagged, so the user can see where to look.
 
-use transcribr_ir::{skeleton, Key, Measure, MeasureAttributes, PartBuilder, Score, Time};
+use transcribr_ir::{
+    skeleton, Clef, ClefSign, Key, Measure, MeasureAttributes, PartBuilder, Score, Time,
+};
 
 /// Everything recognized on one page, top to bottom.
 #[derive(Clone, Debug, Default)]
@@ -24,18 +26,40 @@ pub struct RawStaff {
 }
 
 /// One measure as seen on the page. A multi-bar rest is one measure on
-/// the page but `count` measures in the score.
+/// the page but `count` measures in the score. Clef, key and time are
+/// what was read at the start of the measure (`None`: nothing shown, or
+/// nothing readable).
 #[derive(Clone, Debug, Default)]
 pub struct RawMeasure {
     pub multi_rest: Option<u32>,
     /// The recognizer wasn't sure about this measure.
     pub uncertain: bool,
+    pub clef: Option<RawClef>,
+    /// Sharps (positive) or flats (negative).
+    pub key: Option<i8>,
+    /// Beats and beat type, unvalidated.
+    pub time: Option<(u32, u32)>,
 }
 
-/// One staff's measures after expanding multi-bar rests, before being
-/// padded to the system's length.
-struct Expanded {
-    measures: Vec<Measure>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RawClef {
+    Treble,
+    Treble8vb,
+    Bass,
+    Bass8vb,
+    Percussion,
+}
+
+impl RawClef {
+    pub fn to_clef(self) -> Clef {
+        match self {
+            RawClef::Treble => Clef::treble(),
+            RawClef::Treble8vb => Clef::new(ClefSign::G, 2, -1).expect("treble 8vb is valid"),
+            RawClef::Bass => Clef::bass(),
+            RawClef::Bass8vb => Clef::new(ClefSign::F, 4, -1).expect("bass 8vb is valid"),
+            RawClef::Percussion => Clef::percussion(),
+        }
+    }
 }
 
 /// Builds a score from recognized pages. Repairs, each flagged:
@@ -43,12 +67,13 @@ struct Expanded {
 ///   rests for the missing parts;
 /// - a staff with fewer measures than the longest staff in its system is
 ///   padded with measure rests;
-/// - a multi-bar rest whose count is 0 or 1 becomes a single measure.
-///
-/// Key and time are C major and 4/4 until signature recognition (M3).
+/// - a multi-bar rest whose count is 0 or 1, or that other staves of its
+///   system don't share, becomes plain measure rests;
+/// - staves of a system that disagree on a time signature get the most
+///   common reading; one that can't be represented is ignored;
+/// - a system start where no clef was read keeps the previous clef and
+///   key, and a score with no readable time signature is in 4/4.
 pub fn sanitize(pages: &[RawPage]) -> Score {
-    let time = four_four();
-    let length = time.measure_length();
     let systems: Vec<&RawSystem> = pages.iter().flat_map(|p| &p.systems).collect();
     let part_count = systems
         .iter()
@@ -58,55 +83,124 @@ pub fn sanitize(pages: &[RawPage]) -> Score {
         .max(1);
 
     let mut parts: Vec<Vec<Measure>> = vec![Vec::new(); part_count];
-    for (system_index, system) in systems.iter().enumerate() {
-        let mut expanded: Vec<Expanded> = (0..part_count)
-            .map(|part| match system.staves.get(part) {
-                Some(staff) => expand_staff(staff, length),
-                None => Expanded {
-                    measures: Vec::new(),
-                },
-            })
-            .collect();
+    let mut clefs: Vec<Option<Clef>> = vec![None; part_count];
+    let mut keys: Vec<Option<Key>> = vec![None; part_count];
+    let mut time: Option<Time> = None;
 
-        let system_length = expanded
+    for (system_index, system) in systems.iter().enumerate() {
+        let positions = system
+            .staves
             .iter()
-            .map(|e| e.measures.len())
+            .map(|s| s.measures.len())
             .max()
             .unwrap_or(0)
             .max(1);
-        for staff in &mut expanded {
-            while staff.measures.len() < system_length {
-                staff
-                    .measures
-                    .push(Measure::rest(length, MeasureAttributes::default()).with_flag());
-            }
-        }
+        for position in 0..positions {
+            let raws: Vec<Option<&RawMeasure>> = (0..part_count)
+                .map(|p| system.staves.get(p).and_then(|s| s.measures.get(position)))
+                .collect();
 
-        for (part, staff) in expanded.into_iter().enumerate() {
-            let mut measures = staff.measures;
-            if system_index > 0 {
-                measures[0] = measures[0].clone().with_new_system();
+            let (read_time, time_disputed) = consensus_time(&raws);
+            let time_changed = read_time.is_some_and(|t| Some(t) != time);
+            if read_time.is_some() {
+                time = read_time;
             }
-            parts[part].extend(measures);
+            let current_time = time.unwrap_or_else(four_four);
+            let length = current_time.measure_length();
+
+            let count = raws
+                .iter()
+                .flatten()
+                .filter_map(|r| r.multi_rest)
+                .filter(|&c| c >= 2)
+                .max()
+                .unwrap_or(1);
+            let shared_rest = count >= 2
+                && raws
+                    .iter()
+                    .all(|r| r.is_some_and(|r| r.multi_rest == Some(count)));
+
+            for (part, raw) in raws.iter().enumerate() {
+                let mut flag = raw.is_none_or(|r| r.uncertain) || time_disputed;
+                let mut attributes = MeasureAttributes::default();
+
+                if let Some(raw) = raw {
+                    if let Some(clef) = raw.clef.map(RawClef::to_clef) {
+                        if clefs[part] != Some(clef) {
+                            attributes.clef = Some(clef);
+                            clefs[part] = Some(clef);
+                        }
+                    } else if position == 0 {
+                        flag = true;
+                    }
+                    if let Some(key) = raw.key.and_then(|k| Key::new(k).ok()) {
+                        if keys[part] != Some(key) {
+                            attributes.key = Some(key);
+                            keys[part] = Some(key);
+                        }
+                    }
+                    flag |= raw.multi_rest.is_some_and(|c| !shared_rest || c < 2);
+                    flag |= raw.time.is_some_and(|(b, t)| {
+                        read_time.is_none_or(|r| (r.beats() as u32, r.beat_type() as u32) != (b, t))
+                    });
+                }
+                if time_changed {
+                    attributes.time = Some(current_time);
+                }
+
+                let mut first = Measure::rest(length, attributes);
+                if shared_rest {
+                    first = first.with_multi_rest(count);
+                }
+                if position == 0 && system_index > 0 {
+                    first = first.with_new_system();
+                }
+                if flag {
+                    first = first.with_flag();
+                }
+                parts[part].push(first);
+                parts[part].extend((1..count).map(|_| {
+                    let rest = Measure::rest(length, MeasureAttributes::default());
+                    if shared_rest {
+                        rest
+                    } else {
+                        rest.with_flag()
+                    }
+                }));
+            }
         }
     }
 
     if parts[0].is_empty() {
         for part in &mut parts {
-            part.push(Measure::rest(length, MeasureAttributes::default()).with_flag());
+            part.push(
+                Measure::rest(four_four().measure_length(), MeasureAttributes::default())
+                    .with_flag(),
+            );
         }
     }
 
-    let first_attributes = MeasureAttributes {
-        clef: None,
-        key: Some(Key::c_major()),
-        time: Some(time),
-    };
     let built: Result<Vec<_>, _> = parts
         .into_iter()
         .enumerate()
         .map(|(index, mut measures)| {
-            measures[0] = with_attributes(&measures[0], first_attributes.clone());
+            let given = measures[0].attributes().clone();
+            let attributes = MeasureAttributes {
+                clef: Some(
+                    given
+                        .clef
+                        .or_else(|| measures.iter().find_map(|m| m.attributes().clef))
+                        .unwrap_or_else(Clef::treble),
+                ),
+                key: Some(
+                    given
+                        .key
+                        .or_else(|| measures.iter().find_map(|m| m.attributes().key))
+                        .unwrap_or_else(Key::c_major),
+                ),
+                time: Some(given.time.unwrap_or_else(four_four)),
+            };
+            measures[0] = with_attributes(&measures[0], attributes);
             PartBuilder::new().finish(format!("Part {}", index + 1), measures)
         })
         .collect();
@@ -119,40 +213,40 @@ pub fn sanitize(pages: &[RawPage]) -> Score {
         .and_then(|parts| Score::new(parts).ok())
         .unwrap_or_else(|| {
             let names: Vec<String> = (1..=part_count).map(|i| format!("Part {i}")).collect();
-            skeleton(&names, 1, Key::c_major(), time)
+            skeleton(&names, 1, Key::c_major(), four_four())
                 .expect("a one-measure skeleton is always valid")
         })
 }
 
-/// Plain 4/4 (not the "C" symbol) until time signatures are recognized.
+/// The time signature most staves read here, and whether any staff read
+/// something else (a different or unrepresentable signature).
+fn consensus_time(raws: &[Option<&RawMeasure>]) -> (Option<Time>, bool) {
+    let readings: Vec<Option<Time>> = raws
+        .iter()
+        .flatten()
+        .filter_map(|r| r.time)
+        .map(|(beats, beat_type)| {
+            let beats = u8::try_from(beats).ok()?;
+            let beat_type = u8::try_from(beat_type).ok()?;
+            Time::new(beats, beat_type).ok()
+        })
+        .collect();
+    let valid: Vec<Time> = readings.iter().flatten().copied().collect();
+    let best = valid
+        .iter()
+        .max_by_key(|t| valid.iter().filter(|o| o == t).count())
+        .copied();
+    let disputed = readings.iter().any(|t| *t != best);
+    (best, disputed)
+}
+
 fn four_four() -> Time {
     Time::new(4, 4).expect("4/4 is a valid time signature")
 }
 
-fn expand_staff(staff: &RawStaff, length: transcribr_ir::Rational) -> Expanded {
-    let mut measures = Vec::new();
-    for raw in &staff.measures {
-        let rest = || Measure::rest(length, MeasureAttributes::default());
-        match raw.multi_rest {
-            Some(count) if count >= 2 => {
-                let mut first = rest().with_multi_rest(count);
-                if raw.uncertain {
-                    first = first.with_flag();
-                }
-                measures.push(first);
-                measures.extend((1..count).map(|_| rest()));
-            }
-            Some(_) => measures.push(rest().with_flag()),
-            None if raw.uncertain => measures.push(rest().with_flag()),
-            None => measures.push(rest()),
-        }
-    }
-    Expanded { measures }
-}
-
 /// Rebuilds a measure rest with new attributes, keeping its layout marks.
 fn with_attributes(measure: &Measure, attributes: MeasureAttributes) -> Measure {
-    let length = four_four().measure_length();
+    let length = measure.length();
     let mut rebuilt = Measure::rest(length, attributes);
     if measure.new_system() {
         rebuilt = rebuilt.with_new_system();
@@ -169,16 +263,27 @@ fn with_attributes(measure: &Measure, attributes: MeasureAttributes) -> Measure 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use transcribr_ir::Rational;
+
+    fn plain(multi_rest: Option<u32>) -> RawMeasure {
+        RawMeasure {
+            multi_rest,
+            ..Default::default()
+        }
+    }
 
     fn staff(measures: &[Option<u32>]) -> RawStaff {
         RawStaff {
-            measures: measures
-                .iter()
-                .map(|&m| RawMeasure {
-                    multi_rest: m,
-                    uncertain: false,
-                })
-                .collect(),
+            measures: measures.iter().map(|&m| plain(m)).collect(),
+        }
+    }
+
+    fn headed(clef: RawClef, key: i8, time: Option<(u32, u32)>) -> RawMeasure {
+        RawMeasure {
+            clef: Some(clef),
+            key: Some(key),
+            time,
+            ..Default::default()
         }
     }
 
@@ -200,7 +305,6 @@ mod tests {
         let measures = score.parts()[0].measures();
         assert!(measures[3].new_system());
         assert_eq!(measures[4].multi_rest(), Some(8));
-        assert!(measures.iter().all(|m| !m.flagged()));
     }
 
     #[test]
@@ -214,7 +318,6 @@ mod tests {
         assert_eq!(score.parts().len(), 2);
         let second = score.parts()[1].measures();
         assert_eq!(second.len(), 3);
-        assert!(!second[0].flagged());
         assert!(second[1].flagged() && second[2].flagged());
     }
 
@@ -224,5 +327,78 @@ mod tests {
         assert_eq!(score.parts().len(), 1);
         assert_eq!(score.measure_count(), 1);
         assert!(score.parts()[0].measures()[0].flagged());
+    }
+
+    #[test]
+    fn signatures_set_measure_lengths_and_carry_over() {
+        let system = |first: RawMeasure| RawSystem {
+            staves: vec![RawStaff {
+                measures: vec![
+                    first,
+                    plain(None),
+                    RawMeasure {
+                        time: Some((3, 4)),
+                        ..plain(None)
+                    },
+                ],
+            }],
+        };
+        let page = RawPage {
+            systems: vec![
+                system(headed(RawClef::Bass, -3, Some((6, 8)))),
+                system(headed(RawClef::Bass, -3, None)),
+            ],
+        };
+        let score = sanitize(&[page]);
+        let measures = score.parts()[0].measures();
+        let first = measures[0].attributes();
+        assert_eq!(first.clef, Some(Clef::bass()));
+        assert_eq!(first.key.map(|k| k.fifths()), Some(-3));
+        assert_eq!(first.time, Some(Time::new(6, 8).unwrap()));
+        assert_eq!(measures[1].length(), Rational::new(3, 4));
+        assert_eq!(
+            measures[2].attributes().time,
+            Some(Time::new(3, 4).unwrap())
+        );
+        assert_eq!(measures[2].length(), Rational::new(3, 4));
+        // The second system repeats clef and key: no new attributes.
+        assert!(measures[3].attributes().clef.is_none());
+        assert!(measures[3].attributes().key.is_none());
+        assert_eq!(measures[3].length(), Rational::new(3, 4));
+    }
+
+    #[test]
+    fn disputed_time_takes_the_majority_and_flags() {
+        let staff = |time| RawStaff {
+            measures: vec![headed(RawClef::Treble, 0, Some(time))],
+        };
+        let page = RawPage {
+            systems: vec![RawSystem {
+                staves: vec![staff((3, 4)), staff((3, 4)), staff((2, 4))],
+            }],
+        };
+        let score = sanitize(&[page]);
+        for part in score.parts() {
+            assert_eq!(
+                part.measures()[0].attributes().time,
+                Some(Time::new(3, 4).unwrap())
+            );
+            assert!(part.measures()[0].flagged());
+        }
+    }
+
+    #[test]
+    fn unrepresentable_time_is_ignored_and_flagged() {
+        let page = RawPage {
+            systems: vec![RawSystem {
+                staves: vec![RawStaff {
+                    measures: vec![headed(RawClef::Treble, 0, Some((12, 20)))],
+                }],
+            }],
+        };
+        let score = sanitize(&[page]);
+        let first = &score.parts()[0].measures()[0];
+        assert_eq!(first.attributes().time, Some(Time::new(4, 4).unwrap()));
+        assert!(first.flagged());
     }
 }

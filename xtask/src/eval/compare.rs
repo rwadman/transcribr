@@ -35,6 +35,13 @@ pub struct Counts {
     pub matched_tuplet_events: usize,
     pub truth_multi_rests: usize,
     pub matched_multi_rests: usize,
+    /// Aligned measures whose clef / key / time in force agree with the truth.
+    #[serde(default)]
+    pub matched_clef: usize,
+    #[serde(default)]
+    pub matched_key: usize,
+    #[serde(default)]
+    pub matched_time: usize,
 }
 
 impl Counts {
@@ -59,6 +66,9 @@ impl Counts {
         self.matched_tuplet_events += o.matched_tuplet_events;
         self.truth_multi_rests += o.truth_multi_rests;
         self.matched_multi_rests += o.matched_multi_rests;
+        self.matched_clef += o.matched_clef;
+        self.matched_key += o.matched_key;
+        self.matched_time += o.matched_time;
     }
 }
 
@@ -78,12 +88,60 @@ pub fn compare(truth: &Doc, pred: &Doc) -> Counts {
         ..Default::default()
     };
     let empty = Vec::new();
-    for i in 0..truth.staves.len().max(pred.staves.len()) {
-        let t = truth.staves.get(i).map_or(&empty, |s| &s.measures);
-        let p = pred.staves.get(i).map_or(&empty, |s| &s.measures);
+    for (ti, pi) in pair_staves(truth, pred) {
+        let t = ti.map_or(&empty, |i| &truth.staves[i].measures);
+        let p = pi.map_or(&empty, |i| &pred.staves[i].measures);
         compare_staff(t, p, &mut c);
     }
     c
+}
+
+/// Which predicted staff to compare with which truth staff. With equal
+/// counts, in order. Otherwise an order-preserving pairing that makes
+/// the most measures agree in clef and key, so a staff missing on one
+/// side (an empty piano staff the engraver hid) costs only that staff
+/// instead of shifting every staff below it. Unpaired staves are
+/// compared with nothing.
+fn pair_staves(truth: &Doc, pred: &Doc) -> Vec<(Option<usize>, Option<usize>)> {
+    let (n, m) = (truth.staves.len(), pred.staves.len());
+    if n == m {
+        return (0..n).map(|i| (Some(i), Some(i))).collect();
+    }
+    let agree = |i: usize, j: usize| -> f64 {
+        let (t, p) = (&truth.staves[i].measures, &pred.staves[j].measures);
+        align_measures(t, p)
+            .into_iter()
+            .filter(|&(a, b)| {
+                let (ts, ps) = (&t[a].signature, &p[b].signature);
+                ts.clef == ps.clef && ts.key.unwrap_or(0) == ps.key.unwrap_or(0)
+            })
+            .count() as f64
+    };
+    let mut best = vec![vec![0.0f64; m + 1]; n + 1];
+    for i in 1..=n {
+        for j in 1..=m {
+            best[i][j] = best[i - 1][j]
+                .max(best[i][j - 1])
+                .max(best[i - 1][j - 1] + agree(i - 1, j - 1));
+        }
+    }
+    let mut pairs = Vec::new();
+    let (mut i, mut j) = (n, m);
+    while i > 0 || j > 0 {
+        if i > 0 && j > 0 && best[i][j] == best[i - 1][j - 1] + agree(i - 1, j - 1) {
+            pairs.push((Some(i - 1), Some(j - 1)));
+            i -= 1;
+            j -= 1;
+        } else if i > 0 && (j == 0 || best[i][j] == best[i - 1][j]) {
+            pairs.push((Some(i - 1), None));
+            i -= 1;
+        } else {
+            pairs.push((None, Some(j - 1)));
+            j -= 1;
+        }
+    }
+    pairs.reverse();
+    pairs
 }
 
 fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
@@ -106,6 +164,10 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
         if t.multi_rest.is_some() && t.multi_rest == p.multi_rest {
             c.matched_multi_rests += 1;
         }
+        let (ts, ps) = (&t.signature, &p.signature);
+        c.matched_clef += (ts.clef == ps.clef) as usize;
+        c.matched_key += (ts.key.unwrap_or(0) == ps.key.unwrap_or(0)) as usize;
+        c.matched_time += (ts.time == ps.time) as usize;
         let pairs = lcs_pairs(&t.events, &p.events);
         for &(a, b) in &pairs {
             let (te, pe) = (&t.events[a], &p.events[b]);
@@ -241,6 +303,7 @@ mod tests {
         Measure {
             events,
             multi_rest: None,
+            signature: Default::default(),
         }
     }
 
@@ -267,6 +330,31 @@ mod tests {
         assert_eq!(c.matched_notes, c.truth_notes);
         assert_eq!(c.matched_rests, 1);
         assert_eq!(c.matched_same_duration, c.matched_events);
+    }
+
+    #[test]
+    fn a_hidden_staff_does_not_shift_the_staves_below_it() {
+        let staff = |clef: &str, line: i8| Staff {
+            measures: (0..4)
+                .map(|_| Measure {
+                    signature: super::super::parse::Signature {
+                        clef: Some((clef.to_string(), line, 0)),
+                        key: Some(0),
+                        time: Some((4, 4)),
+                    },
+                    ..measure(vec![rest(0, 4)])
+                })
+                .collect(),
+        };
+        let truth = Doc {
+            staves: vec![staff("G", 2), staff("F", 4), staff("percussion", 0)],
+        };
+        let pred = Doc {
+            staves: vec![staff("G", 2), staff("percussion", 0)],
+        };
+        let c = compare(&truth, &pred);
+        assert_eq!(c.aligned_measures, 8);
+        assert_eq!(c.matched_clef, 8);
     }
 
     #[test]

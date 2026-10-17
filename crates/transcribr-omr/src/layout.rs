@@ -7,6 +7,7 @@ use transcribr_sanitize::{RawMeasure, RawPage, RawStaff, RawSystem};
 
 use crate::digits::DigitTemplates;
 use crate::multirest::{count_glyphs, find_bar, read_count, MultiRest};
+use crate::signatures::{read_header, HeaderReading, SignatureTemplates};
 use crate::staff::{detect_staves, Staff};
 
 /// A barline, or a group of lines read as one (double or final barline).
@@ -46,6 +47,9 @@ pub struct MeasureBox {
     /// couldn't be read confidently.
     pub uncertain: bool,
     pub multi_rest: Option<MultiRest>,
+    /// Clef, key and time read at the start of this measure, one per
+    /// staff of the system (in the system's staff order).
+    pub signatures: Vec<HeaderReading>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,23 +72,25 @@ impl PageLayout {
             .systems
             .iter()
             .map(|system| {
-                let measures: Vec<RawMeasure> = system
-                    .measures
-                    .iter()
-                    .map(|m| RawMeasure {
-                        multi_rest: m.multi_rest.as_ref().and_then(|r| r.count),
-                        uncertain: m.uncertain,
+                let staves = (0..system.staves.len())
+                    .map(|k| RawStaff {
+                        measures: system
+                            .measures
+                            .iter()
+                            .map(|m| {
+                                let signature = m.signatures.get(k).cloned().unwrap_or_default();
+                                RawMeasure {
+                                    multi_rest: m.multi_rest.as_ref().and_then(|r| r.count),
+                                    uncertain: m.uncertain,
+                                    clef: signature.clef,
+                                    key: signature.key,
+                                    time: signature.time,
+                                }
+                            })
+                            .collect(),
                     })
                     .collect();
-                RawSystem {
-                    staves: system
-                        .staves
-                        .iter()
-                        .map(|_| RawStaff {
-                            measures: measures.clone(),
-                        })
-                        .collect(),
-                }
+                RawSystem { staves }
             })
             .collect();
         RawPage { systems }
@@ -112,16 +118,43 @@ pub fn analyze_page(binary: &GrayImage) -> PageLayout {
         .collect();
 
     let templates = DigitTemplates::builtin();
+    let signature_templates = SignatureTemplates::builtin();
     let systems = group_systems(binary, &staves)
         .into_iter()
         .map(|members| {
             let mut system = build_system(&staves, members);
             detect_multi_rests(binary, &without_lines, &staves, &mut system, &templates);
+            read_signatures(&without_lines, &staves, &mut system, &signature_templates);
             system
         })
         .collect();
 
     PageLayout { staves, systems }
+}
+
+/// Reads clef, key and time at the start of each measure on each staff:
+/// the whole header at the start of the system (from the staff's left
+/// edge, which may be before a start-repeat), and a time signature after
+/// each barline.
+fn read_signatures(
+    clean: &GrayImage,
+    staves: &[StaffLayout],
+    system: &mut SystemLayout,
+    templates: &SignatureTemplates,
+) {
+    for (index, measure) in system.measures.iter_mut().enumerate() {
+        measure.signatures = system
+            .staves
+            .iter()
+            .map(|&i| {
+                let staff = &staves[i];
+                let sp = staff.staff.staff_space;
+                let from = if index == 0 { staff.left } else { measure.x0 };
+                let to = measure.x1.min(from + (25.0 * sp) as u32);
+                read_header(clean, &staff.staff, from, to, index == 0, templates)
+            })
+            .collect();
+    }
 }
 
 /// A measure is a multi-bar rest when every staff of its system shows the
@@ -191,7 +224,7 @@ fn line_band(staff: &Staff, line: usize) -> (i64, i64) {
 /// Erases staff-line pixels in every column where nothing crosses the
 /// line (no ink directly above and below it), so symbols that sit on or
 /// cross a line stay intact.
-pub(crate) fn remove_staff_lines(binary: &GrayImage, staves: &[Staff]) -> GrayImage {
+pub fn remove_staff_lines(binary: &GrayImage, staves: &[Staff]) -> GrayImage {
     let mut out = binary.clone();
     let (width, height) = binary.dimensions();
     for staff in staves {
@@ -288,6 +321,13 @@ fn find_barlines(clean: &GrayImage, staff: &Staff, left: u32, right: u32) -> Vec
         }
     }
 
+    // A barline runs from the top line to the bottom line; a shorter
+    // stroke that covers most of the staff is part of a symbol (the
+    // stroke through a cut-time sign).
+    groups.retain(|g| {
+        let (top, bottom) = stroke_ends(clean, staff, g);
+        top as f64 <= staff.top() + 0.3 * sp && bottom as f64 >= staff.bottom() - 0.3 * sp
+    });
     groups.retain(|g| !has_attached_shape(clean, staff, g));
     for group in &mut groups {
         group.repeat_start = has_repeat_dots(clean, staff, group.x1);
@@ -355,11 +395,11 @@ fn solid_beside(clean: &GrayImage, start: i64, dir: i64, reach: i64, y0: i64, y1
 }
 
 /// Top and bottom row of the vertical stroke, followed from the middle of
-/// the staff in its center column (bridging gaps of up to two pixels).
+/// the staff along its longest column (bridging gaps of up to three
+/// pixels).
 fn stroke_ends(clean: &GrayImage, staff: &Staff, group: &Barline) -> (i64, i64) {
-    let x = ((group.x0 + group.x1) / 2) as i64;
     let middle = staff.line_ys[2].round() as i64;
-    let follow = |step: i64| {
+    let follow = |x: i64, step: i64| {
         let mut end = middle;
         let mut y = middle;
         loop {
@@ -371,7 +411,12 @@ fn stroke_ends(clean: &GrayImage, staff: &Staff, group: &Barline) -> (i64, i64) 
             }
         }
     };
-    (follow(-1), follow(1))
+    // The longest column: a double or final barline's middle column is
+    // the gap between its lines.
+    (group.x0 as i64..=group.x1 as i64)
+        .map(|x| (follow(x, -1), follow(x, 1)))
+        .max_by_key(|&(top, bottom)| bottom - top)
+        .unwrap_or((middle, middle))
 }
 
 /// Repeat dots right of `x`: a dot in each of the two middle spaces, and
@@ -513,6 +558,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
                 x1: bar.x0,
                 uncertain: start_uncertain || *uncertain,
                 multi_rest: None,
+                signatures: Vec::new(),
             });
         }
         start = bar.x1;
@@ -528,6 +574,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
             x1: right,
             uncertain: true,
             multi_rest: None,
+            signatures: Vec::new(),
         });
     }
 

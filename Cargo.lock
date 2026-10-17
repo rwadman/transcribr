@@ -3083,6 +3083,7 @@ dependencies = [
  "transcribr-ir",
  "transcribr-musicxml",
  "transcribr-omr",
+ "transcribr-sanitize",
  "walkdir",
  "zip",
 ]
