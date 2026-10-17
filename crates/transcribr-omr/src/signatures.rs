@@ -102,6 +102,13 @@ pub enum Symbol {
     CommonTime,
     /// The "¢" cut-time symbol (2/2).
     CutTime,
+    /// A whole or half rest (the same block; its height on the staff
+    /// tells them apart).
+    RestBlock,
+    RestQuarter,
+    RestEighth,
+    Rest16th,
+    Rest32nd,
 }
 
 impl Symbol {
@@ -118,6 +125,11 @@ impl Symbol {
             Symbol::Digit(d) => format!("digit-{d}"),
             Symbol::CommonTime => "time-common".into(),
             Symbol::CutTime => "time-cut".into(),
+            Symbol::RestBlock => "rest-block".into(),
+            Symbol::RestQuarter => "rest-quarter".into(),
+            Symbol::RestEighth => "rest-eighth".into(),
+            Symbol::Rest16th => "rest-16th".into(),
+            Symbol::Rest32nd => "rest-32nd".into(),
         }
     }
 
@@ -133,6 +145,11 @@ impl Symbol {
             "natural" => Symbol::Natural,
             "time-common" => Symbol::CommonTime,
             "time-cut" => Symbol::CutTime,
+            "rest-block" => Symbol::RestBlock,
+            "rest-quarter" => Symbol::RestQuarter,
+            "rest-eighth" => Symbol::RestEighth,
+            "rest-16th" => Symbol::Rest16th,
+            "rest-32nd" => Symbol::Rest32nd,
             other => Symbol::Digit(
                 other
                     .strip_prefix("digit-")?
@@ -153,6 +170,17 @@ impl Symbol {
 
     fn is_digit(&self) -> bool {
         matches!(self, Symbol::Digit(_))
+    }
+
+    pub fn is_rest(&self) -> bool {
+        matches!(
+            self,
+            Symbol::RestBlock
+                | Symbol::RestQuarter
+                | Symbol::RestEighth
+                | Symbol::Rest16th
+                | Symbol::Rest32nd
+        )
     }
 
     fn is_time_symbol(&self) -> bool {
@@ -251,6 +279,25 @@ impl SignatureTemplates {
             .map(|(symbol, _)| symbol)
     }
 
+    /// The best-scoring samples for a shape, ignoring the size gate:
+    /// `(symbol, score, passes the size gate)`, best first.
+    pub fn nearest(&self, shape: &Shape, sp: f64, count: usize) -> Vec<(String, f64, bool)> {
+        let (h, w) = (shape.height() as f64 / sp, shape.width() as f64 / sp);
+        let glyph = shape.glyph();
+        let mut all: Vec<(String, f64, bool)> = self
+            .samples
+            .iter()
+            .map(|s| {
+                let size_ok = (h - s.height_sp).abs() <= 0.25 * s.height_sp + 0.15
+                    && (w - s.width_sp).abs() <= 0.3 * s.width_sp + 0.2;
+                (s.symbol.name(), glyph.similarity(&s.glyph), size_ok)
+            })
+            .collect();
+        all.sort_by(|a, b| b.1.total_cmp(&a.1));
+        all.truncate(count);
+        all
+    }
+
     /// [`Self::classify`] with the match score (overlap with the best
     /// template, 0..=1).
     pub fn classify_scored(
@@ -297,6 +344,9 @@ pub struct HeaderReading {
     /// was read and no accidentals follow it.
     pub key: Option<i8>,
     pub time: Option<(u32, u32)>,
+    /// Where the measure's music starts: after the clef, key and time
+    /// read here (at the measure's start if none were).
+    pub content_start: u32,
 }
 
 /// Reads clef, key signature and time signature from `x_from` on, in
@@ -435,8 +485,17 @@ pub fn read_header(
                 Some(Symbol::CutTime) => Some((2, 2)),
                 _ => read_time(&shape, staff, templates),
             };
+            if reading.time.is_some() {
+                reading.content_start = end + 1;
+                return reading;
+            }
         }
     }
+    let consumed = shapes.len() - rest.len();
+    reading.content_start = match consumed {
+        0 => x_from,
+        n => shapes[..n].iter().map(|s| s.x1).max().unwrap_or(x_from) + 1,
+    };
     reading
 }
 

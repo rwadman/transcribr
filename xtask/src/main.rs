@@ -2,6 +2,7 @@
 
 mod corpus;
 mod degrade;
+mod detect;
 mod digit_templates;
 mod eval;
 mod labels;
@@ -33,6 +34,9 @@ enum Cmd {
     /// Turn MuseScore's SVG page exports into per-symbol bounding boxes
     /// (`page-N.labels.json`, in page-PNG pixels): ground truth for symbol detection.
     Labels(labels::Args),
+    /// Check the symbol detectors against the corpus labels, page by page (much
+    /// faster than `eval`; run `cargo xtask labels` first).
+    Detect(detect::Args),
     /// Regenerate the digit templates for multi-bar rest counts by rendering known
     /// counts with MuseScore (writes crates/transcribr-omr/src/digit_templates.txt).
     DigitTemplates(digit_templates::Args),
@@ -48,6 +52,7 @@ fn main() -> anyhow::Result<()> {
         Cmd::Eval(args) => eval::run(args),
         Cmd::Labels(args) => labels::run(args),
         Cmd::DigitTemplates(args) => digit_templates::run(args),
+        Cmd::Detect(args) => detect::run(args),
         Cmd::SignatureTemplates(args) => signature_templates::run(args),
     }
 }

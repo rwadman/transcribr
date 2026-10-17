@@ -6,7 +6,10 @@ use image::{GrayImage, Luma};
 use transcribr_sanitize::{RawMeasure, RawPage, RawStaff, RawSystem};
 
 use crate::digits::DigitTemplates;
+use crate::events::staff_events;
 use crate::multirest::{count_glyphs, find_bar, read_count, MultiRest};
+use crate::notes::{detect_heads, Head};
+use crate::rests::{detect_rests, Rest};
 use crate::signatures::{read_header, HeaderReading, SignatureTemplates};
 use crate::staff::{detect_staves, Staff};
 
@@ -50,6 +53,10 @@ pub struct MeasureBox {
     /// Clef, key and time read at the start of this measure, one per
     /// staff of the system (in the system's staff order).
     pub signatures: Vec<HeaderReading>,
+    /// Noteheads found in this measure, one list per staff of the system.
+    pub heads: Vec<Vec<Head>>,
+    /// Rests found in this measure, one list per staff of the system.
+    pub rests: Vec<Vec<Rest>>,
 }
 
 #[derive(Debug, Clone)]
@@ -73,7 +80,8 @@ impl PageLayout {
             .iter()
             .map(|system| {
                 let staves = (0..system.staves.len())
-                    .map(|k| RawStaff {
+                    .map(|k| (k, self.staves[system.staves[k]].staff.staff_space))
+                    .map(|(k, sp)| RawStaff {
                         measures: system
                             .measures
                             .iter()
@@ -85,6 +93,12 @@ impl PageLayout {
                                     clef: signature.clef,
                                     key: signature.key,
                                     time: signature.time,
+                                    events: match (m.heads.get(k), m.rests.get(k)) {
+                                        (Some(heads), Some(rests)) => {
+                                            staff_events(heads, rests, sp)
+                                        }
+                                        _ => Vec::new(),
+                                    },
                                 }
                             })
                             .collect(),
@@ -125,6 +139,7 @@ pub fn analyze_page(binary: &GrayImage) -> PageLayout {
             let mut system = build_system(&staves, members);
             detect_multi_rests(binary, &without_lines, &staves, &mut system, &templates);
             read_signatures(&without_lines, &staves, &mut system, &signature_templates);
+            read_music(&without_lines, &staves, &mut system, &signature_templates);
             system
         })
         .collect();
@@ -153,6 +168,44 @@ fn read_signatures(
                 let to = measure.x1.min(from + (25.0 * sp) as u32);
                 read_header(clean, &staff.staff, from, to, index == 0, templates)
             })
+            .collect();
+    }
+}
+
+/// Finds the noteheads and rests of each measure on each staff, after
+/// the clef, key and time read at its start. A multi-bar rest has none.
+fn read_music(
+    clean: &GrayImage,
+    staves: &[StaffLayout],
+    system: &mut SystemLayout,
+    templates: &SignatureTemplates,
+) {
+    for measure in &mut system.measures {
+        let count = system.staves.len();
+        if measure.multi_rest.is_some() {
+            measure.heads = vec![Vec::new(); count];
+            measure.rests = vec![Vec::new(); count];
+            continue;
+        }
+        let ranges: Vec<(usize, u32)> = system
+            .staves
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| {
+                let from = measure
+                    .signatures
+                    .get(k)
+                    .map_or(measure.x0, |s| s.content_start.max(measure.x0));
+                (i, from)
+            })
+            .collect();
+        measure.heads = ranges
+            .iter()
+            .map(|&(i, from)| detect_heads(clean, &staves[i].staff, from, measure.x1))
+            .collect();
+        measure.rests = ranges
+            .iter()
+            .map(|&(i, from)| detect_rests(clean, &staves[i].staff, from, measure.x1, templates))
             .collect();
     }
 }
@@ -559,6 +612,8 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
                 uncertain: start_uncertain || *uncertain,
                 multi_rest: None,
                 signatures: Vec::new(),
+                heads: Vec::new(),
+                rests: Vec::new(),
             });
         }
         start = bar.x1;
@@ -575,6 +630,8 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
             uncertain: true,
             multi_rest: None,
             signatures: Vec::new(),
+            heads: Vec::new(),
+            rests: Vec::new(),
         });
     }
 

@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+transcribr-ir = { path = "../transcribr-ir" }
 transcribr-sanitize = { path = "../transcribr-sanitize" }
 image.workspace = true
 imageproc.workspace = true

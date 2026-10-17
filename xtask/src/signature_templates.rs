@@ -16,7 +16,9 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use image::GrayImage;
 use regex::Regex;
-use transcribr_ir::{Key, Measure, MeasureAttributes, PartBuilder, Score, Time};
+use transcribr_ir::{
+    Event, Key, Measure, MeasureAttributes, PartBuilder, Rational, Score, Time, Voice,
+};
 use transcribr_omr::{
     read_header, shapes_in, time_halves, with_attachments, Sample, Shape, SignatureTemplates,
     Staff, Symbol,
@@ -284,14 +286,17 @@ fn widen((b, t): (u8, u8)) -> (u32, u32) {
     (b as u32, t as u32)
 }
 
+fn case_time(case: &Case, k: usize) -> Result<Time> {
+    Ok(match case.symbols[k] {
+        Some(Symbol::CommonTime) => Time::common(),
+        Some(Symbol::CutTime) => Time::cut(),
+        _ => Time::new(case.times[k].0, case.times[k].1)?,
+    })
+}
+
 fn case_score(case: &Case) -> Result<Score> {
-    let time = |k: usize| match case.symbols[k] {
-        Some(Symbol::CommonTime) => Ok(Time::common()),
-        Some(Symbol::CutTime) => Ok(Time::cut()),
-        _ => Time::new(case.times[k].0, case.times[k].1),
-    };
-    let first = time(0)?;
-    let second = time(1)?;
+    let first = case_time(case, 0)?;
+    let second = case_time(case, 1)?;
     let measures = vec![
         Measure::rest(
             first.measure_length(),
@@ -312,8 +317,54 @@ fn case_score(case: &Case) -> Result<Score> {
             },
         ),
     ];
+    let mut measures = measures;
+    let length = second.measure_length();
+    let rests: Vec<Event> = rest_sequence(length).into_iter().map(Event::rest).collect();
+    measures.push(Measure::new(
+        MeasureAttributes::default(),
+        vec![Voice::new(rests, length)?],
+    )?);
     let part = PartBuilder::new().finish("Signatures", measures)?;
     Ok(Score::new(vec![part])?)
+}
+
+/// The rests of a case's third measure: every kind in turn, as many as
+/// fit its length.
+fn rest_sequence(length: Rational) -> Vec<Rational> {
+    const PATTERN: [(i64, i64); 6] = [(1, 4), (1, 8), (1, 16), (1, 32), (1, 32), (1, 2)];
+    let mut left = length;
+    let mut rests = Vec::new();
+    while left.is_positive() {
+        let before = rests.len();
+        for (n, d) in PATTERN {
+            let r = Rational::new(n, d);
+            if r <= left {
+                rests.push(r);
+                left = left - r;
+            }
+        }
+        if rests.len() == before {
+            break;
+        }
+    }
+    // A single rest filling the measure is written (and drawn) as a
+    // measure rest, not as its own kind.
+    if rests.len() == 1 {
+        let half = rests[0].scaled(1, 2);
+        rests = vec![half, half];
+    }
+    rests
+}
+
+/// The rest symbol for a rest of this length.
+fn rest_symbol(length: Rational) -> Symbol {
+    match (length.num(), length.den()) {
+        (1, 4) => Symbol::RestQuarter,
+        (1, 8) => Symbol::RestEighth,
+        (1, 16) => Symbol::Rest16th,
+        (1, 32) => Symbol::Rest32nd,
+        _ => Symbol::RestBlock,
+    }
 }
 
 /// Sharp and flat glyph outlines seen in first measures.
@@ -403,14 +454,37 @@ impl Page {
         let scale = self.width as f64 / svg_width(svg)?;
         let sp = self.staff.staff_space;
         let middle = self.staff.line_ys[2];
-        let elements = svg_elements(svg, scale);
+        // Only the first staff: a long third measure can wrap onto a
+        // second system, where x no longer tells the measures apart.
+        let band = (self.staff.top() - 4.0 * sp, self.staff.bottom() + 4.0 * sp);
+        let elements: Vec<_> = svg_elements(svg, scale)
+            .into_iter()
+            .filter(|(_, b, _)| (b.y0 + b.y1) / 2.0 >= band.0 && (b.y0 + b.y1) / 2.0 <= band.1)
+            .collect();
         let mut samples = Vec::new();
 
-        let second_x = self
-            .second_measure_x
-            .map_or(f64::MAX, |(x0, _)| x0 as f64 - 2.0);
+        let (second_x, third_x) = measure_starts(&elements);
+        // The third measure's rests, left to right, are the case's rest
+        // sequence; the first two measures hold a measure rest each.
+        let mut third_rests: Vec<f64> = elements
+            .iter()
+            .filter(|(c, b, _)| c == "Rest" && b.x0 >= third_x)
+            .map(|(_, b, _)| b.x0)
+            .collect();
+        third_rests.sort_by(f64::total_cmp);
+        let rest_lengths = rest_sequence(case_time(case, 1)?.measure_length());
         for (class, bbox, shape) in &elements {
             let symbol = match class.as_str() {
+                "Rest" if bbox.x0 < third_x => Symbol::RestBlock,
+                "Rest" => {
+                    let rank = third_rests.iter().position(|&x| x == bbox.x0);
+                    match rank.and_then(|r| rest_lengths.get(r)) {
+                        Some(&length) if third_rests.len() == rest_lengths.len() => {
+                            rest_symbol(length)
+                        }
+                        _ => continue,
+                    }
+                }
                 "Clef" => Symbol::Clef(case.clef),
                 "KeySig" if bbox.x0 < second_x && case.key > 0 => Symbol::Sharp,
                 "KeySig" if bbox.x0 < second_x && case.key < 0 => Symbol::Flat,
@@ -427,7 +501,11 @@ impl Page {
                 Symbol::Clef(_) => self.largest_shape_in(*bbox),
                 _ => self.union_in(*bbox),
             };
-            if let Some(shape) = shape {
+            // A measure rest is a whole-rest block, except in 4/2 (a
+            // breve rest, taller).
+            let breve = symbol == Symbol::RestBlock
+                && shape.as_ref().is_some_and(|s| s.height() as f64 > 0.9 * sp);
+            if let (Some(shape), false) = (shape, breve) {
                 samples.push(sample(symbol, &shape, sp));
             }
         }
@@ -495,10 +573,9 @@ impl Page {
     /// flat look like in this font.
     fn known_signs(&self, svg: &str, case: &Case, known: &mut Known) -> Result<()> {
         let scale = self.width as f64 / svg_width(svg)?;
-        let second_x = self
-            .second_measure_x
-            .map_or(f64::MAX, |(x0, _)| x0 as f64 - 2.0);
-        for (class, bbox, shape) in svg_elements(svg, scale) {
+        let elements = svg_elements(svg, scale);
+        let (second_x, _) = measure_starts(&elements);
+        for (class, bbox, shape) in elements {
             if class == "KeySig" && bbox.x0 < second_x && case.key != 0 {
                 known.add(
                     shape,
@@ -602,6 +679,34 @@ impl BBox {
     }
 }
 
+/// Where the second and third measures start, from the SVG's barlines
+/// (exact, unlike our own layout of the page).
+fn measure_starts(elements: &[(String, BBox, Vec<f64>)]) -> (f64, f64) {
+    let mut barlines: Vec<BBox> = elements
+        .iter()
+        .filter(|(c, _, _)| c == "BarLine")
+        .map(|(_, b, _)| *b)
+        .collect();
+    barlines.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    // A double barline (a key change) is drawn as two close lines.
+    let mut starts: Vec<f64> = Vec::new();
+    let mut last_x1 = f64::MIN;
+    for b in barlines {
+        if b.x0 - last_x1 < 15.0 {
+            if let Some(end) = starts.last_mut() {
+                *end = b.x1;
+            }
+        } else {
+            starts.push(b.x1);
+        }
+        last_x1 = b.x1;
+    }
+    (
+        starts.first().copied().unwrap_or(f64::MAX),
+        starts.get(1).copied().unwrap_or(f64::MAX),
+    )
+}
+
 fn svg_width(svg: &str) -> Result<f64> {
     let view_box = Regex::new(r#"viewBox="[-\d.]+ [-\d.]+ ([\d.]+) [\d.]+""#)?;
     let width = view_box
@@ -618,7 +723,8 @@ fn svg_width(svg: &str) -> Result<f64> {
 /// same glyph anywhere on the page gives (up to the SVG's rounding) the
 /// same numbers.
 fn svg_elements(svg: &str, scale: f64) -> Vec<(String, BBox, Vec<f64>)> {
-    let path = Regex::new(r#"<path class="(\w+)"[^>]*\sd="([^"]+)""#).expect("valid regex");
+    let path = Regex::new(r#"<(?:path|polyline) class="(\w+)"[^>]*\s(?:d|points)="([^"]+)""#)
+        .expect("valid regex");
     let number = Regex::new(r"-?\d+(?:\.\d+)?").expect("valid regex");
     path.captures_iter(svg)
         .filter_map(|c| {

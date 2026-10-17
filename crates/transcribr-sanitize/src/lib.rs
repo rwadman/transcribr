@@ -3,8 +3,12 @@
 //! wrong music, but never an invalid score. Anything it had to repair is
 //! flagged, so the user can see where to look.
 
+mod music;
+
+pub use music::{pitch_at, solve, RawEvent, RawEventKind};
+
 use transcribr_ir::{
-    skeleton, Clef, ClefSign, Key, Measure, MeasureAttributes, PartBuilder, Score, Time,
+    skeleton, Clef, ClefSign, Key, Measure, MeasureAttributes, PartBuilder, Score, Time, Voice,
 };
 
 /// Everything recognized on one page, top to bottom.
@@ -39,6 +43,8 @@ pub struct RawMeasure {
     pub key: Option<i8>,
     /// Beats and beat type, unvalidated.
     pub time: Option<(u32, u32)>,
+    /// The measure's notes and rests in order; none means a measure rest.
+    pub events: Vec<RawEvent>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -148,7 +154,25 @@ pub fn sanitize(pages: &[RawPage]) -> Score {
                     attributes.time = Some(current_time);
                 }
 
-                let mut first = Measure::rest(length, attributes);
+                // The notes and rests read, if they can be made to fill
+                // the measure; otherwise a measure rest, flagged.
+                let events = raw
+                    .filter(|r| !r.events.is_empty() && !shared_rest)
+                    .map(|r| {
+                        let clef = clefs[part].unwrap_or_else(Clef::treble);
+                        let key = keys[part].unwrap_or_else(Key::c_major);
+                        music::voice_events(&r.events, length, clef, key)
+                            .and_then(|events| Voice::new(events, length).ok())
+                    });
+                let mut first = match events {
+                    Some(Some(voice)) => Measure::new(attributes.clone(), vec![voice])
+                        .unwrap_or_else(|_| Measure::rest(length, attributes)),
+                    Some(None) => {
+                        flag = true;
+                        Measure::rest(length, attributes)
+                    }
+                    None => Measure::rest(length, attributes),
+                };
                 if shared_rest {
                     first = first.with_multi_rest(count);
                 }
@@ -244,20 +268,8 @@ fn four_four() -> Time {
     Time::new(4, 4).expect("4/4 is a valid time signature")
 }
 
-/// Rebuilds a measure rest with new attributes, keeping its layout marks.
 fn with_attributes(measure: &Measure, attributes: MeasureAttributes) -> Measure {
-    let length = measure.length();
-    let mut rebuilt = Measure::rest(length, attributes);
-    if measure.new_system() {
-        rebuilt = rebuilt.with_new_system();
-    }
-    if let Some(count) = measure.multi_rest() {
-        rebuilt = rebuilt.with_multi_rest(count);
-    }
-    if measure.flagged() {
-        rebuilt = rebuilt.with_flag();
-    }
-    rebuilt
+    measure.clone().with_attributes(attributes)
 }
 
 #[cfg(test)]

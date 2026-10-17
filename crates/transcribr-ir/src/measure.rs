@@ -138,6 +138,12 @@ impl Measure {
         }
     }
 
+    /// The same measure with different attributes (clef, key, time).
+    pub fn with_attributes(mut self, attributes: MeasureAttributes) -> Self {
+        self.attributes = attributes;
+        self
+    }
+
     /// Marks this measure as the first of a new system (line of music).
     pub fn with_new_system(mut self) -> Self {
         self.new_system = true;
