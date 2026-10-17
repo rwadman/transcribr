@@ -2684,6 +2684,8 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "image",
+ "serde",
+ "serde_json",
  "thiserror 1.0.69",
  "transcribr-input",
  "transcribr-ir",
@@ -2739,6 +2741,9 @@ name = "transcribr-sanitize"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
  "transcribr-ir",
  "transcribr-musicxml",
 ]

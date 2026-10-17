@@ -160,6 +160,12 @@ rhythm as a small optimization problem per measure and voice:
    confident the measure is.
 4. If no combination is cheap enough, the existing fallback applies: pad
    with rests, or replace with a measure rest, and flag the measure.
+5. The solver keeps the **k cheapest distinct solutions** (k = 3), not just
+   the best. They become the measure's ranked readings in a **review
+   session** (`transcribr_sanitize::Session`): per measure its place on the
+   page, its readings, why it is flagged, and which reading is taken.
+   `sanitize()` is a session with every default taken; a GUI (or
+   `transcribr --session`) lets a person pick another reading before export.
 
 This fixes "eighths read as quarters" even when one flag was missed, because
 the measure won't add up otherwise. It also feeds the "?" markers with a real
@@ -171,7 +177,8 @@ confidence instead of a fixed rule.
 crates/
   transcribr-ir/        Score model: Rational, Pitch, Measure, Voice, spans.
                         No dependencies. Invariants live here.
-  transcribr-sanitize/  RawPage → IR. Total functions, heavily property-tested.
+  transcribr-sanitize/  RawPage → review session → IR. Total functions,
+                        heavily property-tested.
   transcribr-musicxml/  IR → MusicXML writer, MusicXML → checker/parser,
                         .mxl (zip) container, skeleton fallback.
   transcribr-input/     PDF/image loading, rasterization, preprocessing.

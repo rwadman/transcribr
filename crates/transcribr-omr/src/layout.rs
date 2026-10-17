@@ -3,7 +3,7 @@
 //! the same rules hold at any resolution.
 
 use image::{GrayImage, Luma};
-use transcribr_sanitize::{RawMeasure, RawPage, RawStaff, RawSystem};
+use transcribr_sanitize::{Bounds, RawMeasure, RawPage, RawStaff, RawSystem};
 
 use crate::accidentals::attach_accidentals;
 use crate::digits::DigitTemplates;
@@ -48,9 +48,11 @@ pub struct MeasureBox {
     pub x0: u32,
     pub x1: u32,
     /// The barlines bounding this measure weren't found on every staff,
-    /// or the measure has no closing barline, or a multi-bar rest's count
-    /// couldn't be read confidently.
+    /// or the measure has no closing barline.
     pub uncertain: bool,
+    /// A multi-bar rest's bar was found on only some staves, or its count
+    /// couldn't be read confidently.
+    pub count_uncertain: bool,
     pub multi_rest: Option<MultiRest>,
     /// Clef, key and time read at the start of this measure, one per
     /// staff of the system (in the system's staff order).
@@ -95,6 +97,13 @@ impl PageLayout {
                                 RawMeasure {
                                     multi_rest: m.multi_rest.as_ref().and_then(|r| r.count),
                                     uncertain: m.uncertain,
+                                    count_uncertain: m.count_uncertain,
+                                    bounds: Some(Bounds {
+                                        x0: m.x0,
+                                        y0: staff.top().floor().max(0.0) as u32,
+                                        x1: m.x1,
+                                        y1: staff.bottom().ceil().max(0.0) as u32,
+                                    }),
                                     clef: signature.clef,
                                     key: signature.key,
                                     time: signature.time,
@@ -283,7 +292,7 @@ fn detect_multi_rests(
             continue;
         }
         if found < bars.len() {
-            measure.uncertain = true;
+            measure.count_uncertain = true;
             continue;
         }
 
@@ -303,7 +312,7 @@ fn detect_multi_rests(
             .or_else(|| readings.first())
             .cloned();
         if let Some(reading) = chosen {
-            measure.uncertain |= !reading.confident;
+            measure.count_uncertain |= !reading.confident;
             measure.multi_rest = Some(reading);
         }
     }
@@ -661,6 +670,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
                 x0: start,
                 x1: bar.x0,
                 uncertain: start_uncertain || *uncertain,
+                count_uncertain: false,
                 multi_rest: None,
                 signatures: Vec::new(),
                 heads: Vec::new(),
@@ -680,6 +690,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
             x0: start,
             x1: right,
             uncertain: true,
+            count_uncertain: false,
             multi_rest: None,
             signatures: Vec::new(),
             heads: Vec::new(),

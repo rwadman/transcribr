@@ -1,0 +1,958 @@
+//! A review session: everything [`crate::sanitize`] decides, kept open so
+//! that a person can look at the uncertain measures and pick another
+//! reading before the score is written. Building one from recognized
+//! pages and taking every default choice gives exactly what `sanitize`
+//! gives; it is in fact how `sanitize` works.
+//!
+//! The session is plain data (serde), so a GUI or the CLI can save and
+//! load it. Nothing loaded is trusted: [`Session::score`] rebuilds the
+//! score through the IR's checks, and a reading that doesn't pass them
+//! becomes a measure rest.
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+use transcribr_ir::{
+    skeleton, Clef, ClefSign, Event, Key, Measure, MeasureAttributes, NoteHead, PartBuilder, Pitch,
+    Rational, Score, Step, Time, Tuplet, Voice,
+};
+
+use crate::music::{self, MeasureVoices, Ties};
+use crate::{consensus_time, four_four, link_ties, RawClef, RawMeasure, RawPage, RawSystem};
+
+/// How many readings of a measure are kept, the default included.
+pub const READINGS: usize = 3;
+
+/// Recognized music with the choices still open.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    pub parts: Vec<SessionPart>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionPart {
+    pub name: String,
+    /// The measures as seen on the page: a multi-bar rest is one of them.
+    pub measures: Vec<SessionMeasure>,
+}
+
+/// One measure as seen on the page, with its possible readings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionMeasure {
+    /// Where it is on the page; `None` for a measure the recognizer
+    /// didn't find on this staff (added so the parts line up).
+    pub location: Option<Location>,
+    /// Clef, key and time changes at its start (all three set on a part's
+    /// first measure).
+    pub attributes: Attributes,
+    /// Its length, from the time signature in force.
+    pub length: Fraction,
+    /// The first measure of a system (line of music).
+    pub new_system: bool,
+    /// How many measures of the score this stands for: more than one
+    /// after a multi-bar rest, here or on another staff of the system.
+    pub count: u32,
+    /// The extra measures are a multi-bar rest every staff shares
+    /// (otherwise they are plain measure rests, flagged).
+    pub multi_rest: bool,
+    /// Why recognition is unsure of this measure, whatever the reading.
+    pub flags: Vec<Flag>,
+    /// The readings, most likely first; never empty.
+    pub readings: Vec<Reading>,
+    /// The reading taken: 0 unless someone chose another.
+    pub chosen: usize,
+    /// Someone has chosen a reading here: it is no longer flagged.
+    pub reviewed: bool,
+}
+
+/// A page (in the order given, counting from 0) and a box on it, in
+/// pixels of that page as recognized (after deskewing): the measure's
+/// columns across its staff's lines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Location {
+    pub page: usize,
+    pub bounds: Bounds,
+}
+
+/// A box in pixels, edges included.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bounds {
+    pub x0: u32,
+    pub y0: u32,
+    pub x1: u32,
+    pub y1: u32,
+}
+
+/// Why a measure is worth a look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Flag {
+    /// The staff had no measure here (it is a measure rest).
+    MissingMeasure,
+    /// Its barlines weren't found on every staff, or it has no closing
+    /// barline.
+    UncertainBarline,
+    /// A multi-bar rest whose count couldn't be read confidently, is
+    /// less than two, or isn't shared by the other staves.
+    MultiRestCount,
+    /// The staves read different time signatures here, or one that can't
+    /// be written.
+    DisputedTime,
+    /// No clef was read at the start of the system.
+    UnreadClef,
+    /// The reading has tuplets inferred from the rhythm.
+    InferredTuplet,
+    /// A voice of the reading was only partly written and has been
+    /// filled out with rests.
+    PaddedVoice,
+    /// Nothing read fills the measure, so it is a measure rest.
+    RestFallback,
+    /// Nothing was recognized at all.
+    NothingRecognized,
+}
+
+/// One way to read a measure.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Reading {
+    /// The solver's cost (lower is likelier); 0 for a measure rest.
+    pub cost: f64,
+    /// Its voices; none for a measure rest.
+    pub voices: Vec<ReadingVoice>,
+    /// Why this reading is uncertain.
+    pub flags: Vec<Flag>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReadingVoice {
+    pub events: Vec<ReadingEvent>,
+    pub tuplets: Vec<TupletSpan>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReadingEvent {
+    Rest {
+        duration: Fraction,
+    },
+    Notes {
+        duration: Fraction,
+        pitches: Vec<SessionPitch>,
+        /// Pitches tied on to the next note.
+        tied: Vec<SessionPitch>,
+    },
+}
+
+/// Events `first..=last` of a voice in the ratio `actual:normal`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TupletSpan {
+    pub first: usize,
+    pub last: usize,
+    pub actual: u8,
+    pub normal: u8,
+}
+
+/// A fraction of a whole note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fraction {
+    pub num: i64,
+    pub den: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionPitch {
+    pub step: StepName,
+    pub alter: i8,
+    pub octave: i8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StepName {
+    C,
+    D,
+    E,
+    F,
+    G,
+    A,
+    B,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attributes {
+    pub clef: Option<SessionClef>,
+    /// Sharps (positive) or flats (negative).
+    pub key: Option<i8>,
+    /// Beats and beat type.
+    pub time: Option<(u8, u8)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionClef {
+    pub sign: SignName,
+    pub line: u8,
+    pub octave_change: i8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignName {
+    G,
+    F,
+    C,
+    Percussion,
+}
+
+/// A choice of reading for one measure, as a GUI or a choices file
+/// gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub part: usize,
+    pub measure: usize,
+    pub reading: usize,
+}
+
+#[derive(Error, Debug, PartialEq, Eq)]
+pub enum ChoiceError {
+    #[error("no part {0}")]
+    NoPart(usize),
+    #[error("part {part} has no measure {measure}")]
+    NoMeasure { part: usize, measure: usize },
+    #[error("part {part}, measure {measure} has no reading {reading}")]
+    NoReading {
+        part: usize,
+        measure: usize,
+        reading: usize,
+    },
+}
+
+impl SessionMeasure {
+    /// The reading taken (the default if `chosen` is out of range).
+    pub fn reading(&self) -> &Reading {
+        self.readings
+            .get(self.chosen)
+            .or_else(|| self.readings.first())
+            .unwrap_or(&REST)
+    }
+
+    /// Whether to show this measure for review: recognition or the
+    /// reading taken is unsure, and nobody has chosen yet.
+    pub fn flagged(&self) -> bool {
+        !self.reviewed && (!self.flags.is_empty() || !self.reading().flags.is_empty())
+    }
+}
+
+static REST: Reading = Reading {
+    cost: 0.0,
+    voices: Vec::new(),
+    flags: Vec::new(),
+};
+
+impl Session {
+    /// Reads recognized pages, making the same repairs as
+    /// [`crate::sanitize`] and keeping up to [`READINGS`] readings of
+    /// every measure.
+    pub fn from_pages(pages: &[RawPage]) -> Session {
+        let systems: Vec<(usize, &RawSystem)> = pages
+            .iter()
+            .enumerate()
+            .flat_map(|(page, p)| p.systems.iter().map(move |s| (page, s)))
+            .collect();
+        let part_count = systems
+            .iter()
+            .map(|(_, s)| s.staves.len())
+            .max()
+            .unwrap_or(0)
+            .max(1);
+
+        let mut parts: Vec<Vec<SessionMeasure>> = vec![Vec::new(); part_count];
+        // Each part starts in the first clef and key read for it anywhere: if
+        // the first system start was unreadable, its notes are still pitched
+        // in the clef that part is in, not in a default.
+        let first_read = |part: usize| {
+            let raws = systems
+                .iter()
+                .filter_map(|(_, s)| s.staves.get(part))
+                .flat_map(|s| &s.measures);
+            let clef = raws.clone().find_map(|r| r.clef).map(RawClef::to_clef);
+            let key = raws.filter_map(|r| r.key).find_map(|k| Key::new(k).ok());
+            (clef, key)
+        };
+        let initial: Vec<(Option<Clef>, Option<Key>)> = (0..part_count).map(first_read).collect();
+        let mut clefs: Vec<Option<Clef>> = initial.iter().map(|i| i.0).collect();
+        let mut keys: Vec<Option<Key>> = initial.iter().map(|i| i.1).collect();
+        let mut time: Option<Time> = None;
+
+        for (system_index, &(page, system)) in systems.iter().enumerate() {
+            let positions = system
+                .staves
+                .iter()
+                .map(|s| s.measures.len())
+                .max()
+                .unwrap_or(0)
+                .max(1);
+            for position in 0..positions {
+                let raws: Vec<Option<&RawMeasure>> = (0..part_count)
+                    .map(|p| system.staves.get(p).and_then(|s| s.measures.get(position)))
+                    .collect();
+
+                let (read_time, time_disputed) = consensus_time(&raws);
+                let time_changed = read_time.is_some_and(|t| Some(t) != time);
+                if read_time.is_some() {
+                    time = read_time;
+                }
+                let current_time = time.unwrap_or_else(four_four);
+                let length = current_time.measure_length();
+
+                let count = raws
+                    .iter()
+                    .flatten()
+                    .filter_map(|r| r.multi_rest)
+                    .filter(|&c| c >= 2)
+                    .max()
+                    .unwrap_or(1);
+                let shared_rest = count >= 2
+                    && raws
+                        .iter()
+                        .all(|r| r.is_some_and(|r| r.multi_rest == Some(count)));
+
+                for (part, raw) in raws.iter().enumerate() {
+                    let mut flags = Vec::new();
+                    let mut flag = |f: Flag| {
+                        if !flags.contains(&f) {
+                            flags.push(f);
+                        }
+                    };
+                    let mut attributes = MeasureAttributes::default();
+                    match raw {
+                        None => flag(Flag::MissingMeasure),
+                        Some(raw) => {
+                            if raw.uncertain {
+                                flag(Flag::UncertainBarline);
+                            }
+                            if raw.count_uncertain {
+                                flag(Flag::MultiRestCount);
+                            }
+                        }
+                    }
+                    if time_disputed {
+                        flag(Flag::DisputedTime);
+                    }
+
+                    if let Some(raw) = raw {
+                        if let Some(clef) = raw.clef.map(RawClef::to_clef) {
+                            if clefs[part] != Some(clef) {
+                                attributes.clef = Some(clef);
+                                clefs[part] = Some(clef);
+                            }
+                        } else if position == 0 {
+                            flag(Flag::UnreadClef);
+                        }
+                        if let Some(key) = raw.key.and_then(|k| Key::new(k).ok()) {
+                            if keys[part] != Some(key) {
+                                attributes.key = Some(key);
+                                keys[part] = Some(key);
+                            }
+                        }
+                        if raw.multi_rest.is_some_and(|c| !shared_rest || c < 2) {
+                            flag(Flag::MultiRestCount);
+                        }
+                        if raw.time.is_some_and(|(b, t)| {
+                            read_time
+                                .is_none_or(|r| (r.beats() as u32, r.beat_type() as u32) != (b, t))
+                        }) {
+                            flag(Flag::DisputedTime);
+                        }
+                    }
+                    if time_changed {
+                        attributes.time = Some(current_time);
+                    }
+
+                    // The notes and rests read, if they can be made to
+                    // fill the measure; otherwise a measure rest, flagged.
+                    let readings = match raw.filter(|r| !r.events.is_empty() && !shared_rest) {
+                        Some(r) => {
+                            let clef = clefs[part].unwrap_or_else(Clef::treble);
+                            let key = keys[part].unwrap_or_else(Key::c_major);
+                            let (default, others) =
+                                music::measure_readings(&r.events, length, clef, key, READINGS);
+                            let default = match default {
+                                Some(voices) => reading_of(&voices),
+                                None => Reading {
+                                    flags: vec![Flag::RestFallback],
+                                    ..REST.clone()
+                                },
+                            };
+                            std::iter::once(default)
+                                .chain(others.iter().map(reading_of))
+                                .take(READINGS)
+                                .collect()
+                        }
+                        None => vec![REST.clone()],
+                    };
+
+                    parts[part].push(SessionMeasure {
+                        location: raw
+                            .and_then(|r| r.bounds)
+                            .map(|bounds| Location { page, bounds }),
+                        attributes: Attributes::of(&attributes),
+                        length: Fraction::of(length),
+                        new_system: position == 0 && system_index > 0,
+                        count,
+                        multi_rest: shared_rest,
+                        flags,
+                        readings,
+                        chosen: 0,
+                        reviewed: false,
+                    });
+                }
+            }
+        }
+
+        if parts[0].is_empty() {
+            for part in &mut parts {
+                part.push(SessionMeasure {
+                    location: None,
+                    attributes: Attributes::default(),
+                    length: Fraction::of(four_four().measure_length()),
+                    new_system: false,
+                    count: 1,
+                    multi_rest: false,
+                    flags: vec![Flag::NothingRecognized],
+                    readings: vec![REST.clone()],
+                    chosen: 0,
+                    reviewed: false,
+                });
+            }
+        }
+
+        // A part's first measure states clef, key and time.
+        for (index, measures) in parts.iter_mut().enumerate() {
+            let given = &mut measures[0].attributes;
+            let clef = given
+                .clef
+                .and_then(SessionClef::to_clef)
+                .or(initial[index].0)
+                .unwrap_or_else(Clef::treble);
+            let key = given
+                .key
+                .and_then(|k| Key::new(k).ok())
+                .or(initial[index].1)
+                .unwrap_or_else(Key::c_major);
+            let time = given
+                .time
+                .and_then(|(b, t)| Time::new(b, t).ok())
+                .unwrap_or_else(four_four);
+            *given = Attributes::of(&MeasureAttributes {
+                clef: Some(clef),
+                key: Some(key),
+                time: Some(time),
+            });
+        }
+
+        Session {
+            parts: parts
+                .into_iter()
+                .enumerate()
+                .map(|(i, measures)| SessionPart {
+                    name: format!("Part {}", i + 1),
+                    measures,
+                })
+                .collect(),
+        }
+    }
+
+    /// Takes reading `reading` of `part`'s measure `measure` (counting
+    /// measures as seen on the page), and marks it reviewed.
+    pub fn choose(
+        &mut self,
+        part: usize,
+        measure: usize,
+        reading: usize,
+    ) -> Result<(), ChoiceError> {
+        let measures = &mut self
+            .parts
+            .get_mut(part)
+            .ok_or(ChoiceError::NoPart(part))?
+            .measures;
+        let m = measures
+            .get_mut(measure)
+            .ok_or(ChoiceError::NoMeasure { part, measure })?;
+        if reading >= m.readings.len() {
+            return Err(ChoiceError::NoReading {
+                part,
+                measure,
+                reading,
+            });
+        }
+        m.chosen = reading;
+        m.reviewed = true;
+        Ok(())
+    }
+
+    /// Applies [`Session::choose`] for each choice in turn, stopping at
+    /// the first that doesn't fit.
+    pub fn apply(&mut self, choices: &[Choice]) -> Result<(), ChoiceError> {
+        choices
+            .iter()
+            .try_for_each(|c| self.choose(c.part, c.measure, c.reading))
+    }
+
+    /// The measures to show for review, as (part, measure).
+    pub fn flagged(&self) -> Vec<(usize, usize)> {
+        self.parts
+            .iter()
+            .enumerate()
+            .flat_map(|(p, part)| {
+                part.measures
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| m.flagged())
+                    .map(move |(m, _)| (p, m))
+            })
+            .collect()
+    }
+
+    /// The score with the readings chosen. Always a valid score: a
+    /// reading that doesn't pass the IR's checks (from a hand-edited
+    /// file, say) becomes a measure rest, and if the score still can't
+    /// be built, it is the bare skeleton of the same shape.
+    pub fn score(&self) -> Score {
+        let part_count = self.parts.len().max(1);
+        let built: Option<Vec<_>> = self
+            .parts
+            .iter()
+            .map(|part| {
+                let mut measures: Vec<Measure> = Vec::new();
+                let mut ties: Vec<Vec<Ties>> = Vec::new();
+                for m in &part.measures {
+                    let length = m.length.to_rational()?;
+                    let attributes = m.attributes.to_attributes();
+                    let reading = m.reading();
+                    let (mut first, measure_ties) = match reading.to_voices(length) {
+                        Some((voices, voice_ties)) if !voices.is_empty() => {
+                            match Measure::new(attributes.clone(), voices) {
+                                Ok(measure) => (measure, voice_ties),
+                                Err(_) => (Measure::rest(length, attributes), Vec::new()),
+                            }
+                        }
+                        _ => (Measure::rest(length, attributes), Vec::new()),
+                    };
+                    let count = m.count.max(1);
+                    if m.multi_rest && count >= 2 {
+                        first = first.with_multi_rest(count);
+                    }
+                    if m.new_system {
+                        first = first.with_new_system();
+                    }
+                    if m.flagged() {
+                        first = first.with_flag();
+                    }
+                    measures.push(first);
+                    ties.push(measure_ties);
+                    ties.extend((1..count).map(|_| Vec::new()));
+                    measures.extend((1..count).map(|_| {
+                        let rest = Measure::rest(length, MeasureAttributes::default());
+                        if m.multi_rest {
+                            rest
+                        } else {
+                            rest.with_flag()
+                        }
+                    }));
+                }
+                if measures.is_empty() {
+                    return None;
+                }
+                let mut builder = PartBuilder::new();
+                link_ties(&mut measures, &ties, &mut builder.ties);
+                builder.finish(part.name.clone(), measures).ok()
+            })
+            .collect();
+
+        built
+            .and_then(|parts| Score::new(parts).ok())
+            .unwrap_or_else(|| {
+                let names: Vec<String> = (1..=part_count).map(|i| format!("Part {i}")).collect();
+                skeleton(&names, 1, Key::c_major(), four_four())
+                    .expect("a one-measure skeleton is always valid")
+            })
+    }
+}
+
+/// A reading of what [`music::measure_readings`] found.
+fn reading_of(voices: &MeasureVoices) -> Reading {
+    let mut flags = Vec::new();
+    if voices.uncertain {
+        flags.push(Flag::PaddedVoice);
+    }
+    // Triplets are inferred from the rhythm alone, so a measure that
+    // needed them is worth a look.
+    if voices.voices.iter().any(|v| !v.tuplets().is_empty()) {
+        flags.push(Flag::InferredTuplet);
+    }
+    Reading {
+        cost: voices.cost,
+        voices: voices
+            .voices
+            .iter()
+            .zip(&voices.ties)
+            .map(|(voice, ties)| ReadingVoice::of(voice, ties))
+            .collect(),
+        flags,
+    }
+}
+
+impl Reading {
+    /// The IR voices and their ties, if every one passes the IR's checks.
+    fn to_voices(&self, length: Rational) -> Option<(Vec<Voice>, Vec<Ties>)> {
+        self.voices.iter().map(|v| v.to_voice(length)).collect()
+    }
+}
+
+impl ReadingVoice {
+    fn of(voice: &Voice, ties: &Ties) -> ReadingVoice {
+        let none = Vec::new();
+        let events = voice
+            .events()
+            .iter()
+            .enumerate()
+            .map(|(i, event)| match event {
+                Event::Rest { duration } => ReadingEvent::Rest {
+                    duration: Fraction::of(*duration),
+                },
+                Event::Chord {
+                    notes, duration, ..
+                } => ReadingEvent::Notes {
+                    duration: Fraction::of(*duration),
+                    pitches: notes.iter().map(|n| SessionPitch::of(n.pitch)).collect(),
+                    tied: ties
+                        .get(i)
+                        .unwrap_or(&none)
+                        .iter()
+                        .map(|&p| SessionPitch::of(p))
+                        .collect(),
+                },
+            })
+            .collect();
+        ReadingVoice {
+            events,
+            tuplets: voice
+                .tuplets()
+                .iter()
+                .map(|t| TupletSpan {
+                    first: t.first,
+                    last: t.last,
+                    actual: t.actual,
+                    normal: t.normal,
+                })
+                .collect(),
+        }
+    }
+
+    fn to_voice(&self, length: Rational) -> Option<(Voice, Ties)> {
+        let mut ties: Ties = Vec::with_capacity(self.events.len());
+        let mut events = Vec::with_capacity(self.events.len());
+        for event in &self.events {
+            match event {
+                ReadingEvent::Rest { duration } => {
+                    events.push(Event::rest(duration.to_rational()?));
+                    ties.push(Vec::new());
+                }
+                ReadingEvent::Notes {
+                    duration,
+                    pitches,
+                    tied,
+                } => {
+                    let heads: Vec<NoteHead> = pitches
+                        .iter()
+                        .map(|p| p.to_pitch().map(NoteHead::new))
+                        .collect::<Option<_>>()?;
+                    if heads.is_empty() {
+                        return None;
+                    }
+                    events.push(Event::chord(heads, duration.to_rational()?));
+                    ties.push(tied.iter().map(|p| p.to_pitch()).collect::<Option<_>>()?);
+                }
+            }
+        }
+        let tuplets = self
+            .tuplets
+            .iter()
+            .map(|t| Tuplet {
+                first: t.first,
+                last: t.last,
+                actual: t.actual,
+                normal: t.normal,
+            })
+            .collect();
+        let voice = Voice::with_tuplets(events, length, tuplets).ok()?;
+        Some((voice, ties))
+    }
+}
+
+impl Fraction {
+    fn of(r: Rational) -> Fraction {
+        Fraction {
+            num: r.num(),
+            den: r.den(),
+        }
+    }
+
+    /// The duration, if it is a positive one.
+    fn to_rational(self) -> Option<Rational> {
+        (self.den > 0 && self.num > 0).then(|| Rational::new(self.num, self.den))
+    }
+}
+
+const STEPS: [(StepName, Step); 7] = [
+    (StepName::C, Step::C),
+    (StepName::D, Step::D),
+    (StepName::E, Step::E),
+    (StepName::F, Step::F),
+    (StepName::G, Step::G),
+    (StepName::A, Step::A),
+    (StepName::B, Step::B),
+];
+
+impl SessionPitch {
+    fn of(p: Pitch) -> SessionPitch {
+        let step = STEPS
+            .iter()
+            .find(|(_, s)| *s == p.step())
+            .map_or(StepName::C, |(n, _)| *n);
+        SessionPitch {
+            step,
+            alter: p.alter(),
+            octave: p.octave(),
+        }
+    }
+
+    fn to_pitch(self) -> Option<Pitch> {
+        let (_, step) = STEPS.iter().find(|(n, _)| *n == self.step)?;
+        Pitch::new(*step, self.alter, self.octave).ok()
+    }
+}
+
+const SIGNS: [(SignName, ClefSign); 4] = [
+    (SignName::G, ClefSign::G),
+    (SignName::F, ClefSign::F),
+    (SignName::C, ClefSign::C),
+    (SignName::Percussion, ClefSign::Percussion),
+];
+
+impl SessionClef {
+    fn of(c: Clef) -> SessionClef {
+        let sign = SIGNS
+            .iter()
+            .find(|(_, s)| *s == c.sign())
+            .map_or(SignName::G, |(n, _)| *n);
+        SessionClef {
+            sign,
+            line: c.line(),
+            octave_change: c.octave_change(),
+        }
+    }
+
+    fn to_clef(self) -> Option<Clef> {
+        let (_, sign) = SIGNS.iter().find(|(n, _)| *n == self.sign)?;
+        Clef::new(*sign, self.line, self.octave_change).ok()
+    }
+}
+
+impl Attributes {
+    fn of(a: &MeasureAttributes) -> Attributes {
+        Attributes {
+            clef: a.clef.map(SessionClef::of),
+            key: a.key.map(|k| k.fifths()),
+            time: a.time.map(|t| (t.beats(), t.beat_type())),
+        }
+    }
+
+    /// The IR attributes; a value that can't be represented is left out.
+    fn to_attributes(self) -> MeasureAttributes {
+        MeasureAttributes {
+            clef: self.clef.and_then(SessionClef::to_clef),
+            key: self.key.and_then(|k| Key::new(k).ok()),
+            time: self.time.and_then(|(b, t)| Time::new(b, t).ok()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arb::arb_page;
+    use crate::{RawEvent, RawEventKind, RawHead, RawStaff};
+    use proptest::prelude::*;
+
+    fn xml(score: &Score) -> String {
+        let verified = transcribr_musicxml::write_verified(score);
+        assert!(!verified.fell_back_to_skeleton);
+        verified.musicxml
+    }
+
+    /// One part, one measure of four events, each a quarter or (dearer)
+    /// an eighth: alternatives with an eighth don't add up, so the
+    /// readings differ in which note is a half.
+    fn ambiguous() -> Vec<RawPage> {
+        let event = |position, half_cost| RawEvent {
+            kind: RawEventKind::Notes(vec![RawHead::plain(position)]),
+            durations: vec![(Rational::QUARTER, 0.0), (Rational::HALF, half_cost)],
+            voice: None,
+            tuplet: None,
+        };
+        let measure = RawMeasure {
+            clef: Some(RawClef::Treble),
+            key: Some(0),
+            time: Some((5, 4)),
+            bounds: Some(Bounds {
+                x0: 10,
+                y0: 20,
+                x1: 300,
+                y1: 60,
+            }),
+            events: vec![event(0, 1.0), event(2, 2.0), event(4, 3.0), event(6, 4.0)],
+            ..Default::default()
+        };
+        vec![
+            RawPage::default(),
+            RawPage {
+                systems: vec![RawSystem {
+                    staves: vec![RawStaff {
+                        measures: vec![measure],
+                    }],
+                }],
+            },
+        ]
+    }
+
+    #[test]
+    fn readings_are_ranked_and_distinct() {
+        let session = Session::from_pages(&ambiguous());
+        let measure = &session.parts[0].measures[0];
+        assert_eq!(
+            measure.location,
+            Some(Location {
+                page: 1,
+                bounds: Bounds {
+                    x0: 10,
+                    y0: 20,
+                    x1: 300,
+                    y1: 60
+                }
+            })
+        );
+        let costs: Vec<f64> = measure.readings.iter().map(|r| r.cost).collect();
+        assert_eq!(costs, vec![1.0, 2.0, 3.0]);
+        let half_at = |r: &Reading| {
+            r.voices[0]
+                .events
+                .iter()
+                .position(|e| matches!(e, ReadingEvent::Notes { duration, .. } if *duration == Fraction { num: 1, den: 2 }))
+        };
+        let halves: Vec<_> = measure.readings.iter().map(half_at).collect();
+        assert_eq!(halves, vec![Some(0), Some(1), Some(2)]);
+        assert!(!measure.flagged());
+    }
+
+    #[test]
+    fn a_choice_changes_the_score_and_marks_the_measure_reviewed() {
+        let pages = ambiguous();
+        let mut session = Session::from_pages(&pages);
+        let default = xml(&session.score());
+        assert_eq!(default, xml(&crate::sanitize(&pages)));
+        session.choose(0, 0, 2).unwrap();
+        assert!(session.parts[0].measures[0].reviewed);
+        let chosen = xml(&session.score());
+        assert_ne!(chosen, default);
+        assert_eq!(
+            session.choose(0, 0, 3),
+            Err(ChoiceError::NoReading {
+                part: 0,
+                measure: 0,
+                reading: 3
+            })
+        );
+        assert_eq!(
+            session.choose(0, 1, 0),
+            Err(ChoiceError::NoMeasure {
+                part: 0,
+                measure: 1
+            })
+        );
+        assert_eq!(session.choose(1, 0, 0), Err(ChoiceError::NoPart(1)));
+    }
+
+    #[test]
+    fn why_a_measure_is_flagged_is_kept_apart() {
+        let session = Session::from_pages(&[RawPage {
+            systems: vec![RawSystem {
+                staves: vec![
+                    RawStaff {
+                        measures: vec![RawMeasure {
+                            uncertain: true,
+                            ..Default::default()
+                        }],
+                    },
+                    RawStaff::default(),
+                ],
+            }],
+        }]);
+        assert_eq!(
+            session.parts[0].measures[0].flags,
+            vec![Flag::UncertainBarline, Flag::UnreadClef]
+        );
+        assert_eq!(
+            session.parts[1].measures[0].flags,
+            vec![Flag::MissingMeasure]
+        );
+        assert_eq!(session.flagged(), vec![(0, 0), (1, 0)]);
+    }
+
+    #[test]
+    fn a_hand_edited_reading_that_does_not_add_up_becomes_a_rest() {
+        let mut session = Session::from_pages(&ambiguous());
+        if let ReadingEvent::Notes { duration, .. } =
+            &mut session.parts[0].measures[0].readings[0].voices[0].events[0]
+        {
+            *duration = Fraction { num: 1, den: 0 };
+        }
+        let score = session.score();
+        assert!(score.parts()[0].measures()[0].is_measure_rest());
+        xml(&score);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(300))]
+
+        /// The session's defaults are the sanitizer as it was.
+        #[test]
+        fn default_choices_give_what_sanitize_gave(pages in prop::collection::vec(arb_page(), 0..3)) {
+            let session = Session::from_pages(&pages);
+            prop_assert_eq!(xml(&session.score()), xml(&crate::legacy::sanitize(&pages)));
+        }
+
+        /// Whatever is chosen, the score verifies and keeps its shape, and
+        /// the session survives a trip through JSON.
+        #[test]
+        fn any_choice_verifies(
+            pages in prop::collection::vec(arb_page(), 0..3),
+            picks in prop::collection::vec(0usize..READINGS, 64),
+        ) {
+            let mut session = Session::from_pages(&pages);
+            let default_count = session.score().measure_count();
+            let mut i = 0;
+            for p in 0..session.parts.len() {
+                for m in 0..session.parts[p].measures.len() {
+                    let n = session.parts[p].measures[m].readings.len();
+                    prop_assert!((1..=READINGS).contains(&n));
+                    let _ = session.choose(p, m, picks[i % picks.len()] % n);
+                    i += 1;
+                }
+            }
+            let json = serde_json::to_string(&session).unwrap();
+            let loaded: Session = serde_json::from_str(&json).unwrap();
+            prop_assert_eq!(&loaded, &session);
+            let score = loaded.score();
+            prop_assert_eq!(score.measure_count(), default_count);
+            prop_assert_eq!(xml(&score), xml(&session.score()));
+        }
+    }
+}

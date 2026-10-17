@@ -57,7 +57,7 @@ pub fn draw_layout_overlay(gray: &GrayImage, layout: &PageLayout) -> RgbImage {
         );
 
         for measure in &system.measures {
-            let color = if measure.uncertain {
+            let color = if measure.uncertain || measure.count_uncertain {
                 UNCERTAIN
             } else {
                 MEASURE
