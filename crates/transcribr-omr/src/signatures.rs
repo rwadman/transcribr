@@ -109,6 +109,8 @@ pub enum Symbol {
     RestEighth,
     Rest16th,
     Rest32nd,
+    /// The "3" over or under a triplet.
+    Tuplet3,
 }
 
 impl Symbol {
@@ -130,6 +132,7 @@ impl Symbol {
             Symbol::RestEighth => "rest-eighth".into(),
             Symbol::Rest16th => "rest-16th".into(),
             Symbol::Rest32nd => "rest-32nd".into(),
+            Symbol::Tuplet3 => "tuplet-3".into(),
         }
     }
 
@@ -150,6 +153,7 @@ impl Symbol {
             "rest-eighth" => Symbol::RestEighth,
             "rest-16th" => Symbol::Rest16th,
             "rest-32nd" => Symbol::Rest32nd,
+            "tuplet-3" => Symbol::Tuplet3,
             other => Symbol::Digit(
                 other
                     .strip_prefix("digit-")?

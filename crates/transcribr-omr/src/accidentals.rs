@@ -4,7 +4,7 @@
 
 use image::GrayImage;
 
-use crate::notes::Head;
+use crate::notes::{Head, HeadKind};
 use crate::signatures::{shapes_in, SignatureTemplates, Symbol};
 use crate::staff::Staff;
 
@@ -13,7 +13,7 @@ use crate::staff::Staff;
 pub fn attach_accidentals(
     clean: &GrayImage,
     staff: &Staff,
-    heads: &mut [Head],
+    heads: &mut Vec<Head>,
     x0: u32,
     x1: u32,
     templates: &SignatureTemplates,
@@ -22,16 +22,6 @@ pub fn attach_accidentals(
     let y0 = (staff.top() - 5.0 * sp).max(0.0) as u32;
     let y1 = (staff.bottom() + 5.0 * sp) as u32;
     for shape in shapes_in(clean, x0, y0, x1, y1) {
-        // A notehead's own shape (a stemless whole note) is not an
-        // accidental, whatever it resembles.
-        if heads.iter().any(|h| {
-            h.x >= shape.x0 as f64
-                && h.x <= shape.x1 as f64
-                && h.y >= shape.y0 as f64
-                && h.y <= shape.y1 as f64
-        }) {
-            continue;
-        }
         let (symbol, alter) = match templates.classify(&shape, sp, |s| {
             matches!(s, Symbol::Sharp | Symbol::Flat | Symbol::Natural)
         }) {
@@ -40,6 +30,22 @@ pub fn attach_accidentals(
             Some(Symbol::Natural) => (Symbol::Natural, 0),
             _ => continue,
         };
+        let inside = |h: &Head| {
+            h.x >= shape.x0 as f64
+                && h.x <= shape.x1 as f64
+                && h.y >= shape.y0 as f64
+                && h.y <= shape.y1 as f64
+        };
+        // A filled or stemmed head inside the shape means it's a note,
+        // not an accidental; a stemless hollow "head" inside it is the
+        // hole of the sharp or natural itself.
+        if heads
+            .iter()
+            .any(|h| inside(h) && (h.kind != HeadKind::Hollow || h.stem.is_some()))
+        {
+            continue;
+        }
+        heads.retain(|h| !inside(h));
         // The staff position it marks: a sharp's or natural's middle, a
         // flat's bowl (its stem rises above the note).
         let anchor = match symbol {

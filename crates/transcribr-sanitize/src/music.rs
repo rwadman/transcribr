@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use transcribr_ir::{Clef, ClefSign, Event, Key, NoteHead, Pitch, Rational, Step};
+use transcribr_ir::{Clef, ClefSign, Event, Key, NoteHead, Pitch, Rational, Step, Tuplet, Voice};
 
 /// One thing in a measure's voice, as recognized: what it is, and the
 /// durations it could have, each with a cost (lower is likelier).
@@ -43,49 +43,88 @@ impl RawHead {
 
 /// Picks one duration per event so that they add up to exactly
 /// `length`, at the lowest total cost. `None` if no combination does.
+///
+/// A duration with a factor of 3 in its denominator is a triplet value
+/// (two thirds of a written note value). Triplets must come in complete
+/// groups — written values adding up to three of one note value (3/8 for
+/// three triplet eighths) — so the search tracks the written length of
+/// an open group and only finishes with none open.
 pub fn solve(events: &[RawEvent], length: Rational) -> Option<Vec<Rational>> {
     if events.len() == 1 && events[0].kind == RawEventKind::MeasureRest {
         return Some(vec![length]);
     }
-    // Reachable totals after each event: total -> (cost, chosen
-    // duration, total before it).
-    let mut layers: Vec<HashMap<Rational, (f64, Rational, Rational)>> = Vec::new();
-    let mut reachable: HashMap<Rational, f64> = HashMap::from([(Rational::ZERO, 0.0)]);
+    type State = (Rational, Rational);
+    // For each event, reachable (total, open triplet) states -> (cost,
+    // chosen duration, previous state).
+    let mut layers: Vec<HashMap<State, (f64, Rational, State)>> = Vec::new();
+    let start: State = (Rational::ZERO, Rational::ZERO);
+    let mut reachable: HashMap<State, f64> = HashMap::from([(start, 0.0)]);
     for event in events {
         let options: Vec<(Rational, f64)> = match event.kind {
             RawEventKind::MeasureRest => vec![(Rational::WHOLE, 0.0)],
             _ => event.durations.clone(),
         };
-        let mut next: HashMap<Rational, (f64, Rational, Rational)> = HashMap::new();
-        for (&total, &cost) in &reachable {
+        let mut next: HashMap<State, (f64, Rational, State)> = HashMap::new();
+        for (&previous, &cost) in &reachable {
+            let (total, open) = previous;
             for &(duration, extra) in &options {
                 let sum = total + duration;
+                let Some(open_after) = advance_group(open, duration) else {
+                    continue;
+                };
                 if sum > length {
                     continue;
                 }
-                let candidate = (cost + extra, duration, total);
-                if next.get(&sum).is_none_or(|&(c, _, _)| candidate.0 < c) {
-                    next.insert(sum, candidate);
+                let state = (sum, open_after);
+                let candidate = (cost + extra, duration, previous);
+                if next.get(&state).is_none_or(|&(c, _, _)| candidate.0 < c) {
+                    next.insert(state, candidate);
                 }
             }
         }
-        reachable = next.iter().map(|(&t, &(c, _, _))| (t, c)).collect();
+        reachable = next.iter().map(|(&state, &(c, _, _))| (state, c)).collect();
         layers.push(next);
     }
-    let mut total = length;
+    let mut state: State = (length, Rational::ZERO);
     let mut chosen = Vec::with_capacity(events.len());
     for layer in layers.iter().rev() {
-        let &(_, duration, before) = layer.get(&total)?;
+        let &(_, duration, previous) = layer.get(&state)?;
         chosen.push(duration);
-        total = before;
+        state = previous;
     }
     chosen.reverse();
     Some(chosen)
 }
 
+/// Written lengths a complete triplet group can add up to.
+const TRIPLET_GROUPS: [(i64, i64); 5] = [(3, 32), (3, 16), (3, 8), (3, 4), (3, 2)];
+
+fn is_triplet(duration: Rational) -> bool {
+    duration.den() % 3 == 0
+}
+
+/// The open triplet group's written length after `duration`: `None` if
+/// this breaks a group (a plain value while one is open, or a group that
+/// can no longer close).
+fn advance_group(open: Rational, duration: Rational) -> Option<Rational> {
+    if !is_triplet(duration) {
+        return open.is_zero().then_some(Rational::ZERO);
+    }
+    let written = open + duration.scaled(3, 2);
+    if TRIPLET_GROUPS
+        .iter()
+        .any(|&(n, d)| written == Rational::new(n, d))
+    {
+        Some(Rational::ZERO)
+    } else if written < Rational::new(3, 2) {
+        Some(written)
+    } else {
+        None
+    }
+}
+
 /// The pitch at staff `position` under `clef` and `key`: the step and
-/// octave from where it sits, the alteration from the key signature
-/// (accidentals in the measure come later, in M5).
+/// octave from where it sits, the alteration from the key signature.
 pub fn pitch_at(position: i32, clef: Clef, key: Key) -> Option<Pitch> {
     // Diatonic step number (C0 = 0) of the bottom line.
     let bottom = match (clef.sign(), clef.line()) {
@@ -149,12 +188,7 @@ fn key_alter(step: Step, fifths: i8) -> i8 {
 
 /// The voice for a measure's events, or `None` if they can't be made to
 /// fill `length` (the caller then falls back to a measure rest).
-pub fn voice_events(
-    events: &[RawEvent],
-    length: Rational,
-    clef: Clef,
-    key: Key,
-) -> Option<Vec<Event>> {
+pub fn voice_events(events: &[RawEvent], length: Rational, clef: Clef, key: Key) -> Option<Voice> {
     let durations = solve(events, length)?;
     // Each duration must be one written note value (a full-measure rest
     // is written as such, whatever its length).
@@ -164,8 +198,33 @@ pub fn voice_events(
             RawEventKind::Rest | RawEventKind::MeasureRest
         )
         && durations[0] == length;
-    if !single_measure_rest && !durations.iter().all(|&d| writable(d)) {
+    let written = |d: Rational| if is_triplet(d) { d.scaled(3, 2) } else { d };
+    if !single_measure_rest && !durations.iter().all(|&d| writable(written(d))) {
         return None;
+    }
+    // The triplet groups, closed where the solver closed them.
+    let mut tuplets = Vec::new();
+    let mut open: Option<(usize, Rational)> = None;
+    for (i, &d) in durations.iter().enumerate() {
+        if !is_triplet(d) {
+            continue;
+        }
+        let (first, sum) = open.unwrap_or((i, Rational::ZERO));
+        let sum = sum + written(d);
+        if TRIPLET_GROUPS
+            .iter()
+            .any(|&(n, m)| sum == Rational::new(n, m))
+        {
+            tuplets.push(Tuplet {
+                first,
+                last: i,
+                actual: 3,
+                normal: 2,
+            });
+            open = None;
+        } else {
+            open = Some((first, sum));
+        }
     }
     // An accidental holds for the rest of the measure at its staff
     // position; elsewhere the key signature decides.
@@ -193,7 +252,8 @@ pub fn voice_events(
                 (!heads.is_empty()).then(|| Event::chord(heads, duration))
             }
         })
-        .collect()
+        .collect::<Option<Vec<Event>>>()
+        .and_then(|events| Voice::with_tuplets(events, length, tuplets).ok())
 }
 
 #[cfg(test)]
@@ -224,6 +284,29 @@ mod tests {
         let chosen = solve(&events, Rational::WHOLE).unwrap();
         assert_eq!(chosen[2], Rational::new(1, 8));
         assert_eq!(chosen[3], Rational::new(1, 4));
+    }
+
+    #[test]
+    fn three_eighths_too_many_become_a_triplet() {
+        let eighth_or_triplet = || notes(0, &[(1, 8, 0.0), (1, 12, 2.0)]);
+        let events = vec![
+            notes(0, &[(1, 4, 0.0)]),
+            notes(0, &[(1, 4, 0.0)]),
+            eighth_or_triplet(),
+            eighth_or_triplet(),
+            eighth_or_triplet(),
+            notes(0, &[(1, 4, 0.0)]),
+        ];
+        let voice = voice_events(&events, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
+        assert_eq!(
+            voice.tuplets(),
+            &[Tuplet {
+                first: 2,
+                last: 4,
+                actual: 3,
+                normal: 2
+            }]
+        );
     }
 
     #[test]
@@ -261,6 +344,7 @@ mod tests {
         )
         .unwrap();
         let alters: Vec<i8> = voice
+            .events()
             .iter()
             .map(|e| match e {
                 Event::Chord { notes, .. } => notes[0].pitch.alter(),

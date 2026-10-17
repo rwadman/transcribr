@@ -12,9 +12,24 @@ use crate::rests::{Rest, RestKind};
 /// a dot that was or wasn't seen.
 const OTHER_BEAMS: f64 = 1.5;
 const OTHER_DOT: f64 = 1.0;
+/// Cost of reading a note or rest as a triplet value: triplets are
+/// inferred only where the measure won't add up otherwise.
+const TRIPLET: f64 = 2.0;
+/// Costs near a printed triplet "3": the triplet reading becomes the
+/// likely one.
+const MARKED_TRIPLET: f64 = 0.2;
+const UNMARKED_UNDER_A_THREE: f64 = 2.0;
 
 /// Events in left-to-right order.
-pub fn staff_events(heads: &[Head], rests: &[Rest], sp: f64) -> Vec<RawEvent> {
+///
+/// A triplet "3" printed at `tuplet_marks` makes the three events
+/// nearest it cheap to read as triplets and costly to read otherwise.
+pub fn staff_events(
+    heads: &[Head],
+    rests: &[Rest],
+    tuplet_marks: &[f64],
+    sp: f64,
+) -> Vec<RawEvent> {
     let mut chords: Vec<Vec<&Head>> = Vec::new();
     for head in heads {
         let same = chords.iter_mut().find(|chord| {
@@ -65,6 +80,7 @@ pub fn staff_events(heads: &[Head], rests: &[Rest], sp: f64) -> Vec<RawEvent> {
                     );
                 }
             }
+            durations.extend(triplet(base, dotted));
             let positions = chord
                 .iter()
                 .map(|h| RawHead {
@@ -91,17 +107,40 @@ pub fn staff_events(heads: &[Head], rests: &[Rest], sp: f64) -> Vec<RawEvent> {
             RestKind::Sixteenth => (RawEventKind::Rest, Rational::SIXTEENTH),
             RestKind::ThirtySecond => (RawEventKind::Rest, Rational::new(1, 32)),
         };
-        events.push((
-            rest.x,
-            RawEvent {
-                kind,
-                durations: with_dots(base, rest.dotted),
-            },
-        ));
+        let mut durations = with_dots(base, rest.dotted);
+        if kind == RawEventKind::Rest {
+            durations.extend(triplet(base, rest.dotted));
+        }
+        events.push((rest.x, RawEvent { kind, durations }));
     }
 
     events.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for &mark in tuplet_marks {
+        let mut nearest: Vec<usize> = (0..events.len())
+            .filter(|&i| (events[i].0 - mark).abs() <= 4.0 * sp)
+            .collect();
+        nearest.sort_by(|&a, &b| {
+            (events[a].0 - mark)
+                .abs()
+                .total_cmp(&(events[b].0 - mark).abs())
+        });
+        for &i in nearest.iter().take(3) {
+            for (duration, cost) in &mut events[i].1.durations {
+                if duration.den() % 3 == 0 {
+                    *cost = MARKED_TRIPLET;
+                } else {
+                    *cost += UNMARKED_UNDER_A_THREE;
+                }
+            }
+        }
+    }
     events.into_iter().map(|(_, e)| e).collect()
+}
+
+/// The value as a triplet note (two thirds of it), for an undotted half
+/// note or shorter.
+fn triplet(base: Rational, dotted: bool) -> Option<(Rational, f64)> {
+    (!dotted && base <= Rational::HALF).then(|| (base.scaled(2, 3), TRIPLET))
 }
 
 /// The duration as read (dotted or not), then the other reading at a
@@ -144,7 +183,7 @@ mod tests {
             head(10.0, 2, 18, 0),
             head(40.0, 4, 48, 1),
         ];
-        let events = staff_events(&heads, &[], 12.0);
+        let events = staff_events(&heads, &[], &[], 12.0);
         assert_eq!(events.len(), 2);
         assert_eq!(
             events[0].kind,
@@ -162,7 +201,12 @@ mod tests {
             kind: RestKind::Quarter,
             dotted: true,
         };
-        let events = staff_events(&[head(10.0, 0, 18, 0), head(40.0, 0, 48, 0)], &[rest], 12.0);
+        let events = staff_events(
+            &[head(10.0, 0, 18, 0), head(40.0, 0, 48, 0)],
+            &[rest],
+            &[],
+            12.0,
+        );
         assert_eq!(events[1].kind, RawEventKind::Rest);
         assert_eq!(events[1].durations[0].0, Rational::new(3, 8));
     }

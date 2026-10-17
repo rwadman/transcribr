@@ -8,7 +8,7 @@ mod music;
 pub use music::{pitch_at, solve, RawEvent, RawEventKind, RawHead};
 
 use transcribr_ir::{
-    skeleton, Clef, ClefSign, Key, Measure, MeasureAttributes, PartBuilder, Score, Time, Voice,
+    skeleton, Clef, ClefSign, Key, Measure, MeasureAttributes, PartBuilder, Score, Time,
 };
 
 /// Everything recognized on one page, top to bottom.
@@ -162,11 +162,15 @@ pub fn sanitize(pages: &[RawPage]) -> Score {
                         let clef = clefs[part].unwrap_or_else(Clef::treble);
                         let key = keys[part].unwrap_or_else(Key::c_major);
                         music::voice_events(&r.events, length, clef, key)
-                            .and_then(|events| Voice::new(events, length).ok())
                     });
                 let mut first = match events {
-                    Some(Some(voice)) => Measure::new(attributes.clone(), vec![voice])
-                        .unwrap_or_else(|_| Measure::rest(length, attributes)),
+                    Some(Some(voice)) => {
+                        // Triplets are inferred from the rhythm alone, so
+                        // a measure that needed them is worth a look.
+                        flag |= !voice.tuplets().is_empty();
+                        Measure::new(attributes.clone(), vec![voice])
+                            .unwrap_or_else(|_| Measure::rest(length, attributes))
+                    }
                     Some(None) => {
                         flag = true;
                         Measure::rest(length, attributes)

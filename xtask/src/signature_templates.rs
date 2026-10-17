@@ -17,7 +17,8 @@ use anyhow::{bail, Context, Result};
 use image::GrayImage;
 use regex::Regex;
 use transcribr_ir::{
-    Event, Key, Measure, MeasureAttributes, PartBuilder, Rational, Score, Time, Voice,
+    Clef, Event, Key, Measure, MeasureAttributes, PartBuilder, Pitch, Rational, Score, Step, Time,
+    Tuplet, Voice,
 };
 use transcribr_omr::{
     read_header, shapes_in, time_halves, with_attachments, Sample, Shape, SignatureTemplates,
@@ -152,6 +153,13 @@ pub fn run(args: Args) -> Result<()> {
         )?;
     }
 
+    let tuplets_xml = work.join("tuplets.musicxml");
+    let verified = transcribr_musicxml::write_verified(&tuplet_score()?);
+    if verified.fell_back_to_skeleton {
+        bail!("tuplet score failed verification");
+    }
+    std::fs::write(&tuplets_xml, verified.musicxml)?;
+
     let mut samples: Vec<Sample> = Vec::new();
     let mut seen = HashSet::new();
     let mut pages = Vec::new();
@@ -181,6 +189,17 @@ pub fn run(args: Args) -> Result<()> {
                     out: vec![out("png"), out("svg")],
                 }
             })
+            .chain(std::iter::once(JobEntry {
+                input: tuplets_xml.display().to_string(),
+                out: vec![
+                    work.join(format!("{font}-tuplets.png"))
+                        .display()
+                        .to_string(),
+                    work.join(format!("{font}-tuplets.svg"))
+                        .display()
+                        .to_string(),
+                ],
+            }))
             .collect();
         println!(
             "rendering {} scores in {font} with {}",
@@ -217,6 +236,29 @@ pub fn run(args: Args) -> Result<()> {
                 }
             }
             pages.push((font, case, page));
+        }
+
+        // The tuplet numbers: SVG paths of class Tuplet (the brackets are
+        // short polylines).
+        let png = work.join(format!("{font}-tuplets-1.png"));
+        let svg = work.join(format!("{font}-tuplets-1.svg"));
+        if png.exists() && svg.exists() {
+            let page = Page::load(&png)?;
+            let svg = std::fs::read_to_string(&svg)?;
+            let scale = page.width as f64 / svg_width(&svg)?;
+            for (class, bbox, shape) in svg_elements(&svg, scale) {
+                if class != "Tuplet" || shape.len() <= 20 {
+                    continue;
+                }
+                if let Some(glyph) = page.union_in(bbox) {
+                    let sample = sample(Symbol::Tuplet3, &glyph, page.staff.staff_space);
+                    if seen.insert((sample.symbol.name(), sample.glyph.to_rows())) {
+                        samples.push(sample);
+                    }
+                }
+            }
+        } else {
+            eprintln!("  {font} tuplets: MuseScore wrote no page, skipped");
         }
     }
     samples.sort_by_key(|s| s.symbol.name());
@@ -325,6 +367,68 @@ fn case_score(case: &Case) -> Result<Score> {
         vec![Voice::new(rests, length)?],
     )?);
     let part = PartBuilder::new().finish("Signatures", measures)?;
+    Ok(Score::new(vec![part])?)
+}
+
+/// Triplets of every common kind, with stems up and down so the number
+/// appears above and below: eighths, quarters (bracketed), and a triplet
+/// starting with a rest.
+fn tuplet_score() -> Result<Score> {
+    let time = Time::new(4, 4)?;
+    let note = |step, octave, d: Rational| -> Result<Event> {
+        Ok(Event::note(Pitch::new(step, 0, octave)?, d))
+    };
+    let eighth = Rational::new(1, 12);
+    let quarter = Rational::new(1, 6);
+    let triplet = |first| Tuplet {
+        first,
+        last: first + 2,
+        actual: 3,
+        normal: 2,
+    };
+    let first = vec![
+        note(Step::G, 4, eighth)?,
+        note(Step::A, 4, eighth)?,
+        note(Step::B, 4, eighth)?,
+        note(Step::E, 5, quarter)?,
+        note(Step::F, 5, quarter)?,
+        note(Step::G, 5, quarter)?,
+        note(Step::D, 4, eighth)?,
+        note(Step::E, 4, eighth)?,
+        note(Step::F, 4, eighth)?,
+    ];
+    let second = vec![
+        Event::rest(eighth),
+        note(Step::A, 5, eighth)?,
+        note(Step::G, 5, eighth)?,
+        note(Step::C, 4, quarter)?,
+        note(Step::D, 4, quarter)?,
+        note(Step::E, 4, quarter)?,
+        Event::rest(Rational::QUARTER),
+    ];
+    let measures = vec![
+        Measure::new(
+            MeasureAttributes {
+                clef: Some(Clef::treble()),
+                key: Some(Key::c_major()),
+                time: Some(time),
+            },
+            vec![Voice::with_tuplets(
+                first,
+                Rational::WHOLE,
+                vec![triplet(0), triplet(3), triplet(6)],
+            )?],
+        )?,
+        Measure::new(
+            MeasureAttributes::default(),
+            vec![Voice::with_tuplets(
+                second,
+                Rational::WHOLE,
+                vec![triplet(0), triplet(3)],
+            )?],
+        )?,
+    ];
+    let part = PartBuilder::new().finish("Tuplets", measures)?;
     Ok(Score::new(vec![part])?)
 }
 
