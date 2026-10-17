@@ -7,6 +7,7 @@
 //! corruption: it scores zero but isn't a gate failure.
 
 mod compare;
+mod history;
 mod parse;
 
 use anyhow::{bail, Context, Result};
@@ -61,6 +62,10 @@ pub struct Args {
     /// anything less is a bug in the evaluation, not in transcribr.
     #[arg(long)]
     oracle: bool,
+    /// Save the summary to eval-results/ (committed to the repo) together with the
+    /// commit it measured. Needs a clean working tree.
+    #[arg(long)]
+    save: bool,
 }
 
 #[derive(Deserialize)]
@@ -124,7 +129,7 @@ struct RunResult {
     seconds: f64,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Summary {
     runs: usize,
     no_output: usize,
@@ -134,10 +139,23 @@ struct Summary {
     counts: Counts,
 }
 
+/// What was evaluated. Two reports are only compared if this matches.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct RunConfig {
+    recognizer: String,
+    split: String,
+    inputs: Vec<String>,
+    kind: Option<String>,
+    unit: Option<String>,
+    limit: Option<usize>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Report {
     recognizer: String,
     split: String,
+    #[serde(default)]
+    config: Option<RunConfig>,
     finished_unix: u64,
     summaries: BTreeMap<String, Summary>,
     runs: Vec<RunResult>,
@@ -162,6 +180,11 @@ pub fn run(args: Args) -> Result<()> {
     let manifest: Manifest = serde_json::from_slice(&std::fs::read(&manifest_path)?)
         .with_context(|| format!("reading {}", manifest_path.display()))?;
 
+    let commit = if args.save {
+        Some(history::clean_head(&workspace)?)
+    } else {
+        None
+    };
     let inputs = expand_inputs(&args.inputs)?;
     let mut jobs = collect_jobs(&root, &manifest, &args, &inputs);
     if let Some(n) = args.limit {
@@ -224,6 +247,14 @@ pub fn run(args: Args) -> Result<()> {
     let report = Report {
         recognizer: recognizer.into(),
         split: args.split.clone(),
+        config: Some(RunConfig {
+            recognizer: recognizer.into(),
+            split: args.split.clone(),
+            inputs: inputs.clone(),
+            kind: args.kind.clone(),
+            unit: args.unit.clone(),
+            limit: args.limit,
+        }),
         finished_unix: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs(),
@@ -236,11 +267,16 @@ pub fn run(args: Args) -> Result<()> {
     let latest = eval_dir.join(format!("latest-{recognizer}-{}.json", args.split));
     let previous: Option<Report> = std::fs::read(&latest)
         .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok());
+        .and_then(|b| serde_json::from_slice::<Report>(&b).ok())
+        .filter(|p| p.config.is_some() && p.config == report.config);
     print_report(&report, previous.as_ref());
     crate::util::write_json(&latest, &report)?;
     eprintln!("\nper-run details: {}", latest.display());
     eprintln!("predictions:     {}", pred_dir.display());
+    if let Some(commit) = &commit {
+        let saved = history::save(&workspace, commit, &report)?;
+        eprintln!("saved:           {}", saved.display());
+    }
 
     let corrupt: Vec<&RunResult> = report
         .runs
