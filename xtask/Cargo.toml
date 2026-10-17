@@ -20,7 +20,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 toml = "0.8"
+transcribr-input = { path = "../crates/transcribr-input" }
 transcribr-ir = { path = "../crates/transcribr-ir" }
 transcribr-musicxml = { path = "../crates/transcribr-musicxml" }
+transcribr-omr = { path = "../crates/transcribr-omr" }
 walkdir = "2"
 zip.workspace = true

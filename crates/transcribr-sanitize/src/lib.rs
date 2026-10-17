@@ -47,7 +47,7 @@ struct Expanded {
 ///
 /// Key and time are C major and 4/4 until signature recognition (M3).
 pub fn sanitize(pages: &[RawPage]) -> Score {
-    let time = Time::common();
+    let time = four_four();
     let length = time.measure_length();
     let systems: Vec<&RawSystem> = pages.iter().flat_map(|p| &p.systems).collect();
     let part_count = systems
@@ -124,6 +124,11 @@ pub fn sanitize(pages: &[RawPage]) -> Score {
         })
 }
 
+/// Plain 4/4 (not the "C" symbol) until time signatures are recognized.
+fn four_four() -> Time {
+    Time::new(4, 4).expect("4/4 is a valid time signature")
+}
+
 fn expand_staff(staff: &RawStaff, length: transcribr_ir::Rational) -> Expanded {
     let mut measures = Vec::new();
     for raw in &staff.measures {
@@ -147,7 +152,7 @@ fn expand_staff(staff: &RawStaff, length: transcribr_ir::Rational) -> Expanded {
 
 /// Rebuilds a measure rest with new attributes, keeping its layout marks.
 fn with_attributes(measure: &Measure, attributes: MeasureAttributes) -> Measure {
-    let length = Time::common().measure_length();
+    let length = four_four().measure_length();
     let mut rebuilt = Measure::rest(length, attributes);
     if measure.new_system() {
         rebuilt = rebuilt.with_new_system();

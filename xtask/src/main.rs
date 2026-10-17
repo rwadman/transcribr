@@ -2,6 +2,7 @@
 
 mod corpus;
 mod degrade;
+mod digit_templates;
 mod eval;
 mod mscz;
 mod musescore;
@@ -27,11 +28,15 @@ enum Cmd {
     /// Run transcribr over the corpus, compare each output with its ground truth,
     /// and fail if any output is corrupt.
     Eval(eval::Args),
+    /// Regenerate the digit templates for multi-bar rest counts by rendering known
+    /// counts with MuseScore (writes crates/transcribr-omr/src/digit_templates.txt).
+    DigitTemplates(digit_templates::Args),
 }
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().cmd {
         Cmd::Corpus(args) => corpus::run(args),
         Cmd::Eval(args) => eval::run(args),
+        Cmd::DigitTemplates(args) => digit_templates::run(args),
     }
 }

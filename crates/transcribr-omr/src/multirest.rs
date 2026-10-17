@@ -1,0 +1,183 @@
+//! Multi-bar rests: the H-shaped bar across the middle of the staff, and
+//! the count engraved above it. The count is critical — if it's wrong,
+//! every later measure is shifted — so a count that can't be read
+//! confidently is flagged rather than trusted.
+
+use image::{GenericImageView, GrayImage, Luma};
+use imageproc::region_labelling::{connected_components, Connectivity};
+
+use crate::digits::{DigitTemplates, Glyph};
+use crate::staff::Staff;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiRest {
+    /// The count read above the bar; `None` if no digits were found.
+    pub count: Option<u32>,
+    /// Every digit matched its template clearly.
+    pub confident: bool,
+    /// The normalized digit glyphs, left to right (used to build the
+    /// templates themselves).
+    pub digits: Vec<Glyph>,
+}
+
+/// The thick horizontal bar of a multi-bar rest in columns `x0..=x1`,
+/// as an inclusive column range. `clean` must have staff lines removed:
+/// the bar is found as a long run on the middle line's row, which is
+/// only ink there where something crosses the line.
+pub(crate) fn find_bar(clean: &GrayImage, staff: &Staff, x0: u32, x1: u32) -> Option<(u32, u32)> {
+    let sp = staff.staff_space;
+    let y = staff.line_ys[2].round() as u32;
+    let from = x0 + (sp / 2.0) as u32;
+    let to = x1
+        .saturating_sub((sp / 2.0) as u32)
+        .min(clean.width().saturating_sub(1));
+    if y >= clean.height() || from >= to {
+        return None;
+    }
+
+    let mut best: Option<(u32, u32)> = None;
+    let mut run: Option<(u32, u32)> = None;
+    for x in from..=to {
+        if clean.get_pixel(x, y)[0] != 0 {
+            continue;
+        }
+        run = match run {
+            Some((start, last)) if x - last <= 3 => Some((start, x)),
+            _ => Some((x, x)),
+        };
+        let current = run.unwrap();
+        if best.is_none_or(|(a, b)| current.1 - current.0 > b - a) {
+            best = Some(current);
+        }
+    }
+    let (a, b) = best?;
+    if ((b - a + 1) as f64) < 2.0 * sp {
+        return None;
+    }
+
+    let thick_enough = [0.25, 0.5, 0.75].iter().all(|frac| {
+        let x = a + ((b - a) as f64 * frac) as u32;
+        let thickness = vertical_extent(clean, x, y);
+        thickness as f64 >= 0.3 * sp && thickness as f64 <= 1.5 * sp
+    });
+    thick_enough.then_some((a, b))
+}
+
+/// Contiguous ink rows through `(x, y)`.
+fn vertical_extent(image: &GrayImage, x: u32, y: u32) -> u32 {
+    let ink = |yy: u32| image.get_pixel(x, yy)[0] == 0;
+    if !ink(y) {
+        return 0;
+    }
+    let mut top = y;
+    while top > 0 && ink(top - 1) {
+        top -= 1;
+    }
+    let mut bottom = y;
+    while bottom + 1 < image.height() && ink(bottom + 1) {
+        bottom += 1;
+    }
+    bottom - top + 1
+}
+
+/// The digit glyphs engraved above a multi-bar rest's bar, left to right:
+/// connected shapes one to three and a half spaces tall, centered over
+/// the bar, and sharing one baseline band.
+pub(crate) fn count_glyphs(binary: &GrayImage, staff: &Staff, bar: (u32, u32)) -> Vec<Glyph> {
+    let sp = staff.staff_space;
+    let y0 = (staff.top() - 4.0 * sp).max(0.0) as u32;
+    let y1 = (staff.top() - 0.3 * sp).max(0.0) as u32;
+    let x0 = bar.0.saturating_sub(sp as u32);
+    let x1 = (bar.1 + sp as u32).min(binary.width().saturating_sub(1));
+    if y1 <= y0 || x1 <= x0 {
+        return Vec::new();
+    }
+    let crop = binary.view(x0, y0, x1 - x0 + 1, y1 - y0 + 1).to_image();
+    let labels = connected_components(&crop, Connectivity::Eight, Luma([255u8]));
+
+    #[derive(Clone, Copy)]
+    struct Bounds {
+        x0: u32,
+        y0: u32,
+        x1: u32,
+        y1: u32,
+    }
+    let mut bounds: Vec<Option<Bounds>> = Vec::new();
+    for (x, y, label) in labels.enumerate_pixels() {
+        let label = label[0] as usize;
+        if label == 0 {
+            continue;
+        }
+        if bounds.len() <= label {
+            bounds.resize(label + 1, None);
+        }
+        let b = bounds[label].get_or_insert(Bounds {
+            x0: x,
+            y0: y,
+            x1: x,
+            y1: y,
+        });
+        b.x0 = b.x0.min(x);
+        b.y0 = b.y0.min(y);
+        b.x1 = b.x1.max(x);
+        b.y1 = b.y1.max(y);
+    }
+
+    let (bar_left, bar_right) = ((bar.0 - x0) as f64, (bar.1 - x0) as f64);
+    let mut shapes: Vec<(usize, Bounds)> = bounds
+        .iter()
+        .enumerate()
+        .filter_map(|(label, b)| b.map(|b| (label, b)))
+        .filter(|(_, b)| {
+            let height = (b.y1 - b.y0 + 1) as f64;
+            let center = (b.x0 + b.x1) as f64 / 2.0;
+            (1.0 * sp..=3.5 * sp).contains(&height) && (bar_left..=bar_right).contains(&center)
+        })
+        .collect();
+
+    let Some(&(_, tallest)) = shapes.iter().max_by_key(|(_, b)| b.y1 - b.y0) else {
+        return Vec::new();
+    };
+    shapes.retain(|(_, b)| {
+        let overlap = b.y1.min(tallest.y1) as i64 - b.y0.max(tallest.y0) as i64 + 1;
+        let height = (b.y1 - b.y0 + 1).min(tallest.y1 - tallest.y0 + 1) as i64;
+        overlap * 2 >= height
+    });
+    shapes.sort_by_key(|(_, b)| b.x0);
+
+    shapes
+        .into_iter()
+        .map(|(label, b)| {
+            let glyph = GrayImage::from_fn(b.x1 - b.x0 + 1, b.y1 - b.y0 + 1, |x, y| {
+                let own = labels.get_pixel(b.x0 + x, b.y0 + y)[0] as usize == label;
+                Luma([if own { 0 } else { 255 }])
+            });
+            Glyph::from_crop(&glyph)
+        })
+        .collect()
+}
+
+/// Reads the count from its digit glyphs. A count below 2 isn't a
+/// multi-bar rest (MuseScore numbers single rest measures "1" when
+/// multi-bar rests are on), so it is reported as unreadable.
+pub(crate) fn read_count(templates: &DigitTemplates, digits: Vec<Glyph>) -> MultiRest {
+    let readings: Vec<_> = digits.iter().map(|g| templates.classify(g)).collect();
+    let count =
+        if !readings.is_empty() && readings.len() <= 3 && readings.iter().all(Option::is_some) {
+            readings
+                .iter()
+                .flatten()
+                .try_fold(0u32, |acc, r| {
+                    acc.checked_mul(10)?.checked_add(r.digit as u32)
+                })
+                .filter(|&n| n >= 2)
+        } else {
+            None
+        };
+    let confident = count.is_some() && readings.iter().flatten().all(|r| r.is_confident());
+    MultiRest {
+        count,
+        confident,
+        digits,
+    }
+}

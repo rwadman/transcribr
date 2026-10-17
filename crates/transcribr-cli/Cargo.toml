@@ -12,6 +12,7 @@ transcribr-ir = { path = "../transcribr-ir" }
 transcribr-musicxml = { path = "../transcribr-musicxml" }
 transcribr-input = { path = "../transcribr-input" }
 transcribr-omr = { path = "../transcribr-omr" }
+transcribr-sanitize = { path = "../transcribr-sanitize" }
 clap.workspace = true
 thiserror.workspace = true
 image.workspace = true
