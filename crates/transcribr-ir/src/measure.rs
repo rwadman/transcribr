@@ -186,6 +186,19 @@ impl Measure {
     pub fn voices(&self) -> &[Voice] {
         &self.voices
     }
+
+    /// The measure's length (every voice sums to it, so the first voice's
+    /// total).
+    pub fn length(&self) -> Rational {
+        self.voices
+            .first()
+            .map(|v| {
+                v.events()
+                    .iter()
+                    .fold(Rational::ZERO, |acc, e| acc + e.duration())
+            })
+            .unwrap_or(Rational::ZERO)
+    }
 }
 
 #[cfg(test)]

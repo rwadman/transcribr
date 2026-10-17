@@ -6,10 +6,17 @@ mod debug;
 mod digits;
 mod layout;
 mod multirest;
+mod signatures;
 mod staff;
 
 pub use debug::draw_layout_overlay;
 pub use digits::{DigitReading, DigitTemplates, Glyph, GLYPH_HEIGHT, GLYPH_WIDTH};
-pub use layout::{analyze_page, Barline, MeasureBox, PageLayout, StaffLayout, SystemLayout};
+pub use layout::{
+    analyze_page, remove_staff_lines, Barline, MeasureBox, PageLayout, StaffLayout, SystemLayout,
+};
 pub use multirest::MultiRest;
+pub use signatures::{
+    read_header, shapes_in, time_halves, with_attachments, HeaderReading, Sample, Shape,
+    SignatureTemplates, Symbol,
+};
 pub use staff::{detect_staves, Staff};

@@ -3,15 +3,35 @@
 //! skeleton fallback.
 
 use proptest::prelude::*;
-use transcribr_sanitize::{sanitize, RawMeasure, RawPage, RawStaff, RawSystem};
+use transcribr_sanitize::{sanitize, RawClef, RawMeasure, RawPage, RawStaff, RawSystem};
 
+fn arb_clef() -> impl Strategy<Value = RawClef> {
+    prop_oneof![
+        Just(RawClef::Treble),
+        Just(RawClef::Treble8vb),
+        Just(RawClef::Bass),
+        Just(RawClef::Bass8vb),
+        Just(RawClef::Percussion),
+    ]
+}
+
+/// Measures with arbitrary, often unrepresentable signatures: keys past
+/// seven accidentals, beat types that aren't powers of two, zero beats.
 fn arb_measure() -> impl Strategy<Value = RawMeasure> {
-    (prop::option::weighted(0.2, 0u32..40), any::<bool>()).prop_map(|(multi_rest, uncertain)| {
-        RawMeasure {
+    (
+        prop::option::weighted(0.2, 0u32..40),
+        any::<bool>(),
+        prop::option::weighted(0.3, arb_clef()),
+        prop::option::weighted(0.3, -10i8..=10),
+        prop::option::weighted(0.3, (0u32..300, 0u32..40)),
+    )
+        .prop_map(|(multi_rest, uncertain, clef, key, time)| RawMeasure {
             multi_rest,
             uncertain,
-        }
-    })
+            clef,
+            key,
+            time,
+        })
 }
 
 fn arb_page() -> impl Strategy<Value = RawPage> {

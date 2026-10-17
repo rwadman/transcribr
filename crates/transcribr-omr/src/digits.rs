@@ -67,7 +67,7 @@ impl Glyph {
     }
 
     /// Intersection over union of the ink pixels.
-    fn similarity(&self, other: &Glyph) -> f64 {
+    pub(crate) fn similarity(&self, other: &Glyph) -> f64 {
         let mut both = 0;
         let mut either = 0;
         for (&a, &b) in self.bits.iter().zip(&other.bits) {

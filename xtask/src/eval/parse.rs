@@ -202,7 +202,11 @@ fn update_signatures(attributes: Node, signatures: &mut [Signature]) {
         match el.tag_name().name() {
             "clef" => {
                 let sign = child_text(el, "sign").unwrap_or("G").to_string();
-                let line = child_num::<i8>(el, "line").unwrap_or(0);
+                // A percussion clef's line is optional and means nothing.
+                let line = match sign.as_str() {
+                    "percussion" => 0,
+                    _ => child_num::<i8>(el, "line").unwrap_or(0),
+                };
                 let octave = child_num::<i8>(el, "clef-octave-change").unwrap_or(0);
                 for i in staves(el) {
                     signatures[i].clef = Some((sign.clone(), line, octave));

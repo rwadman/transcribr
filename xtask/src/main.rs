@@ -9,6 +9,7 @@ mod mscz;
 mod musescore;
 mod musicxml;
 mod pdf;
+mod signature_templates;
 mod util;
 
 use clap::{Parser, Subcommand};
@@ -35,6 +36,10 @@ enum Cmd {
     /// Regenerate the digit templates for multi-bar rest counts by rendering known
     /// counts with MuseScore (writes crates/transcribr-omr/src/digit_templates.txt).
     DigitTemplates(digit_templates::Args),
+    /// Regenerate the templates for clefs, key signatures and time signatures by
+    /// rendering known ones with MuseScore (writes
+    /// crates/transcribr-omr/src/signature_templates.txt).
+    SignatureTemplates(signature_templates::Args),
 }
 
 fn main() -> anyhow::Result<()> {
@@ -43,5 +48,6 @@ fn main() -> anyhow::Result<()> {
         Cmd::Eval(args) => eval::run(args),
         Cmd::Labels(args) => labels::run(args),
         Cmd::DigitTemplates(args) => digit_templates::run(args),
+        Cmd::SignatureTemplates(args) => signature_templates::run(args),
     }
 }
