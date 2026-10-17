@@ -11,7 +11,8 @@ use transcribr_ir::{skeleton, Key, Time};
 #[command(name = "transcribr")]
 struct Cli {
     /// Input files to transcribe (PDFs or images), read as consecutive
-    /// pages in the order given. Mutually exclusive with `--empty`.
+    /// pages in the order given. Recognition currently covers layout
+    /// only: parts, systems and measures, every measure a rest.
     inputs: Vec<PathBuf>,
 
     /// Make an empty skeleton score instead of transcribing a file, shaped
@@ -20,9 +21,7 @@ struct Cli {
     empty: Option<String>,
 
     /// Where to write the MusicXML (or .mxl, if `--mxl` is set). Required
-    /// with `--empty`; with an input file, full transcription isn't
-    /// implemented yet, so this is only useful together with
-    /// `--debug-dir`.
+    /// unless only `--debug-dir` output is wanted.
     #[arg(short, long)]
     output: Option<PathBuf>,
 
@@ -30,8 +29,8 @@ struct Cli {
     #[arg(long)]
     mxl: bool,
 
-    /// Write a debug overlay PNG per input page per pipeline stage (for
-    /// now: detected staff lines) into this directory.
+    /// Write a debug overlay PNG per input page (staff lines, barlines,
+    /// systems, measures) into this directory.
     #[arg(long, value_name = "DIR")]
     debug_dir: Option<PathBuf>,
 }
@@ -42,10 +41,8 @@ enum CliError {
     BadEmptyShape(String),
     #[error(transparent)]
     Score(#[from] transcribr_ir::ScoreError),
-    #[error("--output is required with --empty")]
+    #[error("--output is required (or --debug-dir, for overlays only)")]
     MissingOutput,
-    #[error("full transcription is not implemented yet; use --debug-dir to see the pipeline so far, or --empty for a skeleton score")]
-    TranscriptionNotImplemented,
     #[error("no input file and no --empty given")]
     NoInput,
     #[error(transparent)]
@@ -92,10 +89,25 @@ fn run(cli: Cli) -> Result<(), CliError> {
         return Err(CliError::NoInput);
     }
 
-    run_pipeline_so_far(&cli.inputs, cli.debug_dir.as_deref())?;
-
-    if cli.output.is_some() {
-        return Err(CliError::TranscriptionNotImplemented);
+    if cli.output.is_none() && cli.debug_dir.is_none() {
+        return Err(CliError::MissingOutput);
+    }
+    let raw_pages = recognize(&cli.inputs, cli.debug_dir.as_deref())?;
+    if let Some(output) = &cli.output {
+        let score = transcribr_sanitize::sanitize(&raw_pages);
+        write_score(&score, output, cli.mxl)?;
+        let flagged = score
+            .parts()
+            .iter()
+            .flat_map(|p| p.measures())
+            .filter(|m| m.flagged())
+            .count();
+        eprintln!(
+            "wrote {} part(s), {} measure(s); {} measure(s) flagged for review",
+            score.parts().len(),
+            score.measure_count(),
+            flagged
+        );
     }
     Ok(())
 }
@@ -122,13 +134,12 @@ fn write_score(score: &transcribr_ir::Score, output: &PathBuf, mxl: bool) -> Res
     Ok(())
 }
 
-/// Runs load → preprocess → staff detection (PLAN.md §3 stages 1–3, the
-/// only ones implemented so far) and, if `debug_dir` is set, writes an
-/// overlay PNG of the detected staff lines for each page.
-fn run_pipeline_so_far(
+/// Load → preprocess → layout (PLAN.md §3 stages 1–5) for every page,
+/// writing an overlay per page if `debug_dir` is set.
+fn recognize(
     inputs: &[PathBuf],
     debug_dir: Option<&std::path::Path>,
-) -> Result<(), CliError> {
+) -> Result<Vec<transcribr_sanitize::RawPage>, CliError> {
     if let Some(dir) = debug_dir {
         std::fs::create_dir_all(dir).map_err(|source| CliError::Io {
             path: dir.to_path_buf(),
@@ -140,30 +151,35 @@ fn run_pipeline_so_far(
     for input in inputs {
         pages.extend(transcribr_input::load_pages(input)?);
     }
+    let mut raw_pages = Vec::with_capacity(pages.len());
     for (page_index, page) in pages.iter().enumerate() {
         let binary = transcribr_input::preprocess::binarize_sauvola(&page.gray, 25, 0.2);
         let (deskewed, angle) = transcribr_input::preprocess::deskew(&binary);
         let denoised = transcribr_input::preprocess::denoise(&deskewed);
-        let staves = transcribr_omr::detect_staves(&denoised);
+        let layout = transcribr_omr::analyze_page(&denoised);
 
+        let measures: usize = layout.systems.iter().map(|s| s.measures.len()).sum();
         eprintln!(
-            "page {}: {:.0} dpi, deskewed {:.2} degrees, {} staff(s) found",
+            "page {}: {:.0} dpi, deskewed {:.2} degrees, {} staves in {} system(s), {} measure(s)",
             page_index + 1,
             page.dpi,
             angle,
-            staves.len()
+            layout.staves.len(),
+            layout.systems.len(),
+            measures
         );
 
         if let Some(dir) = debug_dir {
-            let overlay = transcribr_omr::draw_debug_overlay(&denoised, &staves);
-            let path = dir.join(format!("page-{}-staves.png", page_index + 1));
+            let overlay = transcribr_omr::draw_layout_overlay(&denoised, &layout);
+            let path = dir.join(format!("page-{}-layout.png", page_index + 1));
             overlay.save(&path).map_err(|source| CliError::Io {
                 path: path.clone(),
                 source: std::io::Error::other(source.to_string()),
             })?;
         }
+        raw_pages.push(layout.to_raw_page());
     }
-    Ok(())
+    Ok(raw_pages)
 }
 
 fn main() -> ExitCode {

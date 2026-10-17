@@ -1,0 +1,11 @@
+[package]
+name = "transcribr-sanitize"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+transcribr-ir = { path = "../transcribr-ir" }
+
+[dev-dependencies]
+proptest.workspace = true
+transcribr-musicxml = { path = "../transcribr-musicxml" }

@@ -2341,6 +2341,7 @@ dependencies = [
  "transcribr-ir",
  "transcribr-musicxml",
  "transcribr-omr",
+ "transcribr-sanitize",
 ]
 
 [[package]]
@@ -2378,6 +2379,16 @@ version = "0.1.0"
 dependencies = [
  "image",
  "imageproc 0.27.0",
+ "transcribr-sanitize",
+]
+
+[[package]]
+name = "transcribr-sanitize"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "transcribr-ir",
+ "transcribr-musicxml",
 ]
 
 [[package]]
@@ -2688,8 +2699,10 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "toml",
+ "transcribr-input",
  "transcribr-ir",
  "transcribr-musicxml",
+ "transcribr-omr",
  "walkdir",
  "zip",
 ]

@@ -92,7 +92,23 @@ fn write_measure(
     measure_start.push_attribute(("number", (measure_index + 1).to_string().as_str()));
     w.write_event(Event::Start(measure_start))?;
 
-    write_attributes(w, measure.attributes(), measure_index, divisions)?;
+    if measure.new_system() && measure_index > 0 {
+        let mut print = BytesStart::new("print");
+        print.push_attribute(("new-system", "yes"));
+        w.write_event(Event::Empty(print))?;
+    }
+
+    write_attributes(
+        w,
+        measure.attributes(),
+        measure.multi_rest(),
+        measure_index,
+        divisions,
+    )?;
+
+    if measure.flagged() {
+        write_flag(w)?;
+    }
 
     for (voice_index, voice) in measure.voices().iter().enumerate() {
         let voice_number = (voice_index + 1).to_string();
@@ -143,11 +159,17 @@ fn measure_voice_length(measure: &Measure) -> transcribr_ir::Rational {
 fn write_attributes(
     w: &mut XmlWriter<Cursor<Vec<u8>>>,
     attrs: &MeasureAttributes,
+    multi_rest: Option<u32>,
     measure_index: usize,
     divisions: i64,
 ) -> Result<(), WriteError> {
     let is_first = measure_index == 0;
-    if !is_first && attrs.clef.is_none() && attrs.key.is_none() && attrs.time.is_none() {
+    if !is_first
+        && attrs.clef.is_none()
+        && attrs.key.is_none()
+        && attrs.time.is_none()
+        && multi_rest.is_none()
+    {
         return Ok(());
     }
 
@@ -166,8 +188,34 @@ fn write_attributes(
     if is_first || attrs.clef.is_some() {
         write_clef(w, attrs.clef.unwrap_or_else(Clef::treble))?;
     }
+    if let Some(count) = multi_rest {
+        w.write_event(Event::Start(BytesStart::new("measure-style")))?;
+        write_text_element(w, "multiple-rest", &count.to_string())?;
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new(
+            "measure-style",
+        )))?;
+    }
 
     w.write_event(Event::End(quick_xml::events::BytesEnd::new("attributes")))?;
+    Ok(())
+}
+
+/// The "look here" marker for an uncertain measure: a small red "?"
+/// above the staff, which the user deletes once they've checked it.
+fn write_flag(w: &mut XmlWriter<Cursor<Vec<u8>>>) -> Result<(), WriteError> {
+    let mut direction = BytesStart::new("direction");
+    direction.push_attribute(("placement", "above"));
+    w.write_event(Event::Start(direction))?;
+    w.write_event(Event::Start(BytesStart::new("direction-type")))?;
+    let mut words = BytesStart::new("words");
+    words.push_attribute(("color", "#E0301E"));
+    w.write_event(Event::Start(words))?;
+    w.write_event(Event::Text(BytesText::new("?")))?;
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new("words")))?;
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new(
+        "direction-type",
+    )))?;
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new("direction")))?;
     Ok(())
 }
 

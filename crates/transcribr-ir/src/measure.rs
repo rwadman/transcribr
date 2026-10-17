@@ -99,6 +99,9 @@ pub enum MeasureError {
 pub struct Measure {
     attributes: MeasureAttributes,
     voices: Vec<Voice>,
+    new_system: bool,
+    multi_rest: Option<u32>,
+    flagged: bool,
 }
 
 impl Measure {
@@ -111,7 +114,13 @@ impl Measure {
         if voices.is_empty() {
             return Err(MeasureError::NoVoices);
         }
-        Ok(Measure { attributes, voices })
+        Ok(Measure {
+            attributes,
+            voices,
+            new_system: false,
+            multi_rest: None,
+            flagged: false,
+        })
     }
 
     /// A single-voice measure containing one measure rest — the
@@ -123,7 +132,51 @@ impl Measure {
         Measure {
             attributes,
             voices: vec![voice],
+            new_system: false,
+            multi_rest: None,
+            flagged: false,
         }
+    }
+
+    /// Marks this measure as the first of a new system (line of music).
+    pub fn with_new_system(mut self) -> Self {
+        self.new_system = true;
+        self
+    }
+
+    /// Marks this measure as the start of a multi-bar rest spanning
+    /// `count` measures (this one included). Whether the following
+    /// `count - 1` measures exist and are all measure rests is checked
+    /// by [`crate::PartBuilder::finish`], since it needs the whole part.
+    pub fn with_multi_rest(mut self, count: u32) -> Self {
+        self.multi_rest = Some(count);
+        self
+    }
+
+    /// Marks this measure as uncertain, so the user can see where to
+    /// look (written as a small "?" above the staff).
+    pub fn with_flag(mut self) -> Self {
+        self.flagged = true;
+        self
+    }
+
+    pub fn new_system(&self) -> bool {
+        self.new_system
+    }
+
+    pub fn multi_rest(&self) -> Option<u32> {
+        self.multi_rest
+    }
+
+    pub fn flagged(&self) -> bool {
+        self.flagged
+    }
+
+    /// `true` if every voice is a single rest filling the measure.
+    pub fn is_measure_rest(&self) -> bool {
+        self.voices
+            .iter()
+            .all(|v| v.events().len() == 1 && matches!(v.events()[0], Event::Rest { .. }))
     }
 
     pub fn attributes(&self) -> &MeasureAttributes {

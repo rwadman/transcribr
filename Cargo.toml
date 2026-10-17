@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/transcribr-ir",
     "crates/transcribr-musicxml",
+    "crates/transcribr-sanitize",
     "crates/transcribr-input",
     "crates/transcribr-omr",
     "crates/transcribr-cli",
