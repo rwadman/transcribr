@@ -598,19 +598,21 @@ impl Page {
                 "KeySig" if bbox.x0 >= second_x => known.find(shape).unwrap_or(Symbol::Natural),
                 _ => continue,
             };
-            // A clef is classified as its biggest piece plus an octave
-            // "8" below; an accidental as all its pieces (recognition
-            // rejoins a flat cut in two by line removal).
-            let shape = match symbol {
-                Symbol::Clef(_) => self.largest_shape_in(*bbox),
-                _ => self.union_in(*bbox),
+            // A clef is classified both as its biggest piece plus an
+            // octave "8" below and as all its pieces together (staff-line
+            // removal can split it either way); an accidental as all its
+            // pieces (recognition rejoins a flat cut in two).
+            let shapes = match symbol {
+                Symbol::Clef(_) => vec![self.largest_shape_in(*bbox), self.union_in(*bbox)],
+                _ => vec![self.union_in(*bbox)],
             };
-            // A measure rest is a whole-rest block, except in 4/2 (a
-            // breve rest, taller).
-            let breve = symbol == Symbol::RestBlock
-                && shape.as_ref().is_some_and(|s| s.height() as f64 > 0.9 * sp);
-            if let (Some(shape), false) = (shape, breve) {
-                samples.push(sample(symbol, &shape, sp));
+            for shape in shapes.into_iter().flatten() {
+                // A measure rest is a whole-rest block, except in 4/2 (a
+                // breve rest, taller).
+                let breve = symbol == Symbol::RestBlock && shape.height() as f64 > 0.9 * sp;
+                if !breve {
+                    samples.push(sample(symbol, &shape, sp));
+                }
             }
         }
 

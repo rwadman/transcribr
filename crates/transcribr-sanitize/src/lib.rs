@@ -89,8 +89,21 @@ pub fn sanitize(pages: &[RawPage]) -> Score {
         .max(1);
 
     let mut parts: Vec<Vec<Measure>> = vec![Vec::new(); part_count];
-    let mut clefs: Vec<Option<Clef>> = vec![None; part_count];
-    let mut keys: Vec<Option<Key>> = vec![None; part_count];
+    // Each part starts in the first clef and key read for it anywhere: if
+    // the first system start was unreadable, its notes are still pitched
+    // in the clef that part is in, not in a default.
+    let first_read = |part: usize| {
+        let raws = systems
+            .iter()
+            .filter_map(|s| s.staves.get(part))
+            .flat_map(|s| &s.measures);
+        let clef = raws.clone().find_map(|r| r.clef).map(RawClef::to_clef);
+        let key = raws.filter_map(|r| r.key).find_map(|k| Key::new(k).ok());
+        (clef, key)
+    };
+    let initial: Vec<(Option<Clef>, Option<Key>)> = (0..part_count).map(first_read).collect();
+    let mut clefs: Vec<Option<Clef>> = initial.iter().map(|i| i.0).collect();
+    let mut keys: Vec<Option<Key>> = initial.iter().map(|i| i.1).collect();
     let mut time: Option<Time> = None;
 
     for (system_index, system) in systems.iter().enumerate() {
@@ -214,18 +227,8 @@ pub fn sanitize(pages: &[RawPage]) -> Score {
         .map(|(index, mut measures)| {
             let given = measures[0].attributes().clone();
             let attributes = MeasureAttributes {
-                clef: Some(
-                    given
-                        .clef
-                        .or_else(|| measures.iter().find_map(|m| m.attributes().clef))
-                        .unwrap_or_else(Clef::treble),
-                ),
-                key: Some(
-                    given
-                        .key
-                        .or_else(|| measures.iter().find_map(|m| m.attributes().key))
-                        .unwrap_or_else(Key::c_major),
-                ),
+                clef: Some(given.clef.or(initial[index].0).unwrap_or_else(Clef::treble)),
+                key: Some(given.key.or(initial[index].1).unwrap_or_else(Key::c_major)),
                 time: Some(given.time.unwrap_or_else(four_four)),
             };
             measures[0] = with_attributes(&measures[0], attributes);
@@ -381,6 +384,44 @@ mod tests {
         assert!(measures[3].attributes().clef.is_none());
         assert!(measures[3].attributes().key.is_none());
         assert_eq!(measures[3].length(), Rational::new(3, 4));
+    }
+
+    #[test]
+    fn notes_before_the_first_readable_clef_use_that_clef() {
+        let note = RawMeasure {
+            events: vec![RawEvent {
+                kind: RawEventKind::Notes(vec![RawHead::plain(0)]),
+                durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
+            }],
+            ..Default::default()
+        };
+        let page = RawPage {
+            systems: vec![
+                RawSystem {
+                    staves: vec![RawStaff {
+                        measures: vec![note.clone()],
+                    }],
+                },
+                RawSystem {
+                    staves: vec![RawStaff {
+                        measures: vec![RawMeasure {
+                            clef: Some(RawClef::Bass),
+                            ..note
+                        }],
+                    }],
+                },
+            ],
+        };
+        let score = sanitize(&[page]);
+        let first = &score.parts()[0].measures()[0];
+        assert_eq!(first.attributes().clef, Some(Clef::bass()));
+        match &first.voices()[0].events()[0] {
+            transcribr_ir::Event::Chord { notes, .. } => {
+                // The bottom line of the bass staff is G2.
+                assert_eq!(notes[0].pitch.octave(), 2);
+            }
+            other => panic!("expected a note, got {other:?}"),
+        }
     }
 
     #[test]
