@@ -4,7 +4,7 @@ use std::io::Cursor;
 use thiserror::Error;
 
 use transcribr_ir::{
-    Clef, ClefSign, Key, Measure, MeasureAttributes, Score, Time, TimeSymbol, Tuplet,
+    Clef, ClefSign, Key, Measure, MeasureAttributes, Score, Time, TimeSymbol, Transpose, Tuplet,
 };
 
 use crate::divisions::{divisions_for, event_ticks};
@@ -54,7 +54,7 @@ pub fn write_musicxml(score: &Score) -> Result<String, WriteError> {
         w.write_event(Event::Start(part_start))?;
 
         for (measure_index, measure) in part.measures().iter().enumerate() {
-            write_measure(&mut w, measure, measure_index, divisions)?;
+            write_measure(&mut w, measure, measure_index, divisions, part.transpose())?;
         }
 
         w.write_event(Event::End(quick_xml::events::BytesEnd::new("part")))?;
@@ -89,6 +89,7 @@ fn write_measure(
     measure: &Measure,
     measure_index: usize,
     divisions: i64,
+    transpose: Option<Transpose>,
 ) -> Result<(), WriteError> {
     let mut measure_start = BytesStart::new("measure");
     measure_start.push_attribute(("number", (measure_index + 1).to_string().as_str()));
@@ -106,6 +107,7 @@ fn write_measure(
         measure.multi_rest(),
         measure_index,
         divisions,
+        transpose,
     )?;
 
     if measure.flagged() {
@@ -167,6 +169,7 @@ fn write_attributes(
     multi_rest: Option<u32>,
     measure_index: usize,
     divisions: i64,
+    transpose: Option<Transpose>,
 ) -> Result<(), WriteError> {
     let is_first = measure_index == 0;
     if !is_first
@@ -192,6 +195,15 @@ fn write_attributes(
     }
     if is_first || attrs.clef.is_some() {
         write_clef(w, attrs.clef.unwrap_or_else(Clef::treble))?;
+    }
+    if let (true, Some(t)) = (is_first, transpose) {
+        w.write_event(Event::Start(BytesStart::new("transpose")))?;
+        write_text_element(w, "diatonic", &t.diatonic.to_string())?;
+        write_text_element(w, "chromatic", &t.chromatic.to_string())?;
+        if t.octave_change != 0 {
+            write_text_element(w, "octave-change", &t.octave_change.to_string())?;
+        }
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new("transpose")))?;
     }
     if let Some(count) = multi_rest {
         w.write_event(Event::Start(BytesStart::new("measure-style")))?;

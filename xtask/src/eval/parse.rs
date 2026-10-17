@@ -14,6 +14,9 @@ pub struct Doc {
 #[derive(Debug, Default)]
 pub struct Staff {
     pub measures: Vec<Measure>,
+    /// Semitones from written to sounding pitch (the part's first
+    /// `<transpose>`, octaves included); 0 for a concert-pitch part.
+    pub transpose: i32,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -103,7 +106,19 @@ fn parse_part(part: Node) -> Result<Vec<Staff>> {
         .max()
         .unwrap_or(1)
         .max(1);
-    let mut staves: Vec<Staff> = (0..staff_count).map(|_| Staff::default()).collect();
+    let transpose = part
+        .descendants()
+        .find(|n| n.has_tag_name("transpose"))
+        .map_or(0, |t| {
+            child_num::<i32>(t, "chromatic").unwrap_or(0)
+                + 12 * child_num::<i32>(t, "octave-change").unwrap_or(0)
+        });
+    let mut staves: Vec<Staff> = (0..staff_count)
+        .map(|_| Staff {
+            transpose,
+            ..Default::default()
+        })
+        .collect();
     let mut divisions: i64 = 1;
     let mut signatures: Vec<Signature> = vec![Signature::default(); staff_count];
 

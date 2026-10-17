@@ -49,6 +49,12 @@ pub struct Counts {
     pub pred_ties: usize,
     #[serde(default)]
     pub matched_ties: usize,
+    /// Staves paired with a truth staff, and of those, how many have the
+    /// truth's transposition.
+    #[serde(default)]
+    pub paired_staves: usize,
+    #[serde(default)]
+    pub matched_transpose: usize,
 }
 
 impl Counts {
@@ -78,6 +84,8 @@ impl Counts {
         self.truth_ties += o.truth_ties;
         self.pred_ties += o.pred_ties;
         self.matched_ties += o.matched_ties;
+        self.paired_staves += o.paired_staves;
+        self.matched_transpose += o.matched_transpose;
         self.matched_time += o.matched_time;
     }
 }
@@ -99,6 +107,10 @@ pub fn compare(truth: &Doc, pred: &Doc) -> Counts {
     };
     let empty = Vec::new();
     for (ti, pi) in pair_staves(truth, pred) {
+        if let (Some(t), Some(p)) = (ti, pi) {
+            c.paired_staves += 1;
+            c.matched_transpose += (truth.staves[t].transpose == pred.staves[p].transpose) as usize;
+        }
         let t = ti.map_or(&empty, |i| &truth.staves[i].measures);
         let p = pi.map_or(&empty, |i| &pred.staves[i].measures);
         compare_staff(t, p, &mut c);
@@ -321,7 +333,10 @@ mod tests {
 
     fn doc(measures: Vec<Measure>) -> Doc {
         Doc {
-            staves: vec![Staff { measures }],
+            staves: vec![Staff {
+                measures,
+                transpose: 0,
+            }],
         }
     }
 
@@ -347,6 +362,7 @@ mod tests {
     #[test]
     fn a_hidden_staff_does_not_shift_the_staves_below_it() {
         let staff = |clef: &str, line: i8| Staff {
+            transpose: 0,
             measures: (0..4)
                 .map(|_| Measure {
                     signature: super::super::parse::Signature {

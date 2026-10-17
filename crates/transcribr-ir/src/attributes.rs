@@ -186,6 +186,17 @@ impl Time {
     }
 }
 
+/// How a transposing instrument's written notes sound (MusicXML
+/// `<transpose>`): `diatonic` steps and `chromatic` semitones within an
+/// octave, plus `octave_change` octaves, from written to sounding. A
+/// B♭ tenor saxophone sounds a major ninth lower: -1, -2 and -1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transpose {
+    pub diatonic: i8,
+    pub chromatic: i8,
+    pub octave_change: i8,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

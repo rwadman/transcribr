@@ -1,3 +1,5 @@
+mod instrument;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -12,8 +14,8 @@ use transcribr_ir::{skeleton, Key, Time};
 struct Cli {
     /// Input files to transcribe (PDFs or images), read as consecutive
     /// pages in the order given. Recognition covers layout, clefs, keys,
-    /// time signatures, and single-voice notes and rests (no accidentals,
-    /// ties or tuplets yet).
+    /// time signatures, notes and rests in up to two voices, accidentals,
+    /// ties and triplets.
     inputs: Vec<PathBuf>,
 
     /// Make an empty skeleton score instead of transcribing a file, shaped
@@ -34,6 +36,13 @@ struct Cli {
     /// systems, measures) into this directory.
     #[arg(long, value_name = "DIR")]
     debug_dir: Option<PathBuf>,
+
+    /// The instrument a single-part input is for, e.g. "tenor sax" or
+    /// "trumpet" (English or Swedish), so a transposing part sounds at
+    /// the right pitch. Guessed from the input's file or folder name if
+    /// not given.
+    #[arg(long, value_name = "NAME")]
+    instrument: Option<String>,
 }
 
 #[derive(Error, Debug)]
@@ -46,6 +55,8 @@ enum CliError {
     MissingOutput,
     #[error("no input file and no --empty given")]
     NoInput,
+    #[error("unknown instrument {0:?} (try e.g. \"alto sax\", \"trumpet\" or \"bass\")")]
+    UnknownInstrument(String),
     #[error(transparent)]
     Input(#[from] transcribr_input::InputError),
     #[error("io error writing {path}: {source}")]
@@ -93,9 +104,29 @@ fn run(cli: Cli) -> Result<(), CliError> {
     if cli.output.is_none() && cli.debug_dir.is_none() {
         return Err(CliError::MissingOutput);
     }
+    let instrument = match &cli.instrument {
+        Some(name) => {
+            Some(instrument::parse(name).ok_or_else(|| CliError::UnknownInstrument(name.clone()))?)
+        }
+        None => instrument::guess(&cli.inputs[0]),
+    };
     let raw_pages = recognize(&cli.inputs, cli.debug_dir.as_deref())?;
     if let Some(output) = &cli.output {
-        let score = transcribr_sanitize::sanitize(&raw_pages);
+        let mut score = transcribr_sanitize::sanitize(&raw_pages);
+        // A full score's parts would each need their own name; only a
+        // single part is named after the file.
+        // A part in the octave-down treble clef is a tenor voice, not a
+        // tenor saxophone: no wind part is written that way.
+        let in_8vb = score.parts()[0].measures()[0]
+            .attributes()
+            .clef
+            .is_some_and(|c| c.octave_change() != 0);
+        let instrument =
+            instrument.filter(|i| cli.instrument.is_some() || !(in_8vb && i.transpose.is_some()));
+        if let (Some(instrument), 1) = (instrument, score.parts().len()) {
+            score = score.with_instrument(0, instrument.name, instrument.transpose);
+            eprintln!("instrument: {}", instrument.name);
+        }
         write_score(&score, output, cli.mxl)?;
         let flagged = score
             .parts()
