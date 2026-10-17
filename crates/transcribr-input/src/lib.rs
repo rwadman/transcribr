@@ -31,21 +31,12 @@ pub enum InputError {
     Image(#[from] image::ImageError),
     #[error("failed to parse PDF: {0}")]
     Pdf(String),
-    #[error(
-        "page {page} has no embedded raster image; it is a vector page, \
-         and rendering vector PDF pages is not implemented yet"
-    )]
-    NoEmbeddedImage { page: u32 },
-    #[error("page {page} image uses an unsupported encoding: {detail}")]
-    UnsupportedImageEncoding { page: u32, detail: String },
 }
 
 /// Loads every page of `path` as a grayscale raster image.
 ///
-/// Image files (PNG/JPEG/TIFF/BMP) load directly. PDFs are handled by
-/// extracting each page's embedded raster image (scanned PDFs); a PDF page
-/// with no embedded image is a vector page and is reported as such, since
-/// rendering vector pages needs a PDF rendering engine we don't have yet.
+/// Image files (PNG/JPEG/TIFF/BMP) load directly. PDF pages are rasterized,
+/// whether they hold vector music or a scan (including 1-bit JBIG2/CCITT).
 pub fn load_pages(path: &Path) -> Result<Vec<PageImage>, InputError> {
     let extension = path
         .extension()
@@ -64,53 +55,78 @@ pub fn load_pages(path: &Path) -> Result<Vec<PageImage>, InputError> {
     }
 }
 
+/// Scans are rendered at their own resolution (within these bounds), so the
+/// rasterizer doesn't resample them; vector pages at [`DEFAULT_DPI`].
+const MIN_SCAN_DPI: f64 = 150.0;
+const MAX_SCAN_DPI: f64 = 600.0;
+
 fn load_pdf(path: &Path) -> Result<Vec<PageImage>, InputError> {
-    let doc = lopdf::Document::load(path).map_err(|e| InputError::Pdf(e.to_string()))?;
-    let mut pages = Vec::new();
-    for (page_num, page_id) in doc.get_pages() {
-        let page_images = doc
-            .get_page_images(page_id)
-            .map_err(|e| InputError::Pdf(e.to_string()))?;
-        let Some(pdf_image) = page_images.into_iter().next() else {
-            return Err(InputError::NoEmbeddedImage { page: page_num });
-        };
-        let gray = decode_pdf_image(&pdf_image, page_num)?;
-        let dpi = page_dpi(&doc, page_id, pdf_image.width as f64).unwrap_or(DEFAULT_DPI);
-        pages.push(PageImage { gray, dpi });
+    let data = std::fs::read(path).map_err(|source| InputError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let scan_dpis = scan_dpis(&data);
+    let pdf = hayro::hayro_syntax::Pdf::new(data).map_err(|e| InputError::Pdf(format!("{e:?}")))?;
+    let cache = hayro::RenderCache::new();
+    let interpreter = hayro::hayro_interpret::InterpreterSettings {
+        render_annotations: false,
+        ..Default::default()
+    };
+    let pages = pdf.pages();
+    if pages.is_empty() {
+        return Err(InputError::Pdf("the PDF has no pages".into()));
     }
-    Ok(pages)
+    let mut out = Vec::with_capacity(pages.len());
+    for (index, page) in pages.iter().enumerate() {
+        let dpi = scan_dpis
+            .get(index)
+            .copied()
+            .flatten()
+            .map_or(DEFAULT_DPI, |d| d.clamp(MIN_SCAN_DPI, MAX_SCAN_DPI));
+        let scale = (dpi / 72.0) as f32;
+        let pixmap = hayro::render(
+            page,
+            &cache,
+            &interpreter,
+            &hayro::RenderSettings::default(),
+            &hayro::PixmapSettings {
+                x_scale: scale,
+                y_scale: scale,
+                bg_color: hayro::vello_cpu::color::palette::css::WHITE,
+            },
+        );
+        out.push(PageImage {
+            gray: pixmap_to_gray(&pixmap),
+            dpi,
+        });
+    }
+    Ok(out)
 }
 
-fn decode_pdf_image(
-    image: &lopdf::xobject::PdfImage,
-    page_num: u32,
-) -> Result<GrayImage, InputError> {
-    let filters = image.filters.clone().unwrap_or_default();
+fn pixmap_to_gray(pixmap: &hayro::vello_cpu::Pixmap) -> GrayImage {
+    // The background is opaque white, so premultiplied RGB is plain RGB.
+    let luma = pixmap
+        .data()
+        .iter()
+        .map(|p| ((p.r as u32 * 299 + p.g as u32 * 587 + p.b as u32 * 114) / 1000) as u8)
+        .collect();
+    GrayImage::from_raw(pixmap.width() as u32, pixmap.height() as u32, luma)
+        .expect("pixmap has width * height pixels")
+}
 
-    if filters.iter().any(|f| f == "DCTDecode") {
-        return Ok(image::load_from_memory(image.content)?.to_luma8());
-    }
-
-    let width = image.width.max(0) as u32;
-    let height = image.height.max(0) as u32;
-    let bits_per_component = image.bits_per_component.unwrap_or(8);
-    if bits_per_component == 8 {
-        let pixel_count = width as usize * height as usize;
-        if image.content.len() == pixel_count {
-            if let Some(gray) = GrayImage::from_raw(width, height, image.content.to_vec()) {
-                return Ok(gray);
-            }
-        } else if image.content.len() == pixel_count * 3 {
-            if let Some(rgb) = image::RgbImage::from_raw(width, height, image.content.to_vec()) {
-                return Ok(image::DynamicImage::ImageRgb8(rgb).to_luma8());
-            }
-        }
-    }
-
-    Err(InputError::UnsupportedImageEncoding {
-        page: page_num,
-        detail: format!("filters={filters:?}, bits_per_component={bits_per_component}"),
-    })
+/// For each page, the resolution of its embedded scan, or `None` for a vector page.
+/// Only a hint: if lopdf can't read the file, every page renders at the default.
+fn scan_dpis(data: &[u8]) -> Vec<Option<f64>> {
+    let Ok(doc) = lopdf::Document::load_mem(data) else {
+        return Vec::new();
+    };
+    doc.get_pages()
+        .into_values()
+        .map(|page_id| {
+            let image = doc.get_page_images(page_id).ok()?.into_iter().next()?;
+            page_dpi(&doc, page_id, image.width as f64)
+        })
+        .collect()
 }
 
 fn page_dpi(doc: &lopdf::Document, page_id: (u32, u16), image_width_px: f64) -> Option<f64> {

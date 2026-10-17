@@ -3,7 +3,6 @@
 //! (black), background is `255` (white).
 
 use image::{GrayImage, Luma};
-use imageproc::filter::median_filter;
 use imageproc::geometric_transformations::{rotate_about_center, Border, Interpolation};
 
 /// Adaptive binarization via Sauvola's method: a pixel is ink if it is
@@ -127,10 +126,35 @@ fn row_projection_peakiness(image: &GrayImage) -> f64 {
     variance_sum
 }
 
-/// Removes isolated speckle noise with a small median filter, without
+/// Removes isolated speckle noise with a 3×3 median filter, without
 /// erasing staff lines or stems (both wider than the filter radius).
+///
+/// Expects a binary image. There the median is a vote — a pixel is ink if
+/// at least 5 of the 9 pixels around it are — which is much cheaper than a
+/// general median. Edges are padded by repeating the border pixels, as
+/// `imageproc`'s median filter does.
 pub fn denoise(image: &GrayImage) -> GrayImage {
-    median_filter(image, 1, 1)
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    if w == 0 || h == 0 {
+        return image.clone();
+    }
+    let ink: Vec<u8> = image.as_raw().iter().map(|&v| (v == 0) as u8).collect();
+    let mut column_sums = vec![0u8; w];
+    let mut out = vec![255u8; w * h];
+    for y in 0..h {
+        let rows = [y.saturating_sub(1), y, (y + 1).min(h - 1)];
+        for (x, sum) in column_sums.iter_mut().enumerate() {
+            *sum = rows.iter().map(|&r| ink[r * w + x]).sum();
+        }
+        for x in 0..w {
+            let votes =
+                column_sums[x.saturating_sub(1)] + column_sums[x] + column_sums[(x + 1).min(w - 1)];
+            if votes >= 5 {
+                out[y * w + x] = 0;
+            }
+        }
+    }
+    GrayImage::from_raw(w as u32, h as u32, out).expect("buffer is w * h")
 }
 
 #[cfg(test)]
@@ -174,6 +198,24 @@ mod tests {
         }
         let (_, angle) = deskew(&image);
         assert!(angle.abs() < 0.2, "expected ~0 degrees, got {angle}");
+    }
+
+    #[test]
+    fn denoise_matches_a_true_median_on_binary_images() {
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        for (width, height) in [(1, 1), (1, 7), (9, 1), (37, 23)] {
+            let image = GrayImage::from_fn(width, height, |_, _| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                Luma([if state.is_multiple_of(3) { 0 } else { 255 }])
+            });
+            assert_eq!(
+                denoise(&image),
+                imageproc::filter::median_filter(&image, 1, 1),
+                "{width}x{height}"
+            );
+        }
     }
 
     #[test]
