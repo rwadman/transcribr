@@ -40,8 +40,17 @@ fn arb_event() -> impl Strategy<Value = RawEvent> {
         (0u32..6).prop_map(|k| Rational::new(1, 1 << k)),
         (1i64..8, 1i64..17).prop_map(|(n, d)| Rational::new(n, d)),
     ];
-    (kind, prop::collection::vec((duration, 0.0f64..3.0), 1..4))
-        .prop_map(|(kind, durations)| RawEvent { kind, durations })
+    let voice = prop_oneof![Just(None), Just(Some(1u8)), Just(Some(2u8))];
+    (
+        kind,
+        prop::collection::vec((duration, 0.0f64..3.0), 1..4),
+        voice,
+    )
+        .prop_map(|(kind, durations, voice)| RawEvent {
+            kind,
+            durations,
+            voice,
+        })
 }
 
 /// Measures with arbitrary, often unrepresentable signatures: keys past

@@ -5,7 +5,7 @@
 
 mod music;
 
-pub use music::{pitch_at, solve, RawEvent, RawEventKind, RawHead};
+pub use music::{measure_voices, pitch_at, solve, RawEvent, RawEventKind, RawHead};
 
 use transcribr_ir::{
     skeleton, Clef, ClefSign, Key, Measure, MeasureAttributes, PartBuilder, Score, Time,
@@ -174,14 +174,14 @@ pub fn sanitize(pages: &[RawPage]) -> Score {
                     .map(|r| {
                         let clef = clefs[part].unwrap_or_else(Clef::treble);
                         let key = keys[part].unwrap_or_else(Key::c_major);
-                        music::voice_events(&r.events, length, clef, key)
+                        music::measure_voices(&r.events, length, clef, key)
                     });
                 let mut first = match events {
-                    Some(Some(voice)) => {
+                    Some(Some((voices, uncertain))) => {
                         // Triplets are inferred from the rhythm alone, so
                         // a measure that needed them is worth a look.
-                        flag |= !voice.tuplets().is_empty();
-                        Measure::new(attributes.clone(), vec![voice])
+                        flag |= uncertain || voices.iter().any(|v| !v.tuplets().is_empty());
+                        Measure::new(attributes.clone(), voices)
                             .unwrap_or_else(|_| Measure::rest(length, attributes))
                     }
                     Some(None) => {
@@ -392,6 +392,7 @@ mod tests {
             events: vec![RawEvent {
                 kind: RawEventKind::Notes(vec![RawHead::plain(0)]),
                 durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
+                voice: None,
             }],
             ..Default::default()
         };

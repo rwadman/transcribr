@@ -20,15 +20,25 @@ const TRIPLET: f64 = 2.0;
 const MARKED_TRIPLET: f64 = 0.2;
 const UNMARKED_UNDER_A_THREE: f64 = 2.0;
 
+/// How far (in staff positions) a rest must sit from its usual height to
+/// be read as raised or lowered for a second voice.
+const DISPLACED: f64 = 2.0;
+/// Chords this close (in staff spaces) with stems opposite ways sound
+/// together: the staff has two voices.
+const TOGETHER: f64 = 0.75;
+
 /// Events in left-to-right order.
 ///
 /// A triplet "3" printed at `tuplet_marks` makes the three events
 /// nearest it cheap to read as triplets and costly to read otherwise.
+/// `middle_y` is the staff's middle line, for telling raised and lowered
+/// rests (a second voice) from ones in their usual place.
 pub fn staff_events(
     heads: &[Head],
     rests: &[Rest],
     tuplet_marks: &[f64],
     sp: f64,
+    middle_y: f64,
 ) -> Vec<RawEvent> {
     let mut chords: Vec<Vec<&Head>> = Vec::new();
     for head in heads {
@@ -45,6 +55,52 @@ pub fn staff_events(
             None => chords.push(vec![head]),
         }
     }
+
+    // Stem directions, and whether chords stemmed opposite ways sound
+    // together anywhere (two voices).
+    let stems: Vec<(f64, Option<bool>)> = chords
+        .iter()
+        .map(|chord| {
+            let x = chord.iter().map(|h| h.x).fold(f64::INFINITY, f64::min);
+            (x, chord[0].stem.map(|s| s.up))
+        })
+        .collect();
+    let two_voices = stems.iter().any(|&(xa, a)| {
+        a == Some(true)
+            && stems
+                .iter()
+                .any(|&(xb, b)| b == Some(false) && (xa - xb).abs() < TOGETHER * sp)
+    });
+    // Rests above or below their usual place.
+    let rest_voices: Vec<Option<u8>> = rests
+        .iter()
+        .map(|rest| {
+            let usual = match rest.kind {
+                RestKind::Whole => 1.5,
+                RestKind::Half => 0.5,
+                _ => 0.0,
+            };
+            let offset = (middle_y - rest.y) / (sp / 2.0) - usual;
+            if offset >= DISPLACED {
+                Some(1)
+            } else if offset <= -DISPLACED {
+                Some(2)
+            } else {
+                None
+            }
+        })
+        .collect();
+    // Without stems sounding together, notes go against the displaced
+    // rests: under a raised rest, or over a lowered one.
+    let note_voice = |up: Option<bool>| {
+        if two_voices {
+            up.map(|up| if up { 1 } else { 2 })
+        } else if rest_voices.contains(&Some(1)) && !rest_voices.contains(&Some(2)) {
+            Some(2)
+        } else {
+            None
+        }
+    };
 
     let mut events: Vec<(f64, RawEvent)> = chords
         .into_iter()
@@ -93,12 +149,13 @@ pub fn staff_events(
                 RawEvent {
                     kind: RawEventKind::Notes(positions),
                     durations,
+                    voice: note_voice(first.stem.map(|s| s.up)),
                 },
             )
         })
         .collect();
 
-    for rest in rests {
+    for (rest, voice) in rests.iter().zip(rest_voices.iter().copied()) {
         let (kind, base) = match rest.kind {
             RestKind::Whole => (RawEventKind::MeasureRest, Rational::WHOLE),
             RestKind::Half => (RawEventKind::Rest, Rational::HALF),
@@ -111,7 +168,14 @@ pub fn staff_events(
         if kind == RawEventKind::Rest {
             durations.extend(triplet(base, rest.dotted));
         }
-        events.push((rest.x, RawEvent { kind, durations }));
+        events.push((
+            rest.x,
+            RawEvent {
+                kind,
+                durations,
+                voice,
+            },
+        ));
     }
 
     events.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -183,7 +247,7 @@ mod tests {
             head(10.0, 2, 18, 0),
             head(40.0, 4, 48, 1),
         ];
-        let events = staff_events(&heads, &[], &[], 12.0);
+        let events = staff_events(&heads, &[], &[], 12.0, 0.0);
         assert_eq!(events.len(), 2);
         assert_eq!(
             events[0].kind,
@@ -206,8 +270,40 @@ mod tests {
             &[rest],
             &[],
             12.0,
+            0.0,
         );
         assert_eq!(events[1].kind, RawEventKind::Rest);
         assert_eq!(events[1].durations[0].0, Rational::new(3, 8));
+    }
+
+    #[test]
+    fn opposite_stems_together_give_voice_hints() {
+        let mut down = head(10.0, 0, 9, 0);
+        down.stem = Some(Stem {
+            x: 9,
+            end_y: 0,
+            up: false,
+        });
+        let lowered = Rest {
+            x: 40.0,
+            y: 30.0,
+            kind: RestKind::Quarter,
+            dotted: false,
+        };
+        let events = staff_events(&[head(10.0, 6, 18, 0), down], &[lowered], &[], 12.0, 0.0);
+        let voices: Vec<_> = events.iter().map(|e| e.voice).collect();
+        assert_eq!(voices, [Some(1), Some(2), Some(2)]);
+    }
+
+    #[test]
+    fn a_single_melody_has_no_voice_hints() {
+        let mut down = head(40.0, 8, 39, 0);
+        down.stem = Some(Stem {
+            x: 39,
+            end_y: 0,
+            up: false,
+        });
+        let events = staff_events(&[head(10.0, 0, 18, 0), down], &[], &[], 12.0, 0.0);
+        assert!(events.iter().all(|e| e.voice.is_none()));
     }
 }
