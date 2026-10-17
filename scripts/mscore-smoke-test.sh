@@ -6,7 +6,7 @@
 # been observed to abort (exit 134) *after* writing its output file, even
 # for MusicXML MuseScore exported itself. So this script instead checks,
 # in order: (1) the .mscz was actually written, (2) converting it back to
-# MusicXML exits cleanly, and (3) the measure/note/rest counts match what
+# MusicXML exits cleanly, and (3) the measure/note/rest/tie counts match what
 # we started with.
 #
 # Usage: mscore-smoke-test.sh input.musicxml [path-to-mscore-binary]
@@ -56,6 +56,8 @@ notes_before="$(count '<note[ >]' "$INPUT")"
 notes_after="$(count '<note[ >]' "$BACK")"
 rests_before="$(count '<rest[ />]' "$INPUT")"
 rests_after="$(count '<rest[ />]' "$BACK")"
+ties_before="$(count '<tie type="start"' "$INPUT")"
+ties_after="$(count '<tie type="start"' "$BACK")"
 
 ok=1
 if [ "$measures_before" != "$measures_after" ]; then
@@ -70,9 +72,13 @@ if [ "$rests_before" != "$rests_after" ]; then
     echo "FAIL: $INPUT — rest count changed across the round trip: $rests_before -> $rests_after" >&2
     ok=0
 fi
+if [ "$ties_before" != "$ties_after" ]; then
+    echo "FAIL: $INPUT — tie count changed across the round trip: $ties_before -> $ties_after" >&2
+    ok=0
+fi
 
 if [ "$ok" -eq 1 ]; then
-    echo "OK: $INPUT ($measures_before measures, $notes_before notes, $rests_before rests)"
+    echo "OK: $INPUT ($measures_before measures, $notes_before notes, $rests_before rests, $ties_before ties)"
     exit 0
 fi
 exit 1

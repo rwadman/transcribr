@@ -31,16 +31,12 @@ jobs:
       - name: cargo test
         run: cargo test --workspace
 
-  mscore-smoke-test:
-    name: MuseScore round-trip (best-effort)
+  output-gates:
+    name: MusicXML XSD + MuseScore 4 round trip
     runs-on: ubuntu-latest
-    # Best-effort for now: Ubuntu's apt package is MuseScore 3, not the
-    # MuseScore 4.7.5 this was verified against locally (PLAN.md §5 notes
-    # real behavior differences between MuseScore versions). This still
-    # catches gross corruption — a measure/note/rest count mismatch, or no
-    # output file at all — without blocking merges on a MuseScore-3-only
-    # quirk until a MuseScore 4 CLI is available in CI.
-    continue-on-error: true
+    env:
+      MUSESCORE_VERSION: 4.7.5
+      MUSESCORE_APPIMAGE: MuseScore-Studio-4.7.5.260831071-x86_64.AppImage
     steps:
       - uses: actions/checkout@v4
 
@@ -49,16 +45,43 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install MuseScore 3 (provides the `mscore3` CLI)
-        run: sudo apt-get update && sudo apt-get install -y musescore3 xvfb
+      - name: Install xmllint and MuseScore's runtime libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxml2-utils xvfb libegl1 libopengl0 libgl1 \
+            libnss3 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xinerama0 libxcb-xkb1 libasound2t64 libpulse0 libjack-jackd2-0
 
-      - name: Build transcribr
-        run: cargo build -p transcribr-cli
+      - name: Generate sample scores
+        run: |
+          cargo run -q -p transcribr-musicxml --example samples -- samples 200
+          cargo run -q -p transcribr-cli -- --empty 3x16 -o samples/skeleton.musicxml
 
-      - name: Generate a skeleton score
-        run: ./target/debug/transcribr --empty 3x16 -o /tmp/skeleton.musicxml
+      - name: Validate against the MusicXML 4.0 XSD
+        run: ./scripts/validate-xsd.sh samples/*.musicxml
 
-      - name: Run the MuseScore smoke test
+      - uses: actions/cache@v4
+        with:
+          path: ~/musescore
+          key: musescore-${{ env.MUSESCORE_VERSION }}
+
+      - name: Get MuseScore ${{ env.MUSESCORE_VERSION }}
+        run: |
+          if [ ! -x ~/musescore/squashfs-root/AppRun ]; then
+            mkdir -p ~/musescore && cd ~/musescore
+            curl -sfL --retry 3 -o ms.AppImage \
+              "https://github.com/musescore/MuseScore/releases/download/v${MUSESCORE_VERSION}/${MUSESCORE_APPIMAGE}"
+            chmod +x ms.AppImage
+            ./ms.AppImage --appimage-extract > /dev/null
+            rm ms.AppImage
+          fi
+          xvfb-run -a ~/musescore/squashfs-root/AppRun --version
+
+      - name: Round-trip samples through MuseScore
         env:
-          MSCORE_BIN: mscore3
-        run: xvfb-run -a ./scripts/mscore-smoke-test.sh /tmp/skeleton.musicxml
+          MSCORE_BIN: /home/runner/musescore/squashfs-root/AppRun
+        run: |
+          for f in samples/skeleton.musicxml $(ls samples/sample-*.musicxml | head -20); do
+            xvfb-run -a ./scripts/mscore-smoke-test.sh "$f"
+          done
