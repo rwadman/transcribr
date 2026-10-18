@@ -169,7 +169,15 @@ fn write_measure(
         } else {
             &[]
         };
+        let directions = if voice_index == 0 {
+            measure.directions()
+        } else {
+            &[]
+        };
         if is_full_measure {
+            for d in directions {
+                write_direction(w, d, duration_ticks(d.offset, divisions))?;
+            }
             for h in harmonies {
                 write_harmony(w, h, duration_ticks(h.offset, divisions))?;
             }
@@ -179,6 +187,12 @@ fn write_measure(
             for (event_index, event) in voice.events().iter().enumerate() {
                 let end = onset + event.duration();
                 let last = event_index + 1 == voice.events().len();
+                for d in directions
+                    .iter()
+                    .filter(|d| d.offset >= onset && (d.offset < end || last))
+                {
+                    write_direction(w, d, duration_ticks(d.offset - onset, divisions))?;
+                }
                 for h in harmonies
                     .iter()
                     .filter(|h| h.offset >= onset && (h.offset < end || last))
@@ -337,6 +351,90 @@ fn write_attributes(
     }
 
     w.write_event(Event::End(quick_xml::events::BytesEnd::new("attributes")))?;
+    Ok(())
+}
+
+/// The dynamics MusicXML has an element for.
+const DYNAMICS: &[&str] = &[
+    "p", "pp", "ppp", "pppp", "ppppp", "pppppp", "f", "ff", "fff", "ffff", "fffff", "ffffff", "mp",
+    "mf", "sf", "sfp", "sfpp", "fp", "rf", "rfz", "sfz", "sffz", "fz", "n", "pf", "sfzp",
+];
+
+/// A dynamic, hairpin, rehearsal mark, tempo mark or text, `offset`
+/// ticks after the current position.
+fn write_direction(
+    w: &mut XmlWriter<Cursor<Vec<u8>>>,
+    direction: &transcribr_ir::Direction,
+    offset: i64,
+) -> Result<(), WriteError> {
+    use transcribr_ir::DirectionKind;
+    let mut start = BytesStart::new("direction");
+    start.push_attribute(("placement", if direction.below { "below" } else { "above" }));
+    w.write_event(Event::Start(start))?;
+    w.write_event(Event::Start(BytesStart::new("direction-type")))?;
+    let mut tempo: Option<f64> = None;
+    match &direction.kind {
+        DirectionKind::Dynamic(marking) => {
+            w.write_event(Event::Start(BytesStart::new("dynamics")))?;
+            if DYNAMICS.contains(&marking.as_str()) {
+                w.write_event(Event::Empty(BytesStart::new(marking.as_str())))?;
+            } else {
+                write_text_element(w, "other-dynamics", marking)?;
+            }
+            w.write_event(Event::End(quick_xml::events::BytesEnd::new("dynamics")))?;
+        }
+        DirectionKind::WedgeStart { crescendo } => {
+            let mut wedge = BytesStart::new("wedge");
+            wedge.push_attribute((
+                "type",
+                if *crescendo {
+                    "crescendo"
+                } else {
+                    "diminuendo"
+                },
+            ));
+            wedge.push_attribute(("number", "1"));
+            w.write_event(Event::Empty(wedge))?;
+        }
+        DirectionKind::WedgeStop => {
+            let mut wedge = BytesStart::new("wedge");
+            wedge.push_attribute(("type", "stop"));
+            wedge.push_attribute(("number", "1"));
+            w.write_event(Event::Empty(wedge))?;
+        }
+        DirectionKind::Rehearsal(text) => write_text_element(w, "rehearsal", text)?,
+        DirectionKind::Tempo {
+            beat,
+            dotted,
+            per_minute,
+        } => {
+            let unit = crate::note_type::type_and_dots(*beat).map_or("quarter", |(name, _)| name);
+            w.write_event(Event::Start(BytesStart::new("metronome")))?;
+            write_text_element(w, "beat-unit", unit)?;
+            if *dotted {
+                w.write_event(Event::Empty(BytesStart::new("beat-unit-dot")))?;
+            }
+            write_text_element(w, "per-minute", &per_minute.to_string())?;
+            w.write_event(Event::End(quick_xml::events::BytesEnd::new("metronome")))?;
+            // Quarter notes a minute, for playback.
+            let beat_quarters = beat.num() as f64 * 4.0 / beat.den() as f64;
+            tempo = Some(*per_minute as f64 * beat_quarters * if *dotted { 1.5 } else { 1.0 });
+        }
+        DirectionKind::Words(text) => write_text_element(w, "words", text)?,
+    }
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new(
+        "direction-type",
+    )))?;
+    if offset != 0 {
+        write_text_element(w, "offset", &offset.to_string())?;
+    }
+    if let Some(tempo) = tempo.filter(|t| *t > 0.0) {
+        let mut sound = BytesStart::new("sound");
+        let value = format!("{}", (tempo * 100.0).round() / 100.0);
+        sound.push_attribute(("tempo", value.as_str()));
+        w.write_event(Event::Empty(sound))?;
+    }
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new("direction")))?;
     Ok(())
 }
 

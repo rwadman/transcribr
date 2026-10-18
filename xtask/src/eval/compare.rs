@@ -81,6 +81,26 @@ pub struct Counts {
     pub pred_structure: usize,
     #[serde(default)]
     pub matched_structure: usize,
+    /// Dynamics and hairpins; rehearsal and tempo marks; other text.
+    #[serde(default)]
+    pub markings: [Tally; 3],
+}
+
+/// Truth, predicted and matched counts of one kind of item.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tally {
+    pub truth: usize,
+    pub pred: usize,
+    pub matched: usize,
+}
+
+/// Which of [`Counts::markings`] an item counts in.
+fn marking_class(item: &str) -> usize {
+    match item.split(':').next() {
+        Some("dyn" | "wedge") => 0,
+        Some("reh" | "tempo") => 1,
+        _ => 2,
+    }
 }
 
 /// Unmatched truth notes by the likeliest reason, checked in this order.
@@ -151,6 +171,11 @@ impl Counts {
         self.truth_structure += o.truth_structure;
         self.pred_structure += o.pred_structure;
         self.matched_structure += o.matched_structure;
+        for (a, b) in self.markings.iter_mut().zip(o.markings) {
+            a.truth += b.truth;
+            a.pred += b.pred;
+            a.matched += b.matched;
+        }
         self.matched_time += o.matched_time;
     }
 }
@@ -235,10 +260,16 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
         count_truth(m, c);
         c.truth_chords += m.chords.len();
         c.truth_structure += m.structure.len();
+        for item in &m.markings {
+            c.markings[marking_class(item)].truth += 1;
+        }
     }
     for m in pred {
         c.pred_chords += m.chords.len();
         c.pred_structure += m.structure.len();
+        for item in &m.markings {
+            c.markings[marking_class(item)].pred += 1;
+        }
         for e in &m.events {
             match e.kind {
                 Kind::Rest => c.pred_rests += 1,
@@ -289,6 +320,13 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
         explain_misses(t, p, &pairs, c);
         c.matched_chords += matched_chords(&t.chords, &p.chords, true);
         c.matched_chord_roots += matched_chords(&t.chords, &p.chords, false);
+        let mut free: Vec<&String> = p.markings.iter().collect();
+        for item in &t.markings {
+            if let Some(i) = free.iter().position(|p| *p == item) {
+                free.remove(i);
+                c.markings[marking_class(item)].matched += 1;
+            }
+        }
         let mut free: Vec<&String> = p.structure.iter().collect();
         for item in &t.structure {
             if let Some(i) = free.iter().position(|p| *p == item) {
@@ -516,6 +554,7 @@ mod tests {
             signature: Default::default(),
             chords: Vec::new(),
             structure: Vec::new(),
+            markings: Vec::new(),
         }
     }
 

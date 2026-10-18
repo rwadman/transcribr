@@ -24,6 +24,11 @@ pub enum CheckError {
     },
     #[error("{0} tie(s) started but never stopped")]
     UnclosedTies(usize),
+    #[error("part {part_id} measure {measure_number}: a hairpin starts inside another, stops without starting, or never stops")]
+    BadWedge {
+        part_id: String,
+        measure_number: String,
+    },
     #[error("tie stopped without a matching start, in part {0} measure {1}")]
     TieStopWithoutStart(String, String),
     #[error("no <divisions> declared before the first note")]
@@ -86,6 +91,7 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
     // counting the current measure while it is open.
     let mut multi_rest_remaining: u32 = 0;
     let mut tuplet_open = false;
+    let mut wedge_open = false;
     let mut measure_has_notes = false;
 
     loop {
@@ -99,6 +105,12 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                 let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
                 match name.as_str() {
                     "part" => {
+                        if wedge_open {
+                            return Err(CheckError::BadWedge {
+                                part_id: current_part.clone(),
+                                measure_number: current_measure.clone(),
+                            });
+                        }
                         for attr in e.attributes().flatten() {
                             if attr.key.as_ref() == b"id" {
                                 current_part = String::from_utf8_lossy(&attr.value).to_string();
@@ -152,6 +164,26 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                         };
                         if bad {
                             return Err(CheckError::BadTuplet {
+                                part_id: current_part.clone(),
+                                measure_number: current_measure.clone(),
+                            });
+                        }
+                    }
+                    "wedge" => {
+                        let kind = e
+                            .attributes()
+                            .flatten()
+                            .find(|a| a.key.as_ref() == b"type")
+                            .map(|a| a.value.to_vec());
+                        let bad = match kind.as_deref() {
+                            Some(b"crescendo") | Some(b"diminuendo") => {
+                                std::mem::replace(&mut wedge_open, true)
+                            }
+                            Some(b"stop") => !std::mem::replace(&mut wedge_open, false),
+                            _ => false,
+                        };
+                        if bad {
+                            return Err(CheckError::BadWedge {
                                 part_id: current_part.clone(),
                                 measure_number: current_measure.clone(),
                             });
@@ -297,6 +329,12 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
         }
     }
 
+    if wedge_open {
+        return Err(CheckError::BadWedge {
+            part_id: current_part,
+            measure_number: current_measure,
+        });
+    }
     if open_ties != 0 {
         return Err(CheckError::UnclosedTies(open_ties as usize));
     }

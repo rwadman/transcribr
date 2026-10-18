@@ -468,6 +468,34 @@ fn measures(
         (above, below)
     };
 
+    // Dynamics, hairpins, rehearsal and tempo marks and text around each
+    // staff, read across the whole system.
+    let markings: Vec<Vec<(f64, transcribr_sanitize::RawMarkingKind, bool)>> = (0..staves.len())
+        .map(|k| {
+            let layout = &layouts[staves[k]];
+            let (above, below) = band(k);
+            // Over a system, tempo marks and titles of sections sit high.
+            let above = if k == 0 {
+                layout.staff.top() - 9.0 * sp
+            } else {
+                above
+            };
+            // Text over the staff, but not in the third of the gap next
+            // to the staff above (the previous system's lyrics, say).
+            let top = layout.staff.top();
+            let previous = layouts
+                .iter()
+                .map(|l| l.staff.bottom())
+                .filter(|&b| b < top)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let above = if previous.is_finite() {
+                above.max(previous + (top - previous) * 0.35)
+            } else {
+                above
+            };
+            staff_markings(page, layout, above, below)
+        })
+        .collect();
     // Chord symbols over each staff, read across the whole system.
     let words: Vec<Vec<(f64, f64, String)>> = (0..staves.len())
         .map(|k| {
@@ -497,7 +525,18 @@ fn measures(
                 repeats: Vec::new(),
                 chords: Vec::new(),
                 structure: Default::default(),
+                markings: Vec::new(),
             };
+            m.markings = markings
+                .iter()
+                .map(|staff| {
+                    staff
+                        .iter()
+                        .filter(|(x, _, _)| *x >= x0 as f64 - 1.0 && *x < x1 as f64 + 1.0)
+                        .cloned()
+                        .collect()
+                })
+                .collect();
             for k in 0..staves.len() {
                 let staff = &layouts[staves[k]].staff;
                 let (above, below) = band(k);
@@ -1181,6 +1220,317 @@ fn read_structure(
     }
 }
 
+/// SMuFL dynamics glyphs as the letters they stand for.
+fn dynamic_letters(ch: char) -> Option<&'static str> {
+    Some(match ch as u32 {
+        0xE520 => "p",
+        0xE521 => "m",
+        0xE522 => "f",
+        0xE523 => "r",
+        0xE524 => "s",
+        0xE525 => "z",
+        0xE526 => "n",
+        0xE527 => "pppppp",
+        0xE528 => "ppppp",
+        0xE529 => "pppp",
+        0xE52A => "ppp",
+        0xE52B => "pp",
+        0xE52C => "mp",
+        0xE52D => "mf",
+        0xE52E => "pf",
+        0xE52F => "ff",
+        0xE530 => "fff",
+        0xE531 => "ffff",
+        0xE532 => "fffff",
+        0xE533 => "ffffff",
+        0xE534 => "fp",
+        0xE535 => "fz",
+        0xE536 => "sf",
+        0xE537 => "sfp",
+        0xE538 => "sfpp",
+        0xE539 => "sfz",
+        0xE53A => "sfzp",
+        0xE53B => "sffz",
+        0xE53C => "rf",
+        0xE53D => "rfz",
+        _ => return None,
+    })
+}
+
+/// A metronome-mark note glyph's value (the denominator of the note
+/// value: 4 for a quarter).
+fn metronome_note(ch: char) -> Option<u32> {
+    Some(match ch as u32 {
+        0xECA2 | 0xE1D2 => 1,
+        0xECA3 | 0xECA4 | 0xE1D3 | 0xE1D4 => 2,
+        0xECA5 | 0xECA6 | 0xE1D5 | 0xE1D6 => 4,
+        0xECA7 | 0xECA8 | 0xE1D7 | 0xE1D8 => 8,
+        0xECA9 | 0xECAA | 0xE1D9 | 0xE1DA => 16,
+        _ => return None,
+    })
+}
+
+/// The markings around a staff (its band runs from `above` to `below`):
+/// where each belongs (its left edge; a hairpin gives its start and its
+/// end), what it is, and whether it's under the staff.
+fn staff_markings(
+    page: &VectorPage,
+    layout: &StaffLayout,
+    above: f64,
+    below: f64,
+) -> Vec<(f64, transcribr_sanitize::RawMarkingKind, bool)> {
+    use transcribr_sanitize::RawMarkingKind as K;
+    let staff = &layout.staff;
+    let sp = staff.staff_space;
+    let (left, right) = (layout.left as f64, layout.right as f64 + 1.0);
+    let (top, bottom) = (staff.top(), staff.bottom());
+    let inside = |x: f64, y: f64| x >= left && x < right && y >= above && y < below;
+    let under = |y: f64| y > bottom;
+    let mut out = Vec::new();
+
+    // Dynamics: runs of dynamics glyphs.
+    let mut dynamics: Vec<&Glyph> = page
+        .glyphs
+        .iter()
+        .filter(|g| dynamic_letters(g.ch).is_some() && inside(g.x, g.y))
+        .filter(|g| g.y < top - 0.5 * sp || g.y > bottom + 0.5 * sp)
+        .collect();
+    dynamics.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let mut runs: Vec<(f64, f64, f64, String)> = Vec::new(); // x0, x1, y, letters
+    for g in dynamics {
+        let width = g.width.unwrap_or(0.4 * g.size);
+        let letters = dynamic_letters(g.ch).unwrap_or("");
+        match runs
+            .iter_mut()
+            .find(|r| (r.2 - g.y).abs() < 0.3 * sp && g.x - r.1 < 0.15 * g.size && g.x >= r.0)
+        {
+            Some(r) => {
+                r.1 = r.1.max(g.x + width);
+                r.3.push_str(letters);
+            }
+            None => runs.push((g.x, g.x + width, g.y, letters.to_string())),
+        }
+    }
+    for (x0, _, y, letters) in runs {
+        out.push((x0, K::Dynamic(letters), under(y)));
+    }
+
+    // Hairpins: two straight, nearly level lines meeting at a tip.
+    let slanted: Vec<&Line> = page
+        .lines
+        .iter()
+        .filter(|l| {
+            let (dx, dy) = ((l.x1 - l.x0).abs(), (l.y1 - l.y0).abs());
+            dx >= 1.5 * sp && dy > 0.05 * sp && dy < 0.3 * dx && l.width < 0.3 * sp
+        })
+        .filter(|l| inside(l.left(), (l.y0 + l.y1) / 2.0))
+        .collect();
+    let end = |l: &Line, leftmost: bool| {
+        let first = (l.x0 < l.x1) == leftmost;
+        if first {
+            (l.x0, l.y0)
+        } else {
+            (l.x1, l.y1)
+        }
+    };
+    let mut used = vec![false; slanted.len()];
+    for i in 0..slanted.len() {
+        for j in i + 1..slanted.len() {
+            if used[i] || used[j] {
+                continue;
+            }
+            let (a, b) = (slanted[i], slanted[j]);
+            let meet =
+                |p: (f64, f64), q: (f64, f64)| (p.0 - q.0).abs() < 1.5 && (p.1 - q.1).abs() < 1.5;
+            let crescendo = meet(end(a, true), end(b, true));
+            let diminuendo = meet(end(a, false), end(b, false));
+            if crescendo == diminuendo {
+                continue;
+            }
+            used[i] = true;
+            used[j] = true;
+            let x0 = a.left().min(b.left());
+            let x1 = a.right().max(b.right());
+            let y = (a.y0 + a.y1 + b.y0 + b.y1) / 4.0;
+            out.push((x0, K::WedgeStart { crescendo }, under(y)));
+            // Its end can reach just over the next barline.
+            out.push((x1 - 0.5 * sp, K::WedgeStop, under(y)));
+        }
+    }
+
+    // Text above the staff, line by line: rehearsal marks (boxed), tempo
+    // marks (note = number), and other words. Chord symbols, jumps,
+    // ending labels and bare numbers are read elsewhere or are nothing.
+    // (Over the first system's indent too: a tempo mark is printed over
+    // the clef.)
+    let mut glyphs: Vec<&Glyph> = page
+        .glyphs
+        .iter()
+        .filter(|g| !is_music(g.ch) || metronome_note(g.ch).is_some() || g.ch as u32 == 0xECB7)
+        .filter(|g| g.x >= left - 8.0 * sp && g.x < right && g.y >= above && g.y < top - 0.5 * sp)
+        .collect();
+    glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
+    // Text drawn more than once on the spot (for boldness) counts once.
+    glyphs.dedup_by(|a, b| a.ch == b.ch && (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5);
+
+    // Rehearsal marks: the text inside a box (two upright sides of the
+    // same height, a little apart).
+    let uprights: Vec<&Line> = page
+        .lines
+        .iter()
+        .filter(|l| {
+            l.is_vertical() && l.bottom() - l.top() > 0.8 * sp && l.bottom() - l.top() < 4.0 * sp
+        })
+        .filter(|l| {
+            l.bottom() < top && l.bottom() > above && l.x0 >= left - 8.0 * sp && l.x0 < right
+        })
+        .collect();
+    let mut boxes: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for a in &uprights {
+        for b in &uprights {
+            let width = b.x0 - a.x0;
+            if width > 0.8 * sp
+                && width < 8.0 * sp
+                && (a.top() - b.top()).abs() < 1.0
+                && (a.bottom() - b.bottom()).abs() < 1.0
+                && !boxes
+                    .iter()
+                    .any(|q| (q.0 - a.x0).abs() < 1.0 && (q.2 - a.top()).abs() < 1.0)
+            {
+                boxes.push((a.x0, b.x0, a.top(), a.bottom()));
+            }
+        }
+    }
+    // The narrowest box around each spot: a box's own right side mustn't
+    // pair with another's left.
+    boxes.sort_by(|p, q| (p.1 - p.0).total_cmp(&(q.1 - q.0)));
+    let mut in_box = vec![false; glyphs.len()];
+    let mut taken: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for b in boxes {
+        if taken
+            .iter()
+            .any(|t| t.0 < b.1 && b.0 < t.1 && t.2 < b.3 && b.2 < t.3)
+        {
+            continue;
+        }
+        let mut text = String::new();
+        for (i, g) in glyphs.iter().enumerate() {
+            let middle = g.x + g.width.unwrap_or(0.5 * g.size) / 2.0;
+            if middle > b.0 && middle < b.1 && g.y > b.2 && g.y < b.3 + 0.2 * sp {
+                in_box[i] = true;
+                if !g.ch.is_whitespace() {
+                    text.push(g.ch);
+                }
+            }
+        }
+        if !text.is_empty() && !is_music(text.chars().next().unwrap()) {
+            taken.push(b);
+            // It marks the barline its box is over (a box can start just
+            // before it).
+            out.push((((b.0 + b.1) / 2.0).max(left), K::Rehearsal(text), false));
+        }
+    }
+    let glyphs: Vec<&Glyph> = glyphs
+        .into_iter()
+        .zip(in_box)
+        .filter(|(_, boxed)| !boxed)
+        .map(|(g, _)| g)
+        .collect();
+    let mut lines: Vec<(f64, f64, f64, f64, String)> = Vec::new(); // x0, x1, y, size, text
+    for g in glyphs {
+        let width = g.width.unwrap_or(0.5 * g.size);
+        let ch = if g.ch.is_whitespace() { ' ' } else { g.ch };
+        let chord_after = |l: &(f64, f64, f64, f64, String)| {
+            matches!(ch, 'A'..='G') && l.4.chars().last().is_some_and(|c| c.is_lowercase())
+        };
+        match lines.iter_mut().rev().find(|l| {
+            (l.2 - g.y).abs() < 0.35 * l.3.max(g.size)
+                && g.x - l.1 < 0.25 * l.3.max(g.size)
+                && g.x >= l.0
+                && !chord_after(l)
+        }) {
+            Some(l) => {
+                l.1 = l.1.max(g.x + width);
+                l.4.push(ch);
+            }
+            None if !ch.is_whitespace() => {
+                lines.push((g.x, g.x + width, g.y, g.size, ch.to_string()))
+            }
+            None => {}
+        }
+    }
+    for (x0, _, _, _, raw) in lines {
+        let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            continue;
+        }
+        // A metronome mark: note glyph, "=", a number.
+        if let Some(note) = text.chars().find_map(metronome_note) {
+            let dotted = text.contains('\u{ECB7}');
+            let digits: String = text
+                .split('=')
+                .nth(1)
+                .unwrap_or("")
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(per_minute) = digits.parse::<u32>() {
+                out.push((
+                    x0.max(left),
+                    K::Tempo {
+                        beat_den: note,
+                        dotted,
+                        per_minute,
+                    },
+                    false,
+                ));
+            }
+            continue;
+        }
+        let lower = text.to_lowercase();
+        let jump = lower.contains("d.s.")
+            || lower.contains("d.c.")
+            || lower.contains("to coda")
+            || lower
+                .split(|c: char| !c.is_alphabetic())
+                .any(|w| w == "fine");
+        // "(4)": how many times through, worth keeping; bare numbers
+        // (measure numbers) and ending labels are not text.
+        let count = text.starts_with('(')
+            && text.ends_with(')')
+            && text[1..text.len() - 1].chars().all(|c| c.is_ascii_digit());
+        if !count
+            && (jump
+                || chord_sequence(&text)
+                || text.chars().any(is_music)
+                || !text.chars().any(|c| c.is_alphabetic()))
+        {
+            continue;
+        }
+        out.push((x0.max(left), K::Words(text), false));
+    }
+    out
+}
+
+/// Whether `text` is chord symbols run together ("A♭6/9E♭6sus2"): split
+/// before each note name that follows something else, every piece reads
+/// as a chord.
+fn chord_sequence(text: &str) -> bool {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut pieces: Vec<String> = Vec::new();
+    for c in compact.chars() {
+        let starts = matches!(c, 'A'..='G') && pieces.last().is_some_and(|p| !p.ends_with('/'));
+        if starts || pieces.is_empty() {
+            pieces.push(String::new());
+        }
+        pieces.last_mut().unwrap().push(c);
+    }
+    !pieces.is_empty()
+        && pieces
+            .iter()
+            .all(|p| transcribr_sanitize::parse_chord(p).is_some())
+}
+
 /// Chord symbols printed above `staff` between `x0` and `x1` (with
 /// `above` the top of its band): left edge, the middle of its root (what
 /// decides its measure: a chord can start just before the barline, over
@@ -1485,6 +1835,61 @@ mod tests {
         assert_eq!(
             measures[1].structure.ending_stop,
             Some(("1".to_string(), true))
+        );
+    }
+
+    #[test]
+    fn dynamics_a_hairpin_a_rehearsal_mark_and_a_tempo_are_read() {
+        let mut page = page();
+        let (top, bottom) = (100.0, 100.0 + 4.0 * SP);
+        // "mf" under the first measure, as two letters.
+        page.glyphs.push(glyph(0xE521, 200.0, bottom + 2.0 * SP));
+        page.glyphs.push(glyph(0xE522, 214.0, bottom + 2.0 * SP));
+        // A crescendo hairpin from x 230 to 380 under it.
+        let y = bottom + 3.0 * SP;
+        page.lines.push(line(230.0, y, 380.0, y - 0.4 * SP, 1.5));
+        page.lines.push(line(230.0, y, 380.0, y + 0.4 * SP, 1.5));
+        // A boxed "A" over the second measure, and "♩ = 92" over the first.
+        let (bx0, bx1, by0, by1) = (410.0, 440.0, top - 3.0 * SP, top - 1.5 * SP);
+        page.lines.push(line(bx0, by0, bx0, by1, 1.0));
+        page.lines.push(line(bx1, by0, bx1, by1, 1.0));
+        let text = |ch, x, y| Glyph {
+            ch,
+            x,
+            y,
+            size: 1.6 * SP,
+            width: Some(0.8 * SP),
+        };
+        page.glyphs.push(text('A', 418.0, by1 - 2.0));
+        page.glyphs.push(glyph(0xECA5, 120.0, top - 3.0 * SP));
+        for (ch, x) in [('=', 150.0), ('9', 170.0), ('2', 186.0)] {
+            page.glyphs.push(text(ch, x, top - 3.0 * SP));
+        }
+        let layout = read_page(&page).unwrap();
+        let measures = &layout.systems[0].measures;
+        let kinds = |m: usize| -> Vec<transcribr_sanitize::RawMarkingKind> {
+            measures[m].markings[0]
+                .iter()
+                .map(|(_, k, _)| k.clone())
+                .collect()
+        };
+        use transcribr_sanitize::RawMarkingKind as K;
+        let first = kinds(0);
+        assert!(first.contains(&K::Dynamic("mf".into())), "{first:?}");
+        assert!(
+            first.contains(&K::WedgeStart { crescendo: true }),
+            "{first:?}"
+        );
+        assert!(first.contains(&K::WedgeStop), "{first:?}");
+        assert!(first.contains(&K::Tempo {
+            beat_den: 4,
+            dotted: false,
+            per_minute: 92
+        }));
+        assert!(
+            kinds(1).contains(&K::Rehearsal("A".into())),
+            "{:?}",
+            kinds(1)
         );
     }
 }
