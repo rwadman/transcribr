@@ -1,0 +1,4 @@
+# Build into the main workspace's target directory, so that
+# `transcribr --review` finds the app next to the CLI.
+[build]
+target-dir = "../../target"

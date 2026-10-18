@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>transcribr</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="main.js"></script>
+  </head>
+  <body>
+    <header class="bar">
+      <div class="brand">transcribr</div>
+      <div class="doc-title" id="doc-title"></div>
+      <div class="status" id="status"></div>
+      <nav class="actions" id="review-actions" hidden>
+        <button id="prev" title="Previous measure to check (←)">← Previous</button>
+        <button id="next" title="Next measure to check (→)">Next →</button>
+        <button id="to-export" class="primary">Finish</button>
+      </nav>
+    </header>
+
+    <main>
+      <section class="screen start" id="start">
+        <div class="drop" id="drop">
+          <div class="drop-icon" aria-hidden="true">♪</div>
+          <h1>Drop a PDF of a part or score here</h1>
+          <p>Or a scanned page (PNG, JPEG or TIFF). transcribr reads the music, then shows you the bars it isn't sure of so you can pick what the page says.</p>
+          <button id="open" class="primary">Choose a file…</button>
+        </div>
+      </section>
+
+      <section class="screen loading" id="loading" hidden>
+        <div class="spinner" aria-hidden="true"></div>
+        <h2 id="loading-title">Reading the music…</h2>
+        <p id="loading-detail"></p>
+      </section>
+
+      <section class="screen review" id="review" hidden>
+        <div class="pages" id="pages"></div>
+        <aside class="panel" id="panel">
+          <div class="panel-empty" id="panel-empty">
+            <h2>Click a highlighted bar</h2>
+            <p>Orange bars are the ones transcribr isn't sure of. Pick the reading that matches the page, or use <kbd>→</kbd> to go through them in order.</p>
+          </div>
+          <div class="panel-measure" id="panel-measure" hidden>
+            <div class="measure-head">
+              <h2 id="measure-title"></h2>
+              <span class="measure-where" id="measure-where"></span>
+            </div>
+            <ul class="reasons" id="reasons"></ul>
+            <div class="crop-wrap"><canvas id="crop"></canvas></div>
+            <h3>Which matches the page?</h3>
+            <ol class="readings" id="readings"></ol>
+          </div>
+        </aside>
+      </section>
+
+      <section class="screen export" id="export" hidden>
+        <div class="export-card">
+          <h1 id="export-title">Ready to export</h1>
+          <p id="export-summary"></p>
+          <p class="note" id="export-note"></p>
+          <div class="export-actions">
+            <button id="save" class="primary">Save MusicXML…</button>
+            <button id="musescore">Open in MuseScore</button>
+          </div>
+          <p class="result" id="export-result" role="status"></p>
+          <div class="export-links">
+            <button id="back-to-review" class="link">← Back to the bars</button>
+            <button id="open-another" class="link">Open another file</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div class="toast" id="toast" role="alert" hidden></div>
+    <div class="drop-hint" id="drop-hint" hidden>Drop to open</div>
+  </body>
+</html>

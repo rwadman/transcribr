@@ -1,0 +1,15 @@
+{
+  "name": "transcribr-app-ui",
+  "private": true,
+  "version": "0.1.0",
+  "description": "The transcribr app's frontend: plain TypeScript, no framework or bundler.",
+  "scripts": {
+    "build": "tsc -p . && node scripts/copy-assets.mjs"
+  },
+  "dependencies": {
+    "verovio": "6.3.0"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

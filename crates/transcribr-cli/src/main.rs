@@ -1,4 +1,4 @@
-mod instrument;
+mod review;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -49,6 +49,12 @@ struct Cli {
     #[arg(long, value_name = "FILE")]
     session: Option<PathBuf>,
 
+    /// Open the input in the transcribr app to review its uncertain
+    /// measures, instead of writing anything here. Without this flag the
+    /// CLI never opens a window.
+    #[arg(long, conflicts_with_all = ["empty", "output", "debug_dir", "session", "from_session", "choices"])]
+    review: bool,
+
     /// Debugging: start from a saved session instead of input files.
     #[arg(long, value_name = "FILE", hide = true)]
     from_session: Option<PathBuf>,
@@ -80,6 +86,8 @@ enum CliError {
     },
     #[error(transparent)]
     Choice(#[from] transcribr_sanitize::ChoiceError),
+    #[error("{0}")]
+    Review(String),
     #[error("io error with {path}: {source}")]
     Io {
         path: PathBuf,
@@ -121,24 +129,23 @@ fn run(cli: Cli) -> Result<(), CliError> {
     if cli.inputs.is_empty() && cli.from_session.is_none() {
         return Err(CliError::NoInput);
     }
+    if cli.review {
+        return review::open(&cli.inputs).map_err(CliError::Review);
+    }
 
     if cli.output.is_none() && cli.debug_dir.is_none() && cli.session.is_none() {
         return Err(CliError::MissingOutput);
     }
-    let instrument = match &cli.instrument {
-        Some(name) => {
-            Some(instrument::parse(name).ok_or_else(|| CliError::UnknownInstrument(name.clone()))?)
-        }
-        None => cli.inputs.first().and_then(|i| instrument::guess(i)),
-    };
+    let instrument = transcribr_pipeline::instrument_for(cli.instrument.as_deref(), &cli.inputs)
+        .map_err(CliError::UnknownInstrument)?;
     let mut session = match &cli.from_session {
         Some(path) => read_json(path)?,
         None => {
-            let raw_pages = recognize(&cli.inputs, cli.debug_dir.as_deref())?;
+            let pages = recognize(&cli.inputs, cli.debug_dir.as_deref())?;
             if cli.output.is_none() && cli.session.is_none() {
                 return Ok(());
             }
-            transcribr_sanitize::Session::from_pages(&raw_pages)
+            transcribr_pipeline::session(&pages)
         }
     };
     if let Some(path) = &cli.choices {
@@ -156,19 +163,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
         })?;
     }
     if let Some(output) = &cli.output {
-        let mut score = session.score();
-        // A full score's parts would each need their own name; only a
-        // single part is named after the file.
-        // A part in the octave-down treble clef is a tenor voice, not a
-        // tenor saxophone: no wind part is written that way.
-        let in_8vb = score.parts()[0].measures()[0]
-            .attributes()
-            .clef
-            .is_some_and(|c| c.octave_change() != 0);
-        let instrument =
-            instrument.filter(|i| cli.instrument.is_some() || !(in_8vb && i.transpose.is_some()));
-        if let (Some(instrument), 1) = (instrument, score.parts().len()) {
-            score = score.with_instrument(0, instrument.name, instrument.transpose);
+        let (score, instrument) =
+            transcribr_pipeline::output_score(&session, instrument, cli.instrument.is_some());
+        if let Some(instrument) = instrument {
             eprintln!("instrument: {}", instrument.name);
         }
         write_score(&score, output, cli.mxl)?;
@@ -194,73 +191,56 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &PathBuf) -> Result<T, CliErr
 }
 
 fn write_score(score: &transcribr_ir::Score, output: &PathBuf, mxl: bool) -> Result<(), CliError> {
-    let verified = transcribr_musicxml::write_verified(score);
-    if verified.fell_back_to_skeleton {
+    let written = transcribr_pipeline::write(score, mxl);
+    if written.fell_back_to_skeleton {
         eprintln!("warning: output failed verification and was replaced with a blank skeleton");
     }
-
-    if mxl {
-        let bytes = transcribr_musicxml::write_mxl(&verified.musicxml)
-            .unwrap_or_else(|e| panic!("writing .mxl container failed: {e}"));
-        std::fs::write(output, bytes).map_err(|source| CliError::Io {
-            path: output.clone(),
-            source,
-        })?;
-    } else {
-        std::fs::write(output, &verified.musicxml).map_err(|source| CliError::Io {
-            path: output.clone(),
-            source,
-        })?;
-    }
-    Ok(())
+    std::fs::write(output, written.bytes).map_err(|source| CliError::Io {
+        path: output.clone(),
+        source,
+    })
 }
 
-/// Load → preprocess → layout and symbols (PLAN.md §3) for every page,
-/// writing an overlay per page if `debug_dir` is set.
+/// Recognizes every page, logging each and writing an overlay per page
+/// if `debug_dir` is set.
 fn recognize(
     inputs: &[PathBuf],
     debug_dir: Option<&std::path::Path>,
-) -> Result<Vec<transcribr_sanitize::RawPage>, CliError> {
+) -> Result<Vec<transcribr_pipeline::RecognizedPage>, CliError> {
     if let Some(dir) = debug_dir {
         std::fs::create_dir_all(dir).map_err(|source| CliError::Io {
             path: dir.to_path_buf(),
             source,
         })?;
     }
-
-    let mut pages = Vec::new();
-    for input in inputs {
-        pages.extend(transcribr_input::load_pages(input)?);
-    }
-    let mut raw_pages = Vec::with_capacity(pages.len());
-    for (page_index, page) in pages.iter().enumerate() {
-        let binary = transcribr_input::preprocess::binarize_sauvola(&page.gray, 25, 0.2);
-        let (deskewed, angle) = transcribr_input::preprocess::deskew(&binary);
-        let denoised = transcribr_input::preprocess::denoise(&deskewed);
-        let layout = transcribr_omr::analyze_page(&denoised);
-
+    let mut overlay_error = None;
+    let pages = transcribr_pipeline::recognize(inputs, |index, page| {
+        let layout = &page.layout;
         let measures: usize = layout.systems.iter().map(|s| s.measures.len()).sum();
         eprintln!(
             "page {}: {:.0} dpi, deskewed {:.2} degrees, {} staves in {} system(s), {} measure(s)",
-            page_index + 1,
+            index + 1,
             page.dpi,
-            angle,
+            page.angle,
             layout.staves.len(),
             layout.systems.len(),
             measures
         );
-
-        if let Some(dir) = debug_dir {
-            let overlay = transcribr_omr::draw_layout_overlay(&denoised, &layout);
-            let path = dir.join(format!("page-{}-layout.png", page_index + 1));
-            overlay.save(&path).map_err(|source| CliError::Io {
-                path: path.clone(),
-                source: std::io::Error::other(source.to_string()),
-            })?;
+        if let (Some(dir), None) = (debug_dir, &overlay_error) {
+            let overlay = transcribr_omr::draw_layout_overlay(&page.image, layout);
+            let path = dir.join(format!("page-{}-layout.png", index + 1));
+            if let Err(e) = overlay.save(&path) {
+                overlay_error = Some(CliError::Io {
+                    path,
+                    source: std::io::Error::other(e.to_string()),
+                });
+            }
         }
-        raw_pages.push(layout.to_raw_page());
+    })?;
+    match overlay_error {
+        Some(e) => Err(e),
+        None => Ok(pages),
     }
-    Ok(raw_pages)
 }
 
 fn main() -> ExitCode {

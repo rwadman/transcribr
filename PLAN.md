@@ -164,7 +164,7 @@ rhythm as a small optimization problem per measure and voice:
    the best. They become the measure's ranked readings in a **review
    session** (`transcribr_sanitize::Session`): per measure its place on the
    page, its readings, why it is flagged, and which reading is taken.
-   `sanitize()` is a session with every default taken; a GUI (or
+   `sanitize()` is a session with every default taken; the app (or
    `transcribr --session`) lets a person pick another reading before export.
 
 This fixes "eighths read as quarters" even when one flag was missed, because
@@ -184,9 +184,15 @@ crates/
   transcribr-input/     PDF/image loading, rasterization, preprocessing.
   transcribr-omr/       Staff detection, layout, classical symbol detection,
                         Recognizer trait, ONNX engine behind a feature flag.
-  transcribr-cli/       `transcribr in.pdf -o out.musicxml [--mscz] [--debug-dir]`
-  transcribr-gui/       (later) egui or Tauri: page view with overlays,
-                        click a measure to see what was detected.
+  transcribr-pipeline/  The run shared by CLI and app: recognize pages,
+                        open a session, write verified output, instruments.
+  transcribr-cli/       `transcribr in.pdf -o out.musicxml [--mxl] [--debug-dir]`;
+                        headless. `--review` hands the input to the app.
+  transcribr-app/       The main product: a Tauri v2 desktop app (its own
+                        Cargo workspace; plain TypeScript UI, Verovio for
+                        notation). Drop a PDF, check the flagged measures by
+                        picking among their readings, export or open in
+                        MuseScore.
 ```
 
 Main crates: `image`, `imageproc`, `lopdf`, `pdfium-render`, `quick-xml`,
@@ -464,7 +470,7 @@ files that were online-only.
 | M4 | Noteheads vs **rests by shape** (classified, not by size), stems, **flags and beam counting**, dots; rhythm solver | Simple single-voice music comes out mostly right; eighths and rests stop being misread |
 | M5 | Chords, **accidentals and key-signature pitch spelling**, multiple voices, ties, **tuplets** (numbers + rhythm inference), **transposing instruments** | Horn and bass parts from the band library come out mostly right; piano becomes workable |
 | M6 | ONNX engine; accuracy benchmark vs classical | Big jump in recognition quality |
-| M7 | GUI with overlays and per-measure confidence | Review before export |
+| M7 | GUI with overlays and per-measure confidence (first version: `crates/transcribr-app`) | Review before export |
 | M8 | Big band extras: repeats/voltas/segno/coda, chord symbols, slash notation, measure repeats, rehearsal marks, articulations, dynamics, slurs, lyrics, drum notation | Full parts from the band library, closer to finished scores |
 
 M0 comes first on purpose: the no-corruption guarantee is built and tested
