@@ -40,6 +40,8 @@ pub struct RawHead {
     pub accidental: Option<i8>,
     /// Tied to the next note at this position.
     pub tied: bool,
+    /// A slash (rhythm only) rather than a notehead.
+    pub slash: bool,
 }
 
 impl RawHead {
@@ -48,6 +50,7 @@ impl RawHead {
             position,
             accidental: None,
             tied: false,
+            slash: false,
         }
     }
 }
@@ -435,7 +438,10 @@ fn build_voice(
                         None => in_key,
                     };
                     if !heads.iter().any(|h| h.pitch == pitch) {
-                        heads.push(NoteHead::new(pitch));
+                        heads.push(NoteHead {
+                            slash: head.slash,
+                            ..NoteHead::new(pitch)
+                        });
                     }
                     if head.tied && !tied.contains(&pitch) {
                         tied.push(pitch);
@@ -457,6 +463,9 @@ pub struct MeasureVoices {
     pub ties: Vec<Ties>,
     /// A voice was only partly written and has been filled out.
     pub uncertain: bool,
+    /// Nothing read added up, so the durations were guessed to fit
+    /// (see [`guessable`]); `uncertain` too.
+    pub guessed: bool,
     /// The solver's total cost for the durations (lower is likelier).
     pub cost: f64,
 }
@@ -467,9 +476,47 @@ impl MeasureVoices {
             voices: voices.iter().map(|b| b.0.clone()).collect(),
             ties: voices.iter().map(|b| b.1.clone()).collect(),
             uncertain,
+            guessed: false,
             cost: voices.iter().map(|b| b.2).sum(),
         }
     }
+}
+
+/// The cost of reading a note or rest as another plain value than any it
+/// was read as, plus one per halving or doubling away from its likeliest
+/// reading.
+const GUESSED: f64 = 4.0;
+
+/// `events` with every note and rest also allowed any plain value from a
+/// whole down to a 32nd, at a cost growing with its distance from what
+/// was read; a whole rest becomes a rest like the others. For a measure
+/// whose rhythm doesn't add up any other way: its notes are kept, and
+/// only their durations guessed.
+fn guessable(events: &[RawEvent]) -> Vec<RawEvent> {
+    events
+        .iter()
+        .map(|e| {
+            let (kind, mut durations) = match e.kind {
+                RawEventKind::MeasureRest => (RawEventKind::Rest, vec![(Rational::WHOLE, 0.0)]),
+                _ => (e.kind.clone(), e.durations.clone()),
+            };
+            let read = durations
+                .iter()
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map_or(Rational::QUARTER, |d| d.0);
+            for k in 0..=5 {
+                let value = Rational::new(1, 1 << k);
+                let ratio = (value.num() * read.den()) as f64 / (value.den() * read.num()) as f64;
+                let distance = ratio.log2().abs();
+                durations.push((value, GUESSED + distance));
+            }
+            RawEvent {
+                kind,
+                durations,
+                ..e.clone()
+            }
+        })
+        .collect()
 }
 
 /// The voices for a measure's events: one if they fill it as one, else
@@ -553,10 +600,31 @@ pub fn measure_readings(
             From::Filled
         })
     };
+    // Nothing adds up: guess the durations, keeping every note, rather
+    // than lose the measure (each voice on its own if there are two).
+    let guessed = || -> Option<MeasureVoices> {
+        let voices: Vec<Built> = if split {
+            vec![padded(&guessable(&upper))?, padded(&guessable(&lower))?]
+        } else {
+            vec![padded(&guessable(events))?]
+        };
+        let refs: Vec<&Built> = voices.iter().collect();
+        Some(MeasureVoices {
+            guessed: true,
+            ..MeasureVoices::of(&refs, true)
+        })
+    };
+    let guess = if chosen.is_none() { guessed() } else { None };
     if chosen.is_none() {
         if let Some(one) = padded(events) {
             all.push((From::Filled, MeasureVoices::of(&[&one], true)));
         }
+    }
+    if let Some(guess) = guess {
+        let mut others: Vec<MeasureVoices> = all.into_iter().map(|(_, m)| m).collect();
+        others.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+        others.truncate(k.saturating_sub(1));
+        return (Some(guess), others);
     }
 
     let default = chosen.and_then(|c| {
@@ -659,6 +727,7 @@ mod tests {
                 position,
                 accidental,
                 tied: false,
+                slash: false,
             }]),
             durations: vec![(Rational::QUARTER, 0.0)],
             voice: None,
@@ -881,5 +950,22 @@ mod tests {
                 proptest::prop_assert_eq!(best.first().map(|b| b.0.clone()), solve(&events, length));
             }
         }
+    }
+
+    #[test]
+    fn slashes_stay_slashes() {
+        let slash = || RawEvent {
+            kind: RawEventKind::Notes(vec![RawHead {
+                slash: true,
+                ..RawHead::plain(4)
+            }]),
+            ..notes(4, &[(1, 4, 0.0)])
+        };
+        let events: Vec<RawEvent> = (0..4).map(|_| slash()).collect();
+        let voice = voice_events(&events, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
+        assert!(voice.events().iter().all(|e| match e {
+            Event::Chord { notes, .. } => notes.iter().all(|n| n.slash),
+            Event::Rest { .. } => false,
+        }));
     }
 }

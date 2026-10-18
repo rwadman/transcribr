@@ -111,6 +111,9 @@ pub enum Flag {
     PaddedVoice,
     /// Nothing read fills the measure, so it is a measure rest.
     RestFallback,
+    /// Nothing read added up, so the notes are kept with durations
+    /// guessed to fit.
+    GuessedRhythm,
     /// Nothing was recognized at all.
     NothingRecognized,
 }
@@ -143,6 +146,9 @@ pub enum ReadingEvent {
         pitches: Vec<SessionPitch>,
         /// Pitches tied on to the next note.
         tied: Vec<SessionPitch>,
+        /// Drawn as slashes (rhythm only).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        slash: bool,
     },
 }
 
@@ -378,17 +384,23 @@ impl Session {
                             let key = keys[part].unwrap_or_else(Key::c_major);
                             let (default, others) =
                                 music::measure_readings(&r.events, length, clef, key, READINGS);
-                            let default = match default {
-                                Some(voices) => reading_of(&voices),
-                                None => Reading {
-                                    flags: vec![Flag::RestFallback],
-                                    ..REST.clone()
-                                },
+                            let fallback = Reading {
+                                flags: vec![Flag::RestFallback],
+                                ..REST.clone()
                             };
-                            std::iter::once(default)
+                            let guessed = default.as_ref().is_some_and(|v| v.guessed);
+                            let default = default.as_ref().map_or(fallback.clone(), reading_of);
+                            // A guessed rhythm may be worse than nothing:
+                            // the measure rest stays on offer.
+                            let mut readings: Vec<Reading> = std::iter::once(default)
                                 .chain(others.iter().map(reading_of))
                                 .take(READINGS)
-                                .collect()
+                                .collect();
+                            if guessed {
+                                readings.truncate(READINGS - 1);
+                                readings.push(fallback);
+                            }
+                            readings
                         }
                         None => vec![REST.clone()],
                     };
@@ -585,7 +597,9 @@ impl Session {
 /// A reading of what [`music::measure_readings`] found.
 fn reading_of(voices: &MeasureVoices) -> Reading {
     let mut flags = Vec::new();
-    if voices.uncertain {
+    if voices.guessed {
+        flags.push(Flag::GuessedRhythm);
+    } else if voices.uncertain {
         flags.push(Flag::PaddedVoice);
     }
     // Triplets are inferred from the rhythm alone, so a measure that
@@ -634,6 +648,7 @@ impl ReadingVoice {
                         .iter()
                         .map(|&p| SessionPitch::of(p))
                         .collect(),
+                    slash: notes.iter().all(|n| n.slash),
                 },
             })
             .collect();
@@ -665,10 +680,16 @@ impl ReadingVoice {
                     duration,
                     pitches,
                     tied,
+                    slash,
                 } => {
                     let heads: Vec<NoteHead> = pitches
                         .iter()
-                        .map(|p| p.to_pitch().map(NoteHead::new))
+                        .map(|p| {
+                            p.to_pitch().map(|pitch| NoteHead {
+                                slash: *slash,
+                                ..NoteHead::new(pitch)
+                            })
+                        })
                         .collect::<Option<_>>()?;
                     if heads.is_empty() {
                         return None;

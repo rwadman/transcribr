@@ -75,6 +75,7 @@ const REASONS: Record<string, string> = {
   inferred_tuplet: "Triplets guessed from the rhythm",
   padded_voice: "Rhythm didn't add up; filled with rests",
   rest_fallback: "Couldn't read the notes; shown as a rest",
+  guessed_rhythm: "Rhythm didn't add up; note lengths guessed",
   nothing_recognized: "Nothing recognized",
 };
 

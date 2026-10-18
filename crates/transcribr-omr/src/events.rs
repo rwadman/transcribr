@@ -146,6 +146,7 @@ pub fn staff_events(
                     position: h.position,
                     accidental: h.accidental,
                     tied: h.tied,
+                    slash: h.kind == HeadKind::Slash,
                 })
                 .collect();
             let mut top = chord.iter().map(|h| h.y).fold(f64::INFINITY, f64::min) - 0.5 * sp;

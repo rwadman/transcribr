@@ -386,6 +386,7 @@ mod tests {
                 position: 1,
                 accidental,
                 tied,
+                slash: false,
             }]),
             durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
             voice: None,

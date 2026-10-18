@@ -54,7 +54,14 @@ pub struct Ev {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     Rest,
-    Note { step: u8, alter: i8, octave: i8 },
+    Note {
+        step: u8,
+        alter: i8,
+        octave: i8,
+    },
+    /// A slash notehead: rhythm only. Its pitch is just where it was
+    /// drawn, so it isn't compared.
+    Slash,
 }
 
 pub fn parse_file(path: &std::path::Path) -> Result<Doc> {
@@ -265,6 +272,9 @@ fn update_signatures(attributes: Node, signatures: &mut [Signature]) {
 fn note_kind(note: Node) -> Result<Kind> {
     if child(note, "rest").is_some() {
         return Ok(Kind::Rest);
+    }
+    if child_text(note, "notehead") == Some("slash") {
+        return Ok(Kind::Slash);
     }
     let (pitch, step_tag, octave_tag) = if let Some(p) = child(note, "pitch") {
         (p, "step", "octave")
