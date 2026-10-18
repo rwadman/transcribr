@@ -139,6 +139,7 @@ mod tests {
             layout,
             dpi: 300.0,
             angle: 0.0,
+            exact: false,
         }
     }
 
