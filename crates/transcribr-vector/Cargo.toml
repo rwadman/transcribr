@@ -11,3 +11,4 @@ kurbo = "0.13.1"
 
 [dev-dependencies]
 transcribr-ir = { path = "../transcribr-ir" }
+serde_json.workspace = true

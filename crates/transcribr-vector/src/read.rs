@@ -1719,6 +1719,7 @@ mod tests {
             y,
             size: 4.0 * SP,
             width: Some(1.18 * SP),
+            bounds: None,
         }
     }
 
@@ -1870,6 +1871,7 @@ mod tests {
                 y: y + SP,
                 size: 1.5 * SP,
                 width: Some(8.0),
+                bounds: None,
             });
         }
         let layout = read_page(&page).unwrap();
@@ -1903,6 +1905,7 @@ mod tests {
             y,
             size: 1.6 * SP,
             width: Some(0.8 * SP),
+            bounds: None,
         };
         page.glyphs.push(text('A', 418.0, by1 - 2.0));
         page.glyphs.push(glyph(0xECA5, 120.0, top - 3.0 * SP));

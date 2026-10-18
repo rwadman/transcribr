@@ -28,6 +28,8 @@ pub struct Glyph {
     pub size: f64,
     /// How far the glyph advances, if the font says.
     pub width: Option<f64>,
+    /// The box around its ink, if it is drawn from an outline.
+    pub bounds: Option<Rect>,
 }
 
 /// A straight stroked line.
@@ -112,6 +114,36 @@ pub fn extract(data: Vec<u8>) -> Result<Vec<VectorPage>, String> {
     Ok(pages)
 }
 
+/// The standard SMuFL character for a font's stylistic alternate of it.
+/// Bravura and Petaluma (and so MuseScore with either) draw noteheads
+/// with their "oversized" alternates; the code points are SMuFL's
+/// recommended ones for optional glyphs, shared by its reference fonts.
+/// Small alternates are left alone: they would read as normal-sized.
+fn standard(ch: char) -> char {
+    let c = ch as u32;
+    let std = match c {
+        0xF4BA => 0xE0A0,          // noteheadDoubleWholeOversized
+        0xF4BC => 0xE0A2,          // noteheadWholeOversized
+        0xF4BD => 0xE0A3,          // noteheadHalfOversized
+        0xF4BE => 0xE0A4,          // noteheadBlackOversized
+        0xF4E3 => 0xE100,          // noteheadSlashVerticalEndsOversized
+        0xF4E4 => 0xE101,          // noteheadSlashHorizontalEndsOversized
+        0xF4E5 => 0xE102,          // noteheadSlashWhiteWholeOversized
+        0xF4E6 => 0xE103,          // noteheadSlashWhiteHalfOversized
+        0xF40F | 0xF410 => 0xE240, // flag8thUpStraight, Short
+        0xF411 => 0xE241,
+        0xF412 | 0xF413 => 0xE242,
+        0xF414 => 0xE243,
+        0xF415 | 0xF416 => 0xE244,
+        0xF417 => 0xE245,
+        0xF440..=0xF449 => 0xE080 + (c - 0xF440), // timeSigNLarge
+        0xF44A => 0xE08A,
+        0xF44B => 0xE08B,
+        _ => return ch,
+    };
+    char::from_u32(std).unwrap_or(ch)
+}
+
 struct Collector {
     page: VectorPage,
 }
@@ -181,14 +213,18 @@ impl<'a> Device<'a> for Collector {
             let Some(BfString::Char(ch)) = g.as_unicode() else {
                 continue;
             };
+            let ch = standard(ch);
             let t = props.transform * g.transform();
             let c = t.as_coeffs();
             // Glyph space is a thousandth of an em.
             let unit = c[0].hypot(c[1]);
             let origin = t * Point::ORIGIN;
-            let width = match &**g {
-                PdfGlyph::Outline(o) => o.advance_width().map(|a| a as f64 * unit),
-                PdfGlyph::Type3(_) => None,
+            let (width, bounds) = match &**g {
+                PdfGlyph::Outline(o) => (
+                    o.advance_width().map(|a| a as f64 * unit),
+                    Some((t * o.outline()).bounding_box()).filter(|b| b.area() > 0.0),
+                ),
+                PdfGlyph::Type3(_) => (None, None),
             };
             self.page.glyphs.push(Glyph {
                 ch,
@@ -196,6 +232,7 @@ impl<'a> Device<'a> for Collector {
                 y: origin.y,
                 size: unit * 1000.0,
                 width,
+                bounds,
             });
         }
     }
@@ -231,5 +268,18 @@ impl Collector {
             points,
             curved,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_noteheads_are_noteheads() {
+        assert_eq!(standard('\u{F4BE}'), '\u{E0A4}');
+        assert_eq!(standard('\u{F443}'), '\u{E083}');
+        assert_eq!(standard('\u{E0A4}'), '\u{E0A4}');
+        assert_eq!(standard('a'), 'a');
     }
 }
