@@ -231,12 +231,25 @@ pub fn read_page_looks(page: &VectorPage) -> Option<(PageLayout, Vec<Vec<StaffLo
                 .map(|(k, &i)| {
                     let staff = &layouts[i];
                     let (top, bottom) = (staff.staff.top(), staff.staff.bottom());
+                    // The name beside the staff; for staves under one
+                    // brace (a piano's), the name beside the brace,
+                    // between them.
+                    let middle = staff.staff.line_ys[2];
+                    let (from, to) = page
+                        .glyphs
+                        .iter()
+                        .filter(|g| g.ch == '\u{E000}')
+                        .map(|g| (g.y - g.size, g.y))
+                        .find(|&(a, b)| middle > a - 0.5 * sp && middle < b + 0.5 * sp)
+                        .map_or((top - 1.5 * sp, bottom + 1.5 * sp), |(a, b)| {
+                            (a - sp, b + sp)
+                        });
                     let mut label: Vec<&Glyph> = page
                         .glyphs
                         .iter()
                         .filter(|g| !is_music(g.ch) && !g.ch.is_whitespace())
                         .filter(|g| g.x < staff.left as f64 - 0.3 * sp)
-                        .filter(|g| g.y > top - 1.5 * sp && g.y < bottom + 1.5 * sp)
+                        .filter(|g| g.y > from && g.y < to)
                         .collect();
                     label.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
                     let first = system.measures.first().and_then(|m| m.signatures.get(k));
