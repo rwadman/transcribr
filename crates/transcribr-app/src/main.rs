@@ -126,6 +126,19 @@ fn reading_musicxml(
     })
 }
 
+/// Sets what a single-part sheet is played on; `None` leaves it unnamed
+/// at concert pitch. Returns the name as stored.
+#[tauri::command]
+fn set_instrument(
+    state: State<'_, AppState>,
+    name: Option<String>,
+) -> Result<Option<&'static str>, String> {
+    state.with_doc(|doc| {
+        doc.saved_is_current = false;
+        doc.set_instrument(name.as_deref())
+    })
+}
+
 #[derive(Serialize)]
 struct Exported {
     path: PathBuf,
@@ -212,6 +225,7 @@ fn main() {
             page_image,
             choose,
             reading_musicxml,
+            set_instrument,
             export,
             open_in_musescore,
         ])

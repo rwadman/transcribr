@@ -18,6 +18,9 @@ pub struct RecognizedPage {
     /// The page after binarizing, deskewing and denoising: the image the
     /// session's pixel boxes refer to.
     pub image: GrayImage,
+    /// The page as scanned, straightened the same way, for showing to a
+    /// person: the same size as `image`, so the boxes fit it too.
+    pub display: GrayImage,
     pub layout: PageLayout,
     pub dpi: f64,
     /// How far the page was turned to straighten it, in degrees.
@@ -43,6 +46,7 @@ pub fn recognize(
         let layout = transcribr_omr::analyze_page(&image);
         let page = RecognizedPage {
             image,
+            display: transcribr_input::preprocess::straighten(&page.gray, angle),
             layout,
             dpi: page.dpi,
             angle,
@@ -53,49 +57,40 @@ pub fn recognize(
     Ok(recognized)
 }
 
-/// The review session for recognized pages.
+/// The review session for recognized pages, with no instrument set.
 pub fn session(pages: &[RecognizedPage]) -> Session {
     let raw: Vec<_> = pages.iter().map(|p| p.layout.to_raw_page()).collect();
     Session::from_pages(&raw)
 }
 
-/// The instrument to write a part for: the one `named`, or else one
-/// guessed from the first input's file or folder name.
-pub fn instrument_for(
-    named: Option<&str>,
-    inputs: &[PathBuf],
-) -> Result<Option<Instrument>, String> {
-    match named {
-        Some(name) => instrument::parse(name)
-            .map(Some)
-            .ok_or_else(|| name.to_string()),
-        None => Ok(inputs.first().and_then(|i| instrument::guess(i))),
+/// The instrument the first input's file or folder name suggests for
+/// `session`, if it has a single part. A transposing instrument is not
+/// suggested for a part in the octave-down treble clef: that's a tenor
+/// voice, and no wind part is written that way.
+pub fn guess_instrument(session: &Session, inputs: &[PathBuf]) -> Option<Instrument> {
+    if session.parts.len() != 1 {
+        return None;
     }
-}
-
-/// The score to write: the session's chosen readings, with a single part
-/// named and transposed for `instrument`. A guessed (not `named`)
-/// transposing instrument is ignored for a part in the octave-down
-/// treble clef: that's a tenor voice, and no wind part is written that
-/// way.
-pub fn output_score(
-    session: &Session,
-    instrument: Option<Instrument>,
-    named: bool,
-) -> (Score, Option<Instrument>) {
-    let mut score = session.score();
+    let guess = instrument::guess(inputs.first()?)?;
+    let score = session.score();
     let in_8vb = score.parts()[0].measures()[0]
         .attributes()
         .clef
         .is_some_and(|c| c.octave_change() != 0);
-    let instrument = instrument.filter(|i| named || !(in_8vb && i.transpose.is_some()));
-    // A full score's parts would each need their own name; only a single
-    // part is named after the file.
+    (!(in_8vb && guess.transpose.is_some())).then_some(guess)
+}
+
+/// The score to write: the session's chosen readings, with a single part
+/// named and transposed for the session's instrument.
+pub fn output_score(session: &Session) -> (Score, Option<Instrument>) {
+    let score = session.score();
+    let instrument = session.instrument.as_deref().and_then(instrument::parse);
+    // A full score's parts would each need their own name.
     match (instrument, score.parts().len()) {
-        (Some(instrument), 1) => {
-            score = score.with_instrument(0, instrument.name, instrument.transpose);
-            (score, Some(instrument))
-        }
+        (Some(instrument), 1) => (
+            score.with_instrument(0, instrument.name, instrument.transpose),
+            Some(instrument),
+        ),
         _ => (score, None),
     }
 }
@@ -163,6 +158,7 @@ pub fn reading_musicxml(
             name: String::new(),
             measures: vec![one],
         }],
+        instrument: None,
     };
     Some(transcribr_musicxml::write_verified(&snippet.score()).musicxml)
 }
@@ -266,7 +262,7 @@ mod tests {
     #[test]
     fn written_output_round_trips() {
         let session = Session::from_pages(&[page()]);
-        let (score, _) = output_score(&session, None, false);
+        let (score, _) = output_score(&session);
         let plain = write(&score, false);
         assert!(!plain.fell_back_to_skeleton);
         let mxl = write(&score, true);

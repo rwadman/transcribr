@@ -116,6 +116,12 @@ const INSTRUMENTS: &[(&str, Option<Transpose>, &[&str])] = &[
     ("Flute", None, &["flute", "flöjt", "flojt"]),
 ];
 
+/// Every instrument's name, in the order of the table: for a picker.
+/// Each parses back to itself.
+pub fn names() -> impl Iterator<Item = &'static str> {
+    INSTRUMENTS.iter().map(|&(name, _, _)| name)
+}
+
 /// The instrument a name such as "Tenor Saxophone" or "barytonsax"
 /// refers to, if any.
 pub fn parse(text: &str) -> Option<Instrument> {
@@ -188,6 +194,13 @@ mod tests {
             -14
         );
         assert_eq!(parse("trombone").unwrap().transpose, None);
+    }
+
+    #[test]
+    fn every_name_parses_to_itself() {
+        for name in names() {
+            assert_eq!(named(name), Some(name));
+        }
     }
 
     #[test]

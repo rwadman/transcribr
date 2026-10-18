@@ -136,18 +136,29 @@ fn run(cli: Cli) -> Result<(), CliError> {
     if cli.output.is_none() && cli.debug_dir.is_none() && cli.session.is_none() {
         return Err(CliError::MissingOutput);
     }
-    let instrument = transcribr_pipeline::instrument_for(cli.instrument.as_deref(), &cli.inputs)
-        .map_err(CliError::UnknownInstrument)?;
-    let mut session = match &cli.from_session {
+    let named = match &cli.instrument {
+        Some(name) => Some(
+            transcribr_pipeline::instrument::parse(name)
+                .ok_or_else(|| CliError::UnknownInstrument(name.clone()))?,
+        ),
+        None => None,
+    };
+    let mut session: transcribr_sanitize::Session = match &cli.from_session {
         Some(path) => read_json(path)?,
         None => {
             let pages = recognize(&cli.inputs, cli.debug_dir.as_deref())?;
             if cli.output.is_none() && cli.session.is_none() {
                 return Ok(());
             }
-            transcribr_pipeline::session(&pages)
+            let mut session = transcribr_pipeline::session(&pages);
+            session.instrument = transcribr_pipeline::guess_instrument(&session, &cli.inputs)
+                .map(|i| i.name.to_string());
+            session
         }
     };
+    if let Some(instrument) = named {
+        session.instrument = Some(instrument.name.to_string());
+    }
     if let Some(path) = &cli.choices {
         let choices: Vec<transcribr_sanitize::Choice> = read_json(path)?;
         session.apply(&choices)?;
@@ -163,8 +174,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         })?;
     }
     if let Some(output) = &cli.output {
-        let (score, instrument) =
-            transcribr_pipeline::output_score(&session, instrument, cli.instrument.is_some());
+        let (score, instrument) = transcribr_pipeline::output_score(&session);
         if let Some(instrument) = instrument {
             eprintln!("instrument: {}", instrument.name);
         }
