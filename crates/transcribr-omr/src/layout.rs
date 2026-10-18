@@ -64,6 +64,9 @@ pub struct MeasureBox {
     /// Where a tuplet number is printed in this measure (x and y center)
     /// and which, one list per staff of the system.
     pub tuplet_marks: Vec<Vec<(f64, f64, u8)>>,
+    /// Per staff, how many measures before this one a repeat sign
+    /// (simile) here says to play again; 0 for none.
+    pub repeats: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,12 +74,20 @@ pub struct SystemLayout {
     /// Indices into [`PageLayout::staves`], top to bottom.
     pub staves: Vec<usize>,
     pub measures: Vec<MeasureBox>,
+    /// The part each staff belongs to, in order, where that's known: a
+    /// system can leave out the staves of parts that rest (and the
+    /// first system of a part can show fewer staves than the rest).
+    /// Empty: the staves are parts 0, 1, … in order.
+    pub parts: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct PageLayout {
     pub staves: Vec<StaffLayout>,
     pub systems: Vec<SystemLayout>,
+    /// How many parts the whole document has, where
+    /// [`SystemLayout::parts`] is known.
+    pub part_count: Option<usize>,
 }
 
 impl PageLayout {
@@ -86,7 +97,7 @@ impl PageLayout {
             .systems
             .iter()
             .map(|system| {
-                let staves = (0..system.staves.len())
+                let staves: Vec<RawStaff> = (0..system.staves.len())
                     .map(|k| (k, &self.staves[system.staves[k]].staff))
                     .map(|(k, staff)| RawStaff {
                         measures: system
@@ -107,6 +118,7 @@ impl PageLayout {
                                     clef: signature.clef,
                                     key: signature.key,
                                     time: signature.time,
+                                    repeat: m.repeats.get(k).copied().filter(|&n| n > 0),
                                     events: match (m.heads.get(k), m.rests.get(k)) {
                                         (Some(heads), Some(rests)) => {
                                             let marks = m
@@ -128,11 +140,50 @@ impl PageLayout {
                             .collect(),
                     })
                     .collect();
+                let staves = match self.part_count {
+                    Some(count) if system.parts.len() == staves.len() => {
+                        in_parts(staves, &system.parts, count)
+                    }
+                    _ => staves,
+                };
                 RawSystem { staves }
             })
             .collect();
         RawPage { systems }
     }
+}
+
+/// `staves` placed at the parts they belong to, out of `count`; a part
+/// with no staff in the system rests throughout it (as a measure rest,
+/// or the same multi-bar rest as the staves shown).
+fn in_parts(staves: Vec<RawStaff>, parts: &[usize], count: usize) -> Vec<RawStaff> {
+    let mut slots: Vec<Option<RawStaff>> = vec![None; count.max(parts.len())];
+    let template: Vec<RawMeasure> = staves.first().map_or(Vec::new(), |s| s.measures.clone());
+    for (staff, &part) in staves.into_iter().zip(parts) {
+        if let Some(slot) = slots.get_mut(part) {
+            *slot = Some(staff);
+        }
+    }
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.unwrap_or_else(|| RawStaff {
+                measures: template
+                    .iter()
+                    .map(|m| RawMeasure {
+                        multi_rest: m.multi_rest,
+                        events: vec![transcribr_sanitize::RawEvent {
+                            kind: transcribr_sanitize::RawEventKind::MeasureRest,
+                            durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
+                            voice: None,
+                            tuplet: None,
+                        }],
+                        ..RawMeasure::default()
+                    })
+                    .collect(),
+            })
+        })
+        .collect()
 }
 
 /// Finds staves, barlines, systems and measures on a binarized page
@@ -168,7 +219,11 @@ pub fn analyze_page(binary: &GrayImage) -> PageLayout {
         })
         .collect();
 
-    PageLayout { staves, systems }
+    PageLayout {
+        staves,
+        systems,
+        part_count: None,
+    }
 }
 
 /// Reads clef, key and time at the start of each measure on each staff:
@@ -676,6 +731,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
                 heads: Vec::new(),
                 rests: Vec::new(),
                 tuplet_marks: Vec::new(),
+                repeats: Vec::new(),
             });
         }
         start = bar.x1;
@@ -696,12 +752,14 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
             heads: Vec::new(),
             rests: Vec::new(),
             tuplet_marks: Vec::new(),
+            repeats: Vec::new(),
         });
     }
 
     SystemLayout {
         staves: members,
         measures,
+        parts: Vec::new(),
     }
 }
 

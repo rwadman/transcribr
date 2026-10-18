@@ -35,6 +35,8 @@ enum Sym {
     TupletDigit(u8),
     RepeatDot,
     MultiRestBar,
+    /// A simile sign repeating this many measures.
+    MeasureRepeat(u8),
 }
 
 fn sym(ch: char) -> Option<Sym> {
@@ -72,6 +74,9 @@ fn sym(ch: char) -> Option<Sym> {
         0xE1E7 => Sym::Dot,
         c @ 0xE880..=0xE889 => Sym::TupletDigit((c - 0xE880) as u8),
         0xE044 => Sym::RepeatDot,
+        0xE500 => Sym::MeasureRepeat(1),
+        0xE501 => Sym::MeasureRepeat(2),
+        0xE502 => Sym::MeasureRepeat(4),
         _ => return None,
     })
 }
@@ -91,9 +96,27 @@ impl G<'_> {
     }
 }
 
+/// What tells a staff's part from another's, across systems.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StaffLook {
+    /// The instrument name or abbreviation printed to its left.
+    pub label: String,
+    pub clef: Option<RawClef>,
+    pub key: Option<i8>,
+    /// It has rhythm slashes.
+    pub slashes: bool,
+    /// Its only notes are small ones (a cue).
+    pub cue_only: bool,
+}
+
 /// The page read as music, or `None` if it draws no SMuFL music glyphs
 /// or no staves.
 pub fn read_page(page: &VectorPage) -> Option<PageLayout> {
+    read_page_looks(page).map(|(layout, _)| layout)
+}
+
+/// [`read_page`], and for each system, how each of its staves looks.
+pub fn read_page_looks(page: &VectorPage) -> Option<(PageLayout, Vec<Vec<StaffLook>>)> {
     let music: Vec<&Glyph> = page.glyphs.iter().filter(|g| is_music(g.ch)).collect();
     if music.is_empty() {
         return None;
@@ -187,17 +210,70 @@ pub fn read_page(page: &VectorPage) -> Option<PageLayout> {
         }
     }
 
-    let systems = systems
+    let systems: Vec<SystemLayout> = systems
         .into_iter()
         .map(|staves| {
             let measures = measures(&layouts, &staves, &glyphs, page, sp, em);
-            SystemLayout { staves, measures }
+            SystemLayout {
+                staves,
+                measures,
+                parts: Vec::new(),
+            }
         })
         .collect();
-    Some(PageLayout {
-        staves: layouts,
-        systems,
-    })
+    let looks = systems
+        .iter()
+        .map(|system| {
+            system
+                .staves
+                .iter()
+                .enumerate()
+                .map(|(k, &i)| {
+                    let staff = &layouts[i];
+                    let (top, bottom) = (staff.staff.top(), staff.staff.bottom());
+                    let mut label: Vec<&Glyph> = page
+                        .glyphs
+                        .iter()
+                        .filter(|g| !is_music(g.ch) && !g.ch.is_whitespace())
+                        .filter(|g| g.x < staff.left as f64 - 0.3 * sp)
+                        .filter(|g| g.y > top - 1.5 * sp && g.y < bottom + 1.5 * sp)
+                        .collect();
+                    label.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+                    let first = system.measures.first().and_then(|m| m.signatures.get(k));
+                    let heads = || {
+                        system
+                            .measures
+                            .iter()
+                            .flat_map(|m| m.heads.get(k))
+                            .flatten()
+                    };
+                    let small = glyphs.iter().any(|g| {
+                        matches!(g.sym, Sym::Head(..))
+                            && g.g.size <= 0.85 * em
+                            && g.g.y > top - 4.0 * sp
+                            && g.g.y < bottom + 4.0 * sp
+                            && g.g.x >= staff.left as f64
+                            && g.g.x <= staff.right as f64
+                    });
+                    StaffLook {
+                        label: label.iter().map(|g| g.ch).collect(),
+                        clef: first.and_then(|s| s.clef),
+                        key: first.and_then(|s| s.key),
+                        slashes: heads().any(|h| h.kind == HeadKind::Slash),
+                        cue_only: small && heads().next().is_none(),
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    Some((
+        PageLayout {
+            staves: layouts,
+            systems,
+            part_count: None,
+        },
+        looks,
+    ))
 }
 
 fn commonest(values: impl Iterator<Item = f64>) -> Option<f64> {
@@ -368,7 +444,7 @@ fn measures(
         (above, below)
     };
 
-    bounds
+    let mut measures: Vec<MeasureBox> = bounds
         .into_iter()
         .map(|(x0, x1, uncertain)| {
             let mut m = MeasureBox {
@@ -381,6 +457,7 @@ fn measures(
                 heads: Vec::new(),
                 rests: Vec::new(),
                 tuplet_marks: Vec::new(),
+                repeats: Vec::new(),
             };
             for k in 0..staves.len() {
                 let staff = &layouts[staves[k]].staff;
@@ -407,6 +484,7 @@ fn measures(
                 m.heads.push(heads);
                 m.rests.push(rests);
                 m.tuplet_marks.push(marks);
+                m.repeats.push(staff_measure.repeat());
                 if k == 0 {
                     m.multi_rest = multi;
                 }
@@ -417,7 +495,18 @@ fn measures(
             }
             m
         })
-        .collect()
+        .collect();
+    // A two-bar repeat sign sits on the barline between the two bars it
+    // fills: the second also repeats the bar two before it.
+    for i in 1..measures.len() {
+        for k in 0..staves.len() {
+            if measures[i - 1].repeats.get(k) == Some(&2) && measures[i].repeats.get(k) == Some(&0)
+            {
+                measures[i].repeats[k] = 2;
+            }
+        }
+    }
+    measures
 }
 
 struct StaffMeasure<'a, 'g> {
@@ -719,6 +808,19 @@ impl StaffMeasure<'_, '_> {
             }
         }
         marks
+    }
+
+    /// How many measures a simile sign in the staff says to repeat (0
+    /// for none).
+    fn repeat(&self) -> u8 {
+        self.glyphs
+            .iter()
+            .filter(|g| g.g.y > self.staff.top() - self.sp && g.g.y < self.staff.bottom() + self.sp)
+            .find_map(|g| match g.sym {
+                Sym::MeasureRepeat(n) => Some(n),
+                _ => None,
+            })
+            .unwrap_or(0)
     }
 
     /// A multi-bar rest: its thick bar across the middle line, and the

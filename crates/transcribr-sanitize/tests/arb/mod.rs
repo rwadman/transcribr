@@ -81,9 +81,10 @@ pub fn arb_measure() -> impl Strategy<Value = RawMeasure> {
         prop::option::weighted(0.3, -10i8..=10),
         prop::option::weighted(0.3, (0u32..300, 0u32..40)),
         prop::collection::vec(arb_event(), 0..8),
+        prop::option::weighted(0.1, 0u8..4),
     )
         .prop_map(
-            |(multi_rest, uncertain, clef, key, time, events)| RawMeasure {
+            |(multi_rest, uncertain, clef, key, time, events, repeat)| RawMeasure {
                 multi_rest,
                 uncertain,
                 count_uncertain: uncertain && multi_rest.is_some(),
@@ -92,6 +93,7 @@ pub fn arb_measure() -> impl Strategy<Value = RawMeasure> {
                 key,
                 time,
                 events,
+                repeat,
             },
         )
 }

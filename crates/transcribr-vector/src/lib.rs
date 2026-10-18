@@ -8,12 +8,21 @@ pub mod extract;
 mod read;
 
 pub use extract::{extract, Fill, Glyph, Line, VectorPage, DPI};
-pub use read::read_page;
+mod parts;
+
+pub use read::{read_page, StaffLook};
 use transcribr_omr::PageLayout;
 
 /// The layout of each page of the PDF in `data`, or `None` for a page
 /// that draws no SMuFL music glyphs (a scan, or music drawn as plain
-/// outlines), which must be read from its image instead.
+/// outlines), which must be read from its image instead. Each staff is
+/// matched to its part across the whole document (see [`parts`]).
 pub fn read_pdf(data: Vec<u8>) -> Result<Vec<Option<PageLayout>>, String> {
-    Ok(extract(data)?.iter().map(read_page).collect())
+    let mut read: Vec<Option<parts::Looked>> =
+        extract(data)?.iter().map(read::read_page_looks).collect();
+    parts::assign(&mut read);
+    Ok(read
+        .into_iter()
+        .map(|r| r.map(|(layout, _)| layout))
+        .collect())
 }

@@ -50,6 +50,9 @@ pub struct RawStaff {
 /// nothing readable).
 #[derive(Clone, Debug, Default)]
 pub struct RawMeasure {
+    /// A repeat sign (simile): the measure is the `n` measures before
+    /// it played again.
+    pub repeat: Option<u8>,
     pub multi_rest: Option<u32>,
     /// The recognizer wasn't sure of the barlines bounding this measure.
     pub uncertain: bool,
@@ -426,5 +429,37 @@ mod tests {
         let xml = transcribr_musicxml::write_verified(&score);
         assert!(!xml.fell_back_to_skeleton);
         assert_eq!(xml.musicxml.matches(r#"<tie type="start"/>"#).count(), 2);
+    }
+
+    #[test]
+    fn a_repeat_sign_plays_the_measure_before_again() {
+        let quarters = || RawMeasure {
+            events: (0..4)
+                .map(|i| RawEvent {
+                    kind: RawEventKind::Notes(vec![RawHead::plain(i)]),
+                    durations: vec![(transcribr_ir::Rational::QUARTER, 0.0)],
+                    voice: None,
+                    tuplet: None,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let page = RawPage {
+            systems: vec![RawSystem {
+                staves: vec![RawStaff {
+                    measures: vec![
+                        quarters(),
+                        RawMeasure {
+                            repeat: Some(1),
+                            ..Default::default()
+                        },
+                    ],
+                }],
+            }],
+        };
+        let score = sanitize(&[page]);
+        let measures = score.parts()[0].measures();
+        assert_eq!(measures[1].voices()[0].events().len(), 4);
+        assert!(!measures[1].flagged());
     }
 }
