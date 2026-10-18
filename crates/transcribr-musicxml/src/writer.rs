@@ -682,6 +682,8 @@ fn write_event(
                 write_time_modification(w, tuplet)?;
                 if note_head.slash {
                     write_text_element(w, "notehead", "slash")?;
+                } else if note_head.cross {
+                    write_text_element(w, "notehead", "x")?;
                 }
                 // The bracket is marked once per chord, on its first note.
                 let marks = bracket.filter(|(a, b)| note_index == 0 && (*a || *b));

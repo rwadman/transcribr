@@ -21,7 +21,8 @@ fn is_music(ch: char) -> bool {
 /// What a SMuFL glyph is, for the ones read here.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Sym {
-    Head(HeadKind, bool),
+    /// A notehead: its kind, a slash, an x.
+    Head(HeadKind, bool, bool),
     Rest(RestKind),
     Clef(RawClef),
     /// Flat (-1), natural (0), sharp (1), double sharp (2), double flat
@@ -44,12 +45,15 @@ fn sym(ch: char) -> Option<Sym> {
     Some(match ch as u32 {
         // Whole and double whole (no stem: whole), half, black; the
         // same as x noteheads (drums).
-        0xE0A0 | 0xE0A2 | 0xE0A6 | 0xE0A7 => Sym::Head(Hollow, false),
-        0xE0A3 | 0xE0A8 => Sym::Head(Hollow, false),
-        0xE0A4 | 0xE0A9 | 0xE0B3..=0xE0B4 => Sym::Head(Filled, false),
+        0xE0A0 | 0xE0A2 => Sym::Head(Hollow, false, false),
+        0xE0A3 => Sym::Head(Hollow, false, false),
+        0xE0A4 => Sym::Head(Filled, false, false),
+        // x noteheads: whole, half, black; circled x.
+        0xE0A6..=0xE0A8 => Sym::Head(Hollow, false, true),
+        0xE0A9 | 0xE0B3 | 0xE0B4 => Sym::Head(Filled, false, true),
         // Slashes (rhythm only).
-        0xE100 | 0xE101 => Sym::Head(Slash, true),
-        0xE102 | 0xE103 => Sym::Head(Hollow, true),
+        0xE100 | 0xE101 => Sym::Head(Slash, true, false),
+        0xE102 | 0xE103 => Sym::Head(Hollow, true, false),
         0xE4E2 | 0xE4E3 => Sym::Rest(RestKind::Whole),
         0xE4E4 => Sym::Rest(RestKind::Half),
         0xE4E5 => Sym::Rest(RestKind::Quarter),
@@ -493,7 +497,20 @@ fn measures(
             } else {
                 above
             };
-            staff_markings(page, layout, above, below)
+            // Under it, only the part of the gap next to it: what's
+            // nearer the staff below belongs to that one.
+            let bottom = layout.staff.bottom();
+            let next = layouts
+                .iter()
+                .map(|l| l.staff.top())
+                .filter(|&t| t > bottom)
+                .fold(f64::INFINITY, f64::min);
+            let text_below = if next.is_finite() {
+                below.min(bottom + (next - bottom) * 0.35)
+            } else {
+                below
+            };
+            staff_markings(page, layout, above, below, text_below)
         })
         .collect();
     // Chord symbols over each staff, read across the whole system.
@@ -681,7 +698,7 @@ impl StaffMeasure<'_, '_> {
         // first note isn't read as a key signature.
         let mut heads: Vec<Head> = Vec::new();
         for g in self.glyphs.iter().filter(|g| kept(g)) {
-            let Sym::Head(kind, slash) = g.sym else {
+            let Sym::Head(kind, slash, cross) = g.sym else {
                 continue;
             };
             let (left, right) = (g.g.x, g.g.x + g.width(sp));
@@ -703,6 +720,7 @@ impl StaffMeasure<'_, '_> {
                 accidental: None,
                 tied: false,
                 small: !normal(g),
+                cross,
             });
             let last = heads.last_mut().unwrap();
             last.tied = self.tied(last, right);
@@ -1270,7 +1288,8 @@ fn metronome_note(ch: char) -> Option<u32> {
     })
 }
 
-/// The markings around a staff (its band runs from `above` to `below`):
+/// The markings around a staff (its band runs from `above` to `below`;
+/// text under it only down to `text_below`):
 /// where each belongs (its left edge; a hairpin gives its start and its
 /// end), what it is, and whether it's under the staff.
 fn staff_markings(
@@ -1278,6 +1297,7 @@ fn staff_markings(
     layout: &StaffLayout,
     above: f64,
     below: f64,
+    text_below: f64,
 ) -> Vec<(f64, transcribr_sanitize::RawMarkingKind, bool)> {
     use transcribr_sanitize::RawMarkingKind as K;
     let staff = &layout.staff;
@@ -1367,7 +1387,10 @@ fn staff_markings(
         .glyphs
         .iter()
         .filter(|g| !is_music(g.ch) || metronome_note(g.ch).is_some() || g.ch as u32 == 0xECB7)
-        .filter(|g| g.x >= left - 8.0 * sp && g.x < right && g.y >= above && g.y < top - 0.5 * sp)
+        .filter(|g| g.x >= left - 8.0 * sp && g.x < right)
+        .filter(|g| {
+            (g.y >= above && g.y < top - 0.5 * sp) || (g.y > bottom + sp && g.y < text_below)
+        })
         .collect();
     glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
     // Text drawn more than once on the spot (for boldness) counts once.
@@ -1459,9 +1482,30 @@ fn staff_markings(
             None => {}
         }
     }
-    for (x0, _, _, _, raw) in lines {
-        let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-        if text.is_empty() {
+    // A row of four or more separate words on one baseline is lyrics.
+    let lyric_rows: Vec<f64> = lines
+        .iter()
+        .map(|l| l.2)
+        .filter(|&y| {
+            lines
+                .iter()
+                .filter(|o| (o.2 - y).abs() < 0.25 * o.3)
+                .count()
+                >= 4
+        })
+        .collect();
+    for (x0, x1, y, size, raw) in lines {
+        let text: String = raw
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace('ﬁ', "fi")
+            .replace('ﬂ', "fl");
+        if text.is_empty() || lyric_rows.iter().any(|&r| (r - y).abs() < 0.25 * size) {
+            continue;
+        }
+        // Credits ("Arr: …"), set high and flush with the right margin.
+        if x1 > right - 1.5 * sp && y < top - 3.0 * sp {
             continue;
         }
         // A metronome mark: note glyph, "=", a number.
@@ -1507,7 +1551,7 @@ fn staff_markings(
         {
             continue;
         }
-        out.push((x0.max(left), K::Words(text), false));
+        out.push((x0.max(left), K::Words(text), y > bottom));
     }
     out
 }

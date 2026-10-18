@@ -506,6 +506,7 @@ mod tests {
                 accidental,
                 tied,
                 slash: false,
+                cross: false,
             }]),
             durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
             voice: None,
