@@ -4,7 +4,8 @@
 use proptest::prelude::*;
 use transcribr_ir::Rational;
 use transcribr_sanitize::{
-    RawChord, RawClef, RawEvent, RawEventKind, RawHead, RawMeasure, RawPage, RawStaff, RawSystem,
+    RawChord, RawClef, RawEvent, RawEventKind, RawHead, RawMeasure, RawPage, RawStaff,
+    RawStructure, RawSystem,
 };
 
 pub fn arb_clef() -> impl Strategy<Value = RawClef> {
@@ -97,9 +98,15 @@ pub fn arb_measure() -> impl Strategy<Value = RawMeasure> {
             ),
             0..3,
         ),
+        (
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+            prop::option::weighted(0.1, "[0-9, .]{0,5}"),
+        ),
     )
         .prop_map(
-            |(multi_rest, uncertain, clef, key, time, events, repeat, chords)| RawMeasure {
+            |(multi_rest, uncertain, clef, key, time, events, repeat, chords, form)| RawMeasure {
                 multi_rest,
                 uncertain,
                 count_uncertain: uncertain && multi_rest.is_some(),
@@ -109,6 +116,19 @@ pub fn arb_measure() -> impl Strategy<Value = RawMeasure> {
                 time,
                 events,
                 repeat,
+                structure: RawStructure {
+                    repeat_start: form.0,
+                    repeat_end: form.1,
+                    final_bar: form.2,
+                    ending_start: form.3.clone(),
+                    ending_stop: form.3.map(|n| (n, form.0)),
+                    jumps: if form.1 {
+                        vec!["D.S. al Coda".into()]
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
+                },
                 chords: chords
                     .into_iter()
                     .map(|(text, before, before_upper, at)| RawChord {

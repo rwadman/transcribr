@@ -3,7 +3,9 @@
 //! the same rules hold at any resolution.
 
 use image::{GrayImage, Luma};
-use transcribr_sanitize::{Bounds, RawChord, RawMeasure, RawPage, RawStaff, RawSystem};
+use transcribr_sanitize::{
+    Bounds, RawChord, RawMeasure, RawPage, RawStaff, RawStructure, RawSystem,
+};
 
 use crate::accidentals::attach_accidentals;
 use crate::digits::DigitTemplates;
@@ -69,6 +71,8 @@ pub struct MeasureBox {
     pub repeats: Vec<u8>,
     /// Per staff, the chord symbols printed over it: left edge and text.
     pub chords: Vec<Vec<(f64, String)>>,
+    /// Repeats, ending, barline and jumps (the same for every staff).
+    pub structure: RawStructure,
 }
 
 #[derive(Debug, Clone)]
@@ -135,6 +139,7 @@ impl PageLayout {
                                     key: signature.key,
                                     time: signature.time,
                                     repeat: m.repeats.get(k).copied().filter(|&n| n > 0),
+                                    structure: m.structure.clone(),
                                     chords: chords_at(
                                         m.chords.get(k).map_or(&[][..], |v| v.as_slice()),
                                         &events,
@@ -767,6 +772,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
                 tuplet_marks: Vec::new(),
                 repeats: Vec::new(),
                 chords: Vec::new(),
+                structure: RawStructure::default(),
             });
         }
         start = bar.x1;
@@ -789,6 +795,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
             tuplet_marks: Vec::new(),
             repeats: Vec::new(),
             chords: Vec::new(),
+            structure: RawStructure::default(),
         });
     }
 

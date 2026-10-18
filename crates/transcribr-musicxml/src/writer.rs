@@ -110,6 +110,47 @@ fn write_measure(
         transpose,
     )?;
 
+    let structure = measure.structure();
+    if structure.repeat_start || structure.ending_start.is_some() {
+        let mut barline = BytesStart::new("barline");
+        barline.push_attribute(("location", "left"));
+        w.write_event(Event::Start(barline))?;
+        if structure.repeat_start {
+            write_text_element(w, "bar-style", "heavy-light")?;
+        }
+        if let Some(numbers) = &structure.ending_start {
+            let mut ending = BytesStart::new("ending");
+            ending.push_attribute(("number", ending_numbers(numbers).as_str()));
+            ending.push_attribute(("type", "start"));
+            w.write_event(Event::Start(ending))?;
+            w.write_event(Event::Text(BytesText::new(numbers)))?;
+            w.write_event(Event::End(quick_xml::events::BytesEnd::new("ending")))?;
+        }
+        if structure.repeat_start {
+            let mut repeat = BytesStart::new("repeat");
+            repeat.push_attribute(("direction", "forward"));
+            w.write_event(Event::Empty(repeat))?;
+        }
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new("barline")))?;
+    }
+    for (sign, on) in [("segno", structure.segno), ("coda", structure.coda)] {
+        if on {
+            let mut direction = BytesStart::new("direction");
+            direction.push_attribute(("placement", "above"));
+            w.write_event(Event::Start(direction))?;
+            w.write_event(Event::Start(BytesStart::new("direction-type")))?;
+            w.write_event(Event::Empty(BytesStart::new(sign)))?;
+            w.write_event(Event::End(quick_xml::events::BytesEnd::new(
+                "direction-type",
+            )))?;
+            // For playback: where a D.S. or To Coda goes.
+            let mut sound = BytesStart::new("sound");
+            sound.push_attribute((sign, sign));
+            w.write_event(Event::Empty(sound))?;
+            w.write_event(Event::End(quick_xml::events::BytesEnd::new("direction")))?;
+        }
+    }
+
     if measure.flagged() {
         write_flag(w)?;
     }
@@ -163,6 +204,68 @@ fn write_measure(
         if voice_index + 1 < measure.voices().len() {
             write_backup(w, divisions, voice_length)?;
         }
+    }
+
+    // At the end of the measure: its jumps, then its right barline.
+    for jump in &structure.jumps {
+        let mut direction = BytesStart::new("direction");
+        direction.push_attribute(("placement", "above"));
+        w.write_event(Event::Start(direction))?;
+        w.write_event(Event::Start(BytesStart::new("direction-type")))?;
+        write_text_element(w, "words", jump)?;
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new(
+            "direction-type",
+        )))?;
+        // For playback: what the words say to do.
+        let lower = jump.to_lowercase();
+        let mut sound = BytesStart::new("sound");
+        let mut any = false;
+        for (word, attribute, value) in [
+            ("d.s.", "dalsegno", "segno"),
+            ("d.c.", "dacapo", "yes"),
+            ("to coda", "tocoda", "coda"),
+        ] {
+            if lower.contains(word) {
+                sound.push_attribute((attribute, value));
+                any = true;
+            }
+        }
+        if lower
+            .split(|c: char| !c.is_alphabetic())
+            .any(|w| w == "fine")
+        {
+            sound.push_attribute(("fine", "yes"));
+            any = true;
+        }
+        if any {
+            w.write_event(Event::Empty(sound))?;
+        }
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new("direction")))?;
+    }
+    let style = match (structure.repeat_end, structure.right_bar) {
+        (true, _) | (_, transcribr_ir::BarStyle::Final) => Some("light-heavy"),
+        (_, transcribr_ir::BarStyle::Double) => Some("light-light"),
+        _ => None,
+    };
+    if style.is_some() || structure.ending_stop.is_some() {
+        let mut barline = BytesStart::new("barline");
+        barline.push_attribute(("location", "right"));
+        w.write_event(Event::Start(barline))?;
+        if let Some(style) = style {
+            write_text_element(w, "bar-style", style)?;
+        }
+        if let Some((numbers, hook)) = &structure.ending_stop {
+            let mut ending = BytesStart::new("ending");
+            ending.push_attribute(("number", ending_numbers(numbers).as_str()));
+            ending.push_attribute(("type", if *hook { "stop" } else { "discontinue" }));
+            w.write_event(Event::Empty(ending))?;
+        }
+        if structure.repeat_end {
+            let mut repeat = BytesStart::new("repeat");
+            repeat.push_attribute(("direction", "backward"));
+            w.write_event(Event::Empty(repeat))?;
+        }
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new("barline")))?;
     }
 
     w.write_event(Event::End(quick_xml::events::BytesEnd::new("measure")))?;
@@ -235,6 +338,20 @@ fn write_attributes(
 
     w.write_event(Event::End(quick_xml::events::BytesEnd::new("attributes")))?;
     Ok(())
+}
+
+/// An ending's `number` attribute: its numbers, comma-separated ("1, 2."
+/// is "1, 2"); "1" if none can be read.
+fn ending_numbers(printed: &str) -> String {
+    let numbers: Vec<&str> = printed
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if numbers.is_empty() {
+        "1".to_string()
+    } else {
+        numbers.join(", ")
+    }
 }
 
 /// A chord symbol, `offset` ticks after the current position.

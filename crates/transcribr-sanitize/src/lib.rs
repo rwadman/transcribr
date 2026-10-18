@@ -46,6 +46,71 @@ pub struct RawStaff {
     pub measures: Vec<RawMeasure>,
 }
 
+/// What [`transcribr_ir::Structure`] says, as read off the page (and
+/// kept in the review session).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RawStructure {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeat_start: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeat_end: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub double_bar: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub final_bar: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending_start: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending_stop: Option<(String, bool)>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub segno: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub coda: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jumps: Vec<String>,
+}
+
+impl RawStructure {
+    /// The parts that belong at the measure's start (its left barline,
+    /// segno and coda) and at its end (the rest), for a multi-bar rest
+    /// written as several measures.
+    pub fn split(&self) -> (transcribr_ir::Structure, transcribr_ir::Structure) {
+        let start = transcribr_ir::Structure {
+            repeat_start: self.repeat_start,
+            ending_start: self.ending_start.clone(),
+            segno: self.segno,
+            coda: self.coda,
+            ..Default::default()
+        };
+        let end = transcribr_ir::Structure {
+            repeat_end: self.repeat_end,
+            right_bar: if self.final_bar {
+                transcribr_ir::BarStyle::Final
+            } else if self.double_bar {
+                transcribr_ir::BarStyle::Double
+            } else {
+                transcribr_ir::BarStyle::Regular
+            },
+            ending_stop: self.ending_stop.clone(),
+            jumps: self.jumps.clone(),
+            ..Default::default()
+        };
+        (start, end)
+    }
+
+    /// All of it on one measure.
+    pub fn to_structure(&self) -> transcribr_ir::Structure {
+        let (start, end) = self.split();
+        transcribr_ir::Structure {
+            repeat_start: start.repeat_start,
+            ending_start: start.ending_start,
+            segno: start.segno,
+            coda: start.coda,
+            ..end
+        }
+    }
+}
+
 /// A chord symbol over a measure, as printed, and where it is: how many
 /// of the measure's events (in the order given, left to right) come
 /// before it, counting all of them and only those not in voice 2, and
@@ -65,6 +130,8 @@ pub struct RawChord {
 /// nothing readable).
 #[derive(Clone, Debug, Default)]
 pub struct RawMeasure {
+    /// Repeats, ending, barline and jumps at this measure.
+    pub structure: RawStructure,
     /// Chord symbols printed over the measure.
     pub chords: Vec<RawChord>,
     /// A repeat sign (simile): the measure is the `n` measures before

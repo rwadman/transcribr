@@ -79,3 +79,64 @@ fn chord_symbols_over_a_measure_rest_are_kept() {
     assert!(check_musicxml(&xml).is_ok());
     assert_eq!(xml.matches("<harmony").count(), 2);
 }
+
+#[test]
+fn repeats_endings_and_jumps_are_written() {
+    use transcribr_ir::{BarStyle, Structure};
+    let measure = |structure: Structure| {
+        Measure::rest(Rational::WHOLE, MeasureAttributes::default()).with_structure(structure)
+    };
+    let first = Measure::rest(
+        Rational::WHOLE,
+        MeasureAttributes {
+            clef: None,
+            key: Some(Key::c_major()),
+            time: Some(Time::new(4, 4).unwrap()),
+        },
+    )
+    .with_structure(Structure {
+        repeat_start: true,
+        segno: true,
+        ..Structure::default()
+    });
+    let measures = vec![
+        first,
+        measure(Structure {
+            ending_start: Some("1.".into()),
+            ending_stop: Some(("1.".into(), true)),
+            repeat_end: true,
+            ..Structure::default()
+        }),
+        measure(Structure {
+            ending_start: Some("2.".into()),
+            ending_stop: Some(("2.".into(), false)),
+            jumps: vec!["D.S. al Coda".into()],
+            right_bar: BarStyle::Double,
+            ..Structure::default()
+        }),
+        measure(Structure {
+            coda: true,
+            right_bar: BarStyle::Final,
+            ..Structure::default()
+        }),
+    ];
+    let score = Score::new(vec![PartBuilder::new().finish("Lead", measures).unwrap()]).unwrap();
+    let verified = write_verified(&score);
+    assert!(!verified.fell_back_to_skeleton);
+    let xml = &verified.musicxml;
+    assert!(check_musicxml(xml).is_ok());
+    for expected in [
+        r#"<repeat direction="forward"/>"#,
+        r#"<repeat direction="backward"/>"#,
+        r#"<ending number="1" type="start">1.</ending>"#,
+        r#"<ending number="1" type="stop"/>"#,
+        r#"<ending number="2" type="discontinue"/>"#,
+        "<segno/>",
+        "<coda/>",
+        r#"<sound dalsegno="segno"/>"#,
+        "<bar-style>light-light</bar-style>",
+        "<bar-style>light-heavy</bar-style>",
+    ] {
+        assert!(xml.contains(expected), "missing {expected}");
+    }
+}

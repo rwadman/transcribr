@@ -593,6 +593,10 @@ fn metrics(s: &Summary) -> Vec<(&'static str, Option<f64>)> {
             f1(c.matched_chords, c.truth_chords, c.pred_chords),
         ),
         (
+            "repeats, endings, jumps (F1)",
+            f1(c.matched_structure, c.truth_structure, c.pred_structure),
+        ),
+        (
             "chord roots (F1)",
             f1(c.matched_chord_roots, c.truth_chords, c.pred_chords),
         ),

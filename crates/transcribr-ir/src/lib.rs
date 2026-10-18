@@ -13,6 +13,7 @@ mod pitch;
 mod rational;
 mod score;
 mod span;
+mod structure;
 
 pub use attributes::{
     Clef, ClefError, ClefSign, Key, KeyError, Time, TimeError, TimeSymbol, Transpose,
@@ -25,3 +26,4 @@ pub use pitch::{Pitch, PitchError, Step};
 pub use rational::Rational;
 pub use score::{skeleton, Score, ScoreError};
 pub use span::{SpanError, SpanId, SpanRegistry};
+pub use structure::{BarStyle, Structure};

@@ -29,6 +29,10 @@ pub struct Measure {
     pub signature: Signature,
     /// Chord symbols, in order.
     pub chords: Vec<Chord>,
+    /// Its part in the form: "repeat-start", "repeat-end",
+    /// "ending-start:1", "ending-stop:2", "ending-open:2", "double",
+    /// "final", "segno", "coda", "ds", "dc", "tocoda", "fine".
+    pub structure: Vec<String>,
 }
 
 /// A chord symbol: where in the measure, and what it says.
@@ -161,6 +165,67 @@ fn parse_part(part: Node) -> Result<Vec<Staff>> {
                 }
             }
             match name {
+                "barline" => {
+                    let left = el.attribute("location") == Some("left");
+                    let style = child_text(el, "bar-style").unwrap_or("");
+                    let repeat = child(el, "repeat").and_then(|r| r.attribute("direction"));
+                    let mut items: Vec<String> = Vec::new();
+                    match (left, repeat) {
+                        (true, Some("forward")) => items.push("repeat-start".into()),
+                        (false, Some("backward")) => items.push("repeat-end".into()),
+                        (false, None) if style == "light-light" => items.push("double".into()),
+                        (false, None) if style == "light-heavy" => items.push("final".into()),
+                        _ => {}
+                    }
+                    if let Some(ending) = child(el, "ending") {
+                        let number = ending.attribute("number").unwrap_or("").replace(' ', "");
+                        let kind = match ending.attribute("type") {
+                            Some("start") => "start",
+                            Some("stop") => "stop",
+                            _ => "open",
+                        };
+                        items.push(format!("ending-{kind}:{number}"));
+                    }
+                    for m in &mut current {
+                        m.structure.extend(items.iter().cloned());
+                    }
+                }
+                "direction" => {
+                    // From the signs and words printed, and from <sound>,
+                    // which says what they mean ("To ⊕" is words "To" and
+                    // tocoda): each item once per direction.
+                    let mut items: Vec<String> = Vec::new();
+                    for t in el.descendants().filter(|n| n.is_element()) {
+                        let in_type = t.parent().is_some_and(|p| p.has_tag_name("direction-type"));
+                        match t.tag_name().name() {
+                            "segno" if in_type => items.push("segno".into()),
+                            "coda" if in_type => items.push("coda".into()),
+                            "words" => items.extend(jump_words(t.text().unwrap_or(""))),
+                            "sound" => {
+                                for (attribute, item) in [
+                                    ("dalsegno", "ds"),
+                                    ("dacapo", "dc"),
+                                    ("tocoda", "tocoda"),
+                                    ("fine", "fine"),
+                                ] {
+                                    if t.attribute(attribute).is_some() {
+                                        items.push(item.into());
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    items.sort();
+                    items.dedup();
+                    // A coda sign beside "To" is the To Coda's.
+                    if items.iter().any(|i| i == "tocoda") {
+                        items.retain(|i| i != "coda");
+                    }
+                    for m in &mut current {
+                        m.structure.extend(items.iter().cloned());
+                    }
+                }
                 "attributes" => {
                     update_signatures(el, &mut signatures);
                     if let Some(d) = child_num::<i64>(el, "divisions") {
@@ -307,6 +372,28 @@ fn update_signatures(attributes: Node, signatures: &mut [Signature]) {
             _ => {}
         }
     }
+}
+
+/// The jumps a direction's words name.
+pub fn jump_words(text: &str) -> Vec<String> {
+    let lower = text.to_lowercase();
+    let mut jumps = Vec::new();
+    if lower.contains("d.s.") || lower.contains("dal segno") {
+        jumps.push("ds".to_string());
+    }
+    if lower.contains("d.c.") || lower.contains("da capo") {
+        jumps.push("dc".to_string());
+    }
+    if lower.contains("to coda") {
+        jumps.push("tocoda".to_string());
+    }
+    if lower
+        .split(|c: char| !c.is_alphabetic())
+        .any(|w| w == "fine")
+    {
+        jumps.push("fine".to_string());
+    }
+    jumps
 }
 
 fn note_kind(note: Node) -> Result<Kind> {
