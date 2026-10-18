@@ -26,6 +26,11 @@ pub const READINGS: usize = 3;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     pub parts: Vec<SessionPart>,
+    /// What a single-part session is played on, by name ("Tenor
+    /// Saxophone"): it names the part and says how it transposes. `None`
+    /// leaves the part unnamed, at concert pitch.
+    #[serde(default)]
+    pub instrument: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -456,6 +461,7 @@ impl Session {
                     measures,
                 })
                 .collect(),
+            instrument: None,
         }
     }
 

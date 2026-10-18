@@ -29,6 +29,7 @@ interface Measure {
 
 interface Session {
   parts: { name: string; measures: Measure[] }[];
+  instrument: string | null;
 }
 
 interface Opened {
@@ -36,7 +37,7 @@ interface Opened {
   pages: { width: number; height: number }[];
   session: Session;
   flagged: [number, number][];
-  instrument: string | null;
+  instruments: string[];
 }
 
 interface Exported {
@@ -82,6 +83,8 @@ const reason = (flag: string) => REASONS[flag] ?? flag.replace(/_/g, " ");
 // ---- State ----
 
 let doc: Opened | null = null;
+/// The instrument was picked by hand rather than guessed.
+let instrumentPicked = false;
 let flagged: Key[] = [];
 let current: Key | null = null;
 /// Page images, loaded for drawing crops.
@@ -152,6 +155,7 @@ async function pickAndOpen() {
 
 async function load(opened: Opened) {
   doc = opened;
+  instrumentPicked = false;
   flagged = opened.flagged;
   current = null;
   notation.clear();
@@ -391,7 +395,7 @@ function showExport() {
   $("export-title").textContent = flagged.length ? "Export with bars still to check" : "Ready to export";
   $("export-summary").textContent = [
     `${bars} bar${bars === 1 ? "" : "s"}`,
-    parts > 1 ? `${parts} parts` : doc!.instrument ?? "",
+    parts > 1 ? `${parts} parts` : "",
     reviewed ? `${reviewed} picked by you` : "",
   ]
     .filter(Boolean)
@@ -402,8 +406,42 @@ function showExport() {
       ? "Every bar transcribr was unsure of has been checked."
       : "transcribr was sure of every bar.";
   $("export-result").textContent = "";
+  showInstrument();
   $("back-to-review").hidden = all.every((m) => !m.location);
   show("export");
+}
+
+function showInstrument() {
+  const field = $("instrument-field");
+  field.hidden = doc!.instruments.length === 0;
+  if (field.hidden) return;
+  const select = $<HTMLSelectElement>("instrument");
+  const current = doc!.session.instrument;
+  select.replaceChildren(
+    el("option", { value: "", selected: current === null }, "Not set (concert pitch)"),
+    ...doc!.instruments.map((name) => el("option", { value: name, selected: name === current }, name)),
+  );
+  const why = instrumentPicked
+    ? ""
+    : current
+      ? " Guessed from the file name."
+      : " The file name didn't say.";
+  $("instrument-hint").textContent = `So a B♭ or E♭ part sounds at the right pitch in MuseScore.${why}`;
+}
+
+async function setInstrument() {
+  const select = $<HTMLSelectElement>("instrument");
+  try {
+    doc!.session.instrument = await invoke<string | null>("set_instrument", {
+      name: select.value || null,
+    });
+    instrumentPicked = true;
+    showInstrument();
+    $("export-result").textContent = "";
+  } catch (e) {
+    toast(String(e));
+    showInstrument();
+  }
 }
 
 async function save() {
@@ -441,6 +479,7 @@ $("next").addEventListener("click", () => {
 });
 $("to-export").addEventListener("click", showExport);
 $("save").addEventListener("click", save);
+$("instrument").addEventListener("change", setInstrument);
 $("musescore").addEventListener("click", openInMuseScore);
 $("back-to-review").addEventListener("click", () => {
   show("review");

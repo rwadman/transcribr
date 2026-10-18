@@ -12,10 +12,10 @@ use transcribr_sanitize::{ChoiceError, Session};
 pub struct Doc {
     pub inputs: Vec<PathBuf>,
     pub session: Session,
-    /// Each page as PNG: the deskewed image the measure boxes are in.
+    /// Each page as PNG: the scan, straightened as recognition
+    /// straightened it, so the measure boxes fit it.
     pub pages: Vec<Vec<u8>>,
     sizes: Vec<PageSize>,
-    instrument: Option<Instrument>,
     /// Where the score was last saved.
     pub saved: Option<PathBuf>,
     /// No reading has been chosen since it was saved.
@@ -35,14 +35,17 @@ pub struct Opened {
     pub pages: Vec<PageSize>,
     pub session: Session,
     pub flagged: Vec<(usize, usize)>,
-    pub instrument: Option<&'static str>,
+    /// Instruments to choose from, for a single-part sheet (empty for a
+    /// full score, whose parts aren't named yet).
+    pub instruments: Vec<&'static str>,
 }
 
 impl Doc {
     pub fn new(inputs: Vec<PathBuf>, recognized: &[RecognizedPage]) -> Doc {
-        let session = transcribr_pipeline::session(recognized);
-        let instrument = transcribr_pipeline::instrument_for(None, &inputs).unwrap_or(None);
-        let pages = recognized.iter().map(|p| png(&p.image)).collect();
+        let mut session = transcribr_pipeline::session(recognized);
+        session.instrument =
+            transcribr_pipeline::guess_instrument(&session, &inputs).map(|i| i.name.to_string());
+        let pages = recognized.iter().map(|p| png(&p.display)).collect();
         let sizes = recognized
             .iter()
             .map(|p| PageSize {
@@ -55,7 +58,6 @@ impl Doc {
             session,
             pages,
             sizes,
-            instrument,
             saved: None,
             saved_is_current: false,
         }
@@ -67,7 +69,11 @@ impl Doc {
             pages: self.sizes.clone(),
             session: self.session.clone(),
             flagged: self.session.flagged(),
-            instrument: self.output_instrument().map(|i| i.name),
+            instruments: if self.session.parts.len() == 1 {
+                transcribr_pipeline::instrument::names().collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -90,14 +96,24 @@ impl Doc {
         Ok(self.session.flagged())
     }
 
-    fn output_instrument(&self) -> Option<Instrument> {
-        transcribr_pipeline::output_score(&self.session, self.instrument, false).1
+    /// Sets what the part is played on (`None`: unnamed, concert pitch).
+    /// Returns the instrument's name as stored.
+    pub fn set_instrument(&mut self, name: Option<&str>) -> Result<Option<&'static str>, String> {
+        let instrument: Option<Instrument> = match name {
+            Some(name) => Some(
+                transcribr_pipeline::instrument::parse(name)
+                    .ok_or_else(|| format!("unknown instrument {name:?}"))?,
+            ),
+            None => None,
+        };
+        self.session.instrument = instrument.map(|i| i.name.to_string());
+        Ok(instrument.map(|i| i.name))
     }
 
     /// The score with the choices made, written and verified, as
     /// `.mxl` if `path` says so.
     pub fn write(&self, path: &Path) -> transcribr_pipeline::Written {
-        let (score, _) = transcribr_pipeline::output_score(&self.session, self.instrument, false);
+        let (score, _) = transcribr_pipeline::output_score(&self.session);
         transcribr_pipeline::write(&score, transcribr_pipeline::is_mxl(path))
     }
 }
@@ -118,6 +134,7 @@ mod tests {
         let image = image::GrayImage::from_pixel(200, 100, image::Luma([255]));
         let layout = transcribr_omr::analyze_page(&image);
         RecognizedPage {
+            display: image.clone(),
             image,
             layout,
             dpi: 300.0,
@@ -141,5 +158,29 @@ mod tests {
         assert!(mxl.bytes.starts_with(b"PK"));
         // The session must reach the window as JSON.
         assert!(serde_json::to_string(&opened).is_ok());
+    }
+
+    #[test]
+    fn the_instrument_is_guessed_and_can_be_changed() {
+        let mut doc = Doc::new(
+            vec![PathBuf::from("/x/All of Me - Tenor Saxophone.pdf")],
+            &[blank_page()],
+        );
+        assert_eq!(doc.session.instrument.as_deref(), Some("Tenor Saxophone"));
+        let tenor = String::from_utf8(doc.write(Path::new("a.musicxml")).bytes).unwrap();
+        assert!(tenor.contains("<octave-change>-1</octave-change>"));
+
+        assert_eq!(
+            doc.set_instrument(Some("alto sax")),
+            Ok(Some("Alto Saxophone"))
+        );
+        let alto = String::from_utf8(doc.write(Path::new("a.musicxml")).bytes).unwrap();
+        assert!(alto.contains("<part-name>Alto Saxophone</part-name>"));
+        assert!(alto.contains("<chromatic>-9</chromatic>"));
+
+        assert_eq!(doc.set_instrument(None), Ok(None));
+        let plain = String::from_utf8(doc.write(Path::new("a.musicxml")).bytes).unwrap();
+        assert!(!plain.contains("<transpose>"));
+        assert!(doc.set_instrument(Some("kazoo")).is_err());
     }
 }

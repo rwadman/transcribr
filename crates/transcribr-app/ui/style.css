@@ -471,6 +471,34 @@ main {
   color: var(--muted);
 }
 
+.field {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 20px 0 0;
+}
+
+.field-label {
+  font-weight: 600;
+}
+
+.field select {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px;
+  max-width: 260px;
+}
+
+.field-hint {
+  grid-column: 2;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .export-actions {
   display: flex;
   gap: 10px;

@@ -71,6 +71,22 @@ pub fn deskew(binary: &GrayImage) -> (GrayImage, f64) {
     (rotate_degrees(binary, fine), fine)
 }
 
+/// `image` turned by `degrees` about its center, as [`deskew`] turns a
+/// page, but smoothly (bilinear) for showing a scan to a person rather
+/// than for recognition. The size stays the same, so positions found on
+/// the deskewed page hold on this one.
+pub fn straighten(image: &GrayImage, degrees: f64) -> GrayImage {
+    if degrees == 0.0 {
+        return image.clone();
+    }
+    rotate_about_center(
+        image,
+        degrees.to_radians() as f32,
+        Interpolation::Bilinear,
+        Border::Constant(Luma([255u8])),
+    )
+}
+
 fn search_best_angle(binary: &GrayImage, from: f64, to: f64, step: f64) -> f64 {
     let steps = (((to - from) / step).round() as i64).max(0);
     let mut best_angle = from;
