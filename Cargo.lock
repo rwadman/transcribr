@@ -2747,6 +2747,7 @@ dependencies = [
  "transcribr-musicxml",
  "transcribr-omr",
  "transcribr-sanitize",
+ "transcribr-vector",
 ]
 
 [[package]]
@@ -2759,6 +2760,17 @@ dependencies = [
  "thiserror 1.0.69",
  "transcribr-ir",
  "transcribr-musicxml",
+]
+
+[[package]]
+name = "transcribr-vector"
+version = "0.1.0"
+dependencies = [
+ "hayro",
+ "kurbo",
+ "transcribr-ir",
+ "transcribr-omr",
+ "transcribr-sanitize",
 ]
 
 [[package]]

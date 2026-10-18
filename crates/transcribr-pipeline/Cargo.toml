@@ -8,5 +8,6 @@ transcribr-ir = { path = "../transcribr-ir" }
 transcribr-musicxml = { path = "../transcribr-musicxml" }
 transcribr-input = { path = "../transcribr-input" }
 transcribr-omr = { path = "../transcribr-omr" }
+transcribr-vector = { path = "../transcribr-vector" }
 transcribr-sanitize = { path = "../transcribr-sanitize" }
 image.workspace = true

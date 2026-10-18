@@ -25,6 +25,27 @@ pub struct RecognizedPage {
     pub dpi: f64,
     /// How far the page was turned to straighten it, in degrees.
     pub angle: f64,
+    /// Read exactly from the PDF's music glyphs rather than from the
+    /// image.
+    pub exact: bool,
+}
+
+/// The pages of `input`, if it is a PDF, read from what it draws (see
+/// [`transcribr_vector`]); empty if it isn't a PDF or can't be read so.
+/// The pages must be rendered at [`transcribr_vector::DPI`] for the
+/// coordinates to match. Setting `TRANSCRIBR_NO_VECTOR` turns this off,
+/// to compare with reading the images.
+fn vector_layouts(input: &Path) -> Vec<Option<PageLayout>> {
+    let is_pdf = input
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if !is_pdf || std::env::var_os("TRANSCRIBR_NO_VECTOR").is_some() {
+        return Vec::new();
+    }
+    std::fs::read(input)
+        .ok()
+        .and_then(|data| transcribr_vector::read_pdf(data).ok())
+        .unwrap_or_default()
 }
 
 /// Load → preprocess → layout and symbols (PLAN.md §3) for every page of
@@ -35,11 +56,31 @@ pub fn recognize(
     mut on_page: impl FnMut(usize, &RecognizedPage),
 ) -> Result<Vec<RecognizedPage>, transcribr_input::InputError> {
     let mut pages = Vec::new();
+    // Per page, its layout read exactly from the PDF's drawing, where
+    // it draws music glyphs.
+    let mut exact: Vec<Option<PageLayout>> = Vec::new();
     for input in inputs {
-        pages.extend(transcribr_input::load_pages(input)?);
+        let loaded = transcribr_input::load_pages(input)?;
+        let mut read = vector_layouts(input);
+        read.resize(loaded.len(), None);
+        exact.extend(read);
+        pages.extend(loaded);
     }
     let mut recognized = Vec::with_capacity(pages.len());
     for (index, page) in pages.iter().enumerate() {
+        if let Some(layout) = exact[index].take() {
+            let page = RecognizedPage {
+                image: page.gray.clone(),
+                display: page.gray.clone(),
+                layout,
+                dpi: page.dpi,
+                angle: 0.0,
+                exact: true,
+            };
+            on_page(index, &page);
+            recognized.push(page);
+            continue;
+        }
         let binary = transcribr_input::preprocess::binarize_sauvola(&page.gray, 25, 0.2);
         let (deskewed, angle) = transcribr_input::preprocess::deskew(&binary);
         let image = transcribr_input::preprocess::denoise(&deskewed);
@@ -50,6 +91,7 @@ pub fn recognize(
             layout,
             dpi: page.dpi,
             angle,
+            exact: false,
         };
         on_page(index, &page);
         recognized.push(page);

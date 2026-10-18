@@ -1,0 +1,927 @@
+//! A vector page's glyphs, lines and fills, read as music: staves,
+//! barlines, systems and measures, and in each measure the clef, key and
+//! time, noteheads (with stems, beams, flags, dots, accidentals and
+//! ties), rests and tuplet numbers. Glyphs are SMuFL code points, so
+//! what each one is is known; only where it belongs is worked out here.
+
+use transcribr_omr::{
+    Barline, HeadKind, HeaderReading, MeasureBox, MultiRest, PageLayout, Rest, RestKind, Staff,
+    StaffLayout, Stem, SystemLayout,
+};
+use transcribr_sanitize::RawClef;
+
+use crate::extract::{Fill, Glyph, Line, VectorPage};
+
+type Head = transcribr_omr::Head;
+
+fn is_music(ch: char) -> bool {
+    ('\u{E000}'..='\u{F8FF}').contains(&ch)
+}
+
+/// What a SMuFL glyph is, for the ones read here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sym {
+    Head(HeadKind, bool),
+    Rest(RestKind),
+    Clef(RawClef),
+    /// Flat (-1), natural (0), sharp (1), double sharp (2), double flat
+    /// (-2).
+    Accidental(i8),
+    TimeDigit(u32),
+    CommonTime,
+    CutTime,
+    Flag(u8),
+    Dot,
+    TupletDigit(u8),
+    RepeatDot,
+    MultiRestBar,
+}
+
+fn sym(ch: char) -> Option<Sym> {
+    use HeadKind::*;
+    Some(match ch as u32 {
+        // Whole and double whole (no stem: whole), half, black; the
+        // same as x noteheads (drums).
+        0xE0A0 | 0xE0A2 | 0xE0A6 | 0xE0A7 => Sym::Head(Hollow, false),
+        0xE0A3 | 0xE0A8 => Sym::Head(Hollow, false),
+        0xE0A4 | 0xE0A9 | 0xE0B3..=0xE0B4 => Sym::Head(Filled, false),
+        // Slashes (rhythm only).
+        0xE100 | 0xE101 => Sym::Head(Slash, true),
+        0xE102 | 0xE103 => Sym::Head(Hollow, true),
+        0xE4E2 | 0xE4E3 => Sym::Rest(RestKind::Whole),
+        0xE4E4 => Sym::Rest(RestKind::Half),
+        0xE4E5 => Sym::Rest(RestKind::Quarter),
+        0xE4E6 => Sym::Rest(RestKind::Eighth),
+        0xE4E7 => Sym::Rest(RestKind::Sixteenth),
+        0xE4E8..=0xE4EA => Sym::Rest(RestKind::ThirtySecond),
+        0xE4EE..=0xE4F1 => Sym::MultiRestBar,
+        0xE050 => Sym::Clef(RawClef::Treble),
+        0xE052 => Sym::Clef(RawClef::Treble8vb),
+        0xE062 => Sym::Clef(RawClef::Bass),
+        0xE064 => Sym::Clef(RawClef::Bass8vb),
+        0xE069 | 0xE06A => Sym::Clef(RawClef::Percussion),
+        0xE260 => Sym::Accidental(-1),
+        0xE261 => Sym::Accidental(0),
+        0xE262 => Sym::Accidental(1),
+        0xE263 => Sym::Accidental(2),
+        0xE264 => Sym::Accidental(-2),
+        c @ 0xE080..=0xE089 => Sym::TimeDigit(c - 0xE080),
+        0xE08A => Sym::CommonTime,
+        0xE08B => Sym::CutTime,
+        c @ 0xE240..=0xE249 => Sym::Flag(((c - 0xE240) / 2 + 1) as u8),
+        0xE1E7 => Sym::Dot,
+        c @ 0xE880..=0xE889 => Sym::TupletDigit((c - 0xE880) as u8),
+        0xE044 => Sym::RepeatDot,
+        _ => return None,
+    })
+}
+
+struct G<'a> {
+    g: &'a Glyph,
+    sym: Sym,
+}
+
+impl G<'_> {
+    fn width(&self, sp: f64) -> f64 {
+        self.g.width.filter(|w| *w > 0.0).unwrap_or(1.18 * sp)
+    }
+
+    fn center_x(&self, sp: f64) -> f64 {
+        self.g.x + self.width(sp) / 2.0
+    }
+}
+
+/// The page read as music, or `None` if it draws no SMuFL music glyphs
+/// or no staves.
+pub fn read_page(page: &VectorPage) -> Option<PageLayout> {
+    let music: Vec<&Glyph> = page.glyphs.iter().filter(|g| is_music(g.ch)).collect();
+    if music.is_empty() {
+        return None;
+    }
+    // A SMuFL font's em is the height of the staff: four spaces. Small
+    // (cue, grace) glyphs are set smaller, so take the commonest size.
+    let em = commonest(music.iter().map(|g| g.size))?;
+    let sp = em / 4.0;
+    let glyphs: Vec<G> = music
+        .iter()
+        .filter_map(|g| sym(g.ch).map(|sym| G { g, sym }))
+        .collect();
+
+    let staves = find_staves(&page.lines, sp);
+    if staves.is_empty() {
+        return None;
+    }
+    let heads: Vec<&G> = glyphs
+        .iter()
+        .filter(|g| matches!(g.sym, Sym::Head(..)) && g.g.size > 0.85 * em)
+        .collect();
+    let verticals: Vec<&Line> = page.lines.iter().filter(|l| l.is_vertical()).collect();
+    let is_stem_of_a_head = |l: &Line| {
+        heads.iter().any(|h| {
+            let (x0, x1) = (h.g.x, h.g.x + h.width(sp));
+            let near_edge = (l.x0 - x0).abs() < 0.3 * sp || (l.x0 - x1).abs() < 0.3 * sp;
+            near_edge && h.g.y >= l.top() - 0.6 * sp && h.g.y <= l.bottom() + 0.6 * sp
+        })
+    };
+
+    let mut layouts: Vec<StaffLayout> = staves
+        .into_iter()
+        .map(|(staff, left, right)| {
+            let (top, bottom) = (staff.top(), staff.bottom());
+            let mut xs: Vec<(f64, f64)> = verticals
+                .iter()
+                .filter(|l| l.x0 >= left - 1.0 && l.x0 <= right + 1.0)
+                .filter(|l| l.top() <= top + 0.25 * sp && l.bottom() >= bottom - 0.25 * sp)
+                .filter(|l| !is_stem_of_a_head(l))
+                .map(|l| (l.x0 - l.width / 2.0, l.x0 + l.width / 2.0))
+                .collect();
+            xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // Double, final and repeat barlines are two lines close
+            // together: one barline.
+            let mut merged: Vec<(f64, f64)> = Vec::new();
+            for (a, b) in xs {
+                match merged.last_mut() {
+                    Some(last) if a - last.1 < 1.2 * sp => last.1 = last.1.max(b),
+                    _ => merged.push((a, b)),
+                }
+            }
+            let barlines = merged
+                .into_iter()
+                // The line that starts a system isn't a measure boundary.
+                .filter(|&(a, _)| a > left + 0.5 * sp)
+                .map(|(a, b)| Barline {
+                    x0: a.floor().max(0.0) as u32,
+                    x1: b.ceil() as u32,
+                    repeat_start: glyphs.iter().any(|g| {
+                        g.sym == Sym::RepeatDot
+                            && g.g.x > b
+                            && g.g.x < b + 1.5 * sp
+                            && g.g.y > top
+                            && g.g.y < bottom
+                    }),
+                })
+                .collect();
+            StaffLayout {
+                staff,
+                left: left.max(0.0) as u32,
+                right: right as u32,
+                barlines,
+            }
+        })
+        .collect();
+    layouts.sort_by(|a, b| a.staff.top().total_cmp(&b.staff.top()));
+
+    // Staves joined by a line running from one to the next (the
+    // system's start line, barlines through the gap) are one system.
+    let mut systems: Vec<Vec<usize>> = Vec::new();
+    for i in 0..layouts.len() {
+        let joined = i > 0 && {
+            let (a, b) = (&layouts[i - 1].staff, &layouts[i].staff);
+            verticals
+                .iter()
+                .any(|l| l.top() <= a.bottom() + 0.5 && l.bottom() >= b.top() - 0.5)
+        };
+        match (joined, systems.last_mut()) {
+            (true, Some(system)) => system.push(i),
+            _ => systems.push(vec![i]),
+        }
+    }
+
+    let systems = systems
+        .into_iter()
+        .map(|staves| {
+            let measures = measures(&layouts, &staves, &glyphs, page, sp, em);
+            SystemLayout { staves, measures }
+        })
+        .collect();
+    Some(PageLayout {
+        staves: layouts,
+        systems,
+    })
+}
+
+fn commonest(values: impl Iterator<Item = f64>) -> Option<f64> {
+    let mut counts: Vec<(i64, usize)> = Vec::new();
+    for v in values {
+        let key = (v * 10.0).round() as i64;
+        match counts.iter_mut().find(|(k, _)| *k == key) {
+            Some(c) => c.1 += 1,
+            None => counts.push((key, 1)),
+        }
+    }
+    counts
+        .into_iter()
+        .max_by_key(|&(k, n)| (n, k))
+        .map(|(k, _)| k as f64 / 10.0)
+}
+
+/// Five long, thin horizontal lines a staff space apart: a staff, with
+/// its left and right ends.
+fn find_staves(lines: &[Line], sp: f64) -> Vec<(Staff, f64, f64)> {
+    // Rows: horizontal lines at one height, joined where they meet.
+    // Ledger lines are short (and a run of them must not join into a
+    // row).
+    let mut rows: Vec<(f64, f64, f64, f64)> = Vec::new(); // y, x0, x1, width
+    let mut horizontal: Vec<&Line> = lines
+        .iter()
+        .filter(|l| l.is_horizontal() && l.width < 0.3 * sp && l.right() - l.left() >= 3.0 * sp)
+        .collect();
+    horizontal.sort_by(|a, b| a.y0.total_cmp(&b.y0).then(a.left().total_cmp(&b.left())));
+    for l in horizontal {
+        match rows.iter_mut().find(|r| {
+            (r.0 - l.y0).abs() < 0.3 && l.left() <= r.2 + 0.5 * sp && l.right() >= r.1 - 0.5 * sp
+        }) {
+            Some(r) if (r.3 - l.width).abs() < 0.1 * r.3.max(l.width) => {
+                r.1 = r.1.min(l.left());
+                r.2 = r.2.max(l.right());
+            }
+            Some(_) => {}
+            None => rows.push((l.y0, l.left(), l.right(), l.width)),
+        }
+    }
+    rows.retain(|r| r.2 - r.1 >= 4.0 * sp);
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut used = vec![false; rows.len()];
+    let mut staves = Vec::new();
+    for start in 0..rows.len() {
+        if used[start] {
+            continue;
+        }
+        let mut chain = vec![start];
+        while chain.len() < 5 {
+            let last = rows[*chain.last().unwrap()];
+            let next = (0..rows.len()).find(|&j| {
+                let r = rows[j];
+                !used[j]
+                    && (r.3 - last.3).abs() < 0.1 * r.3.max(last.3)
+                    && r.0 - last.0 > 0.8 * sp
+                    && r.0 - last.0 < 1.25 * sp
+                    && r.1.max(last.1) < r.2.min(last.2)
+            });
+            match next {
+                Some(j) => chain.push(j),
+                None => break,
+            }
+        }
+        if chain.len() < 5 {
+            continue;
+        }
+        for &j in &chain {
+            used[j] = true;
+        }
+        let ys: Vec<f64> = chain.iter().map(|&j| rows[j].0).collect();
+        let left = chain
+            .iter()
+            .map(|&j| rows[j].1)
+            .fold(f64::INFINITY, f64::min);
+        let right = chain
+            .iter()
+            .map(|&j| rows[j].2)
+            .fold(f64::NEG_INFINITY, f64::max);
+        staves.push((
+            Staff {
+                line_ys: [ys[0], ys[1], ys[2], ys[3], ys[4]],
+                staff_space: (ys[4] - ys[0]) / 4.0,
+                line_thickness: rows[chain[0]].3,
+            },
+            left,
+            right,
+        ));
+    }
+    staves
+}
+
+/// The measures of a system: between its first staff's barlines.
+fn measures(
+    layouts: &[StaffLayout],
+    staves: &[usize],
+    glyphs: &[G],
+    page: &VectorPage,
+    sp: f64,
+    em: f64,
+) -> Vec<MeasureBox> {
+    let first = &layouts[staves[0]];
+    let mut bounds: Vec<(u32, u32, bool)> = Vec::new();
+    let mut start = first.left;
+    for bar in &first.barlines {
+        if bar.x0 as f64 - start as f64 >= sp {
+            let on_all = staves.iter().all(|&s| {
+                layouts[s]
+                    .barlines
+                    .iter()
+                    .any(|b| (b.center() - bar.center()).abs() < sp)
+            });
+            bounds.push((start, bar.x0, !on_all));
+        }
+        start = bar.x1;
+    }
+    // A system can start with clef and key, then a start-repeat barline:
+    // that's no measure, but the start of the next one.
+    let top = layouts[staves[0]].staff.top() - 6.0 * sp;
+    let bottom = layouts[*staves.last().unwrap()].staff.bottom() + 6.0 * sp;
+    let has_music = |a: f64, b: f64| {
+        glyphs.iter().any(|g| {
+            matches!(g.sym, Sym::Head(..) | Sym::Rest(_) | Sym::MultiRestBar)
+                && g.g.x >= a
+                && g.g.x < b
+                && g.g.y > top
+                && g.g.y < bottom
+        }) || page.lines.iter().any(|l| {
+            l.is_horizontal()
+                && l.width >= 0.4 * sp
+                && l.left() >= a
+                && l.right() <= b
+                && l.y0 > top
+                && l.y0 < bottom
+        })
+    };
+    if bounds.len() > 1 && !has_music(bounds[0].0 as f64, bounds[0].1 as f64) {
+        let first = bounds.remove(0);
+        bounds[0].0 = first.0;
+    }
+    // Music after the last barline, with no closing barline.
+    if (first.right as f64) - (start as f64) > 4.0 * sp {
+        let tail_has_music = glyphs.iter().any(|g| {
+            matches!(g.sym, Sym::Head(..) | Sym::Rest(_))
+                && g.g.x > start as f64
+                && g.g.x < first.right as f64
+                && g.g.y > first.staff.top() - 4.0 * sp
+                && g.g.y < first.staff.bottom() + 4.0 * sp
+        });
+        if tail_has_music {
+            bounds.push((start, first.right, true));
+        }
+    }
+
+    // Each staff's band: halfway to its neighbours, or six spaces out.
+    let band = |k: usize| {
+        let staff = &layouts[staves[k]].staff;
+        let above = k
+            .checked_sub(1)
+            .map(|j| (layouts[staves[j]].staff.bottom() + staff.top()) / 2.0)
+            .unwrap_or(staff.top() - 6.0 * sp);
+        let below = staves
+            .get(k + 1)
+            .map(|&j| (staff.bottom() + layouts[j].staff.top()) / 2.0)
+            .unwrap_or(staff.bottom() + 6.0 * sp);
+        (above, below)
+    };
+
+    bounds
+        .into_iter()
+        .map(|(x0, x1, uncertain)| {
+            let mut m = MeasureBox {
+                x0,
+                x1,
+                uncertain,
+                count_uncertain: false,
+                multi_rest: None,
+                signatures: Vec::new(),
+                heads: Vec::new(),
+                rests: Vec::new(),
+                tuplet_marks: Vec::new(),
+            };
+            for k in 0..staves.len() {
+                let staff = &layouts[staves[k]].staff;
+                let (above, below) = band(k);
+                let inside =
+                    |x: f64, y: f64| x >= x0 as f64 && x < x1 as f64 && y >= above && y < below;
+                let here: Vec<&G> = glyphs
+                    .iter()
+                    .filter(|g| inside(g.g.x + 0.1 * sp, g.g.y))
+                    .collect();
+                let staff_measure = StaffMeasure {
+                    staff,
+                    sp,
+                    em,
+                    x0: x0 as f64,
+                    x1: x1 as f64,
+                    above,
+                    below,
+                    glyphs: here,
+                    page,
+                };
+                let (signature, heads, rests, marks, multi) = staff_measure.read();
+                m.signatures.push(signature);
+                m.heads.push(heads);
+                m.rests.push(rests);
+                m.tuplet_marks.push(marks);
+                if k == 0 {
+                    m.multi_rest = multi;
+                }
+            }
+            if m.multi_rest.is_some() {
+                m.heads.iter_mut().for_each(Vec::clear);
+                m.rests.iter_mut().for_each(Vec::clear);
+            }
+            m
+        })
+        .collect()
+}
+
+struct StaffMeasure<'a, 'g> {
+    staff: &'a Staff,
+    sp: f64,
+    em: f64,
+    x0: f64,
+    x1: f64,
+    above: f64,
+    below: f64,
+    glyphs: Vec<&'a G<'g>>,
+    page: &'a VectorPage,
+}
+
+type Read = (
+    HeaderReading,
+    Vec<Head>,
+    Vec<Rest>,
+    Vec<(f64, f64, u8)>,
+    Option<MultiRest>,
+);
+
+impl StaffMeasure<'_, '_> {
+    fn position(&self, y: f64) -> i32 {
+        ((self.staff.line_ys[4] - y) / (self.sp / 2.0)).round() as i32
+    }
+
+    fn read(&self) -> Read {
+        let sp = self.sp;
+        let normal = |g: &G| g.g.size > 0.85 * self.em;
+        let first_event = self
+            .glyphs
+            .iter()
+            .filter(|g| normal(g))
+            .filter(|g| matches!(g.sym, Sym::Head(..) | Sym::Rest(_)))
+            .map(|g| g.g.x)
+            .fold(self.x1, f64::min);
+
+        // The heads, before the header, so an accidental in front of the
+        // first note isn't read as a key signature.
+        let mut heads: Vec<Head> = Vec::new();
+        for g in self.glyphs.iter().filter(|g| normal(g)) {
+            let Sym::Head(kind, slash) = g.sym else {
+                continue;
+            };
+            let (left, right) = (g.g.x, g.g.x + g.width(sp));
+            let stem = self.stem(left, right, g.g.y);
+            let kind = match (kind, slash, stem.is_some()) {
+                (HeadKind::Slash, _, _) => HeadKind::Slash,
+                (HeadKind::Hollow, _, _) => HeadKind::Hollow,
+                (k, _, _) => k,
+            };
+            let beams = stem.map_or(0, |s| self.beams(s, g.g.y));
+            heads.push(Head {
+                x: (left + right) / 2.0,
+                y: g.g.y,
+                position: self.position(g.g.y),
+                kind,
+                stem,
+                beams,
+                dotted: self.dotted(right, g.g.y),
+                accidental: None,
+                tied: false,
+            });
+            let last = heads.last_mut().unwrap();
+            last.tied = self.tied(last, right);
+        }
+
+        // Accidentals: each to the nearest head at its position to its
+        // right.
+        let mut used = vec![false; self.glyphs.len()];
+        for (i, g) in self.glyphs.iter().enumerate() {
+            let Sym::Accidental(alter) = g.sym else {
+                continue;
+            };
+            let position = self.position(g.g.y);
+            let target = heads
+                .iter_mut()
+                .filter(|h| h.position == position && h.accidental.is_none())
+                .filter(|h| h.x > g.g.x && h.x - g.g.x < 4.0 * sp)
+                .min_by(|a, b| a.x.total_cmp(&b.x));
+            if let Some(h) = target {
+                h.accidental = Some(alter);
+                used[i] = true;
+            }
+        }
+
+        // Header: clef, key and time before the first note or rest.
+        let mut header = HeaderReading {
+            clef: None,
+            key: None,
+            time: None,
+            content_start: self.x0 as u32,
+        };
+        let mut sharps = 0i8;
+        let mut flats = 0i8;
+        let mut naturals = 0;
+        let mut top_digits: Vec<(f64, u32)> = Vec::new();
+        let mut bottom_digits: Vec<(f64, u32)> = Vec::new();
+        let mut end = self.x0;
+        for (i, g) in self.glyphs.iter().enumerate() {
+            if g.g.x >= first_event || !normal(g) {
+                continue;
+            }
+            let inside_staff = g.g.y > self.staff.top() - sp && g.g.y < self.staff.bottom() + sp;
+            match g.sym {
+                Sym::Clef(c) => header.clef = Some(c),
+                Sym::Accidental(a) if !used[i] && inside_staff => match a {
+                    1 => sharps += 1,
+                    -1 => flats += 1,
+                    _ => naturals += 1,
+                },
+                Sym::TimeDigit(d) if inside_staff => {
+                    if g.g.y < self.staff.line_ys[2] {
+                        top_digits.push((g.g.x, d));
+                    } else {
+                        bottom_digits.push((g.g.x, d));
+                    }
+                }
+                Sym::CommonTime if inside_staff => header.time = Some((4, 4)),
+                Sym::CutTime if inside_staff => header.time = Some((2, 2)),
+                _ => continue,
+            }
+            end = end.max(g.g.x + g.width(sp));
+        }
+        if sharps > 0 || flats > 0 {
+            header.key = Some(if sharps > 0 { sharps } else { -flats });
+        } else if header.clef.is_some() || naturals > 0 {
+            header.key = Some(0);
+        }
+        let number = |digits: &mut Vec<(f64, u32)>| {
+            digits.sort_by(|a, b| a.0.total_cmp(&b.0));
+            (!digits.is_empty()).then(|| digits.iter().fold(0, |n, d| n * 10 + d.1))
+        };
+        if let (Some(beats), Some(unit)) = (number(&mut top_digits), number(&mut bottom_digits)) {
+            header.time = Some((beats, unit));
+        }
+        header.content_start = end.ceil() as u32;
+
+        // Rests.
+        let rests: Vec<Rest> = self
+            .glyphs
+            .iter()
+            .filter(|g| normal(g))
+            .filter_map(|g| {
+                let Sym::Rest(kind) = g.sym else {
+                    return None;
+                };
+                // Where the image pipeline would find the rest's middle:
+                // a whole rest hangs below its line, a half rest sits on
+                // it.
+                let y = match kind {
+                    RestKind::Whole => g.g.y + 0.25 * sp,
+                    RestKind::Half => g.g.y - 0.25 * sp,
+                    _ => g.g.y,
+                };
+                let right = g.g.x + g.width(sp);
+                Some(Rest {
+                    x: g.center_x(sp),
+                    y,
+                    kind,
+                    dotted: self.dotted(right, g.g.y),
+                })
+            })
+            .collect();
+
+        let marks = self.tuplet_marks();
+        let multi = self.multi_rest();
+        (header, heads, rests, marks, multi)
+    }
+
+    /// The stem of a head between `left` and `right` at `y`: a thin
+    /// vertical line at either edge that reaches it.
+    fn stem(&self, left: f64, right: f64, y: f64) -> Option<Stem> {
+        let sp = self.sp;
+        self.page
+            .lines
+            .iter()
+            .filter(|l| l.is_vertical() && l.width < 0.3 * sp)
+            .filter(|l| (l.x0 - left).abs() < 0.3 * sp || (l.x0 - right).abs() < 0.3 * sp)
+            .filter(|l| y >= l.top() - 0.6 * sp && y <= l.bottom() + 0.6 * sp)
+            .filter(|l| l.bottom() - l.top() >= 1.5 * sp && l.bottom() - l.top() < 12.0 * sp)
+            .max_by(|a, b| (a.bottom() - a.top()).total_cmp(&(b.bottom() - b.top())))
+            .map(|l| {
+                let up = y - l.top() > l.bottom() - y;
+                Stem {
+                    x: l.x0.round().max(0.0) as u32,
+                    end_y: (if up { l.top() } else { l.bottom() }).round().max(0.0) as u32,
+                    up,
+                }
+            })
+    }
+
+    /// Beams across the stem, plus flags at its end.
+    fn beams(&self, stem: Stem, head_y: f64) -> u8 {
+        let sp = self.sp;
+        let x = stem.x as f64;
+        let (lo, hi) = if stem.up {
+            (stem.end_y as f64 - 0.2 * sp, head_y)
+        } else {
+            (head_y, stem.end_y as f64 + 0.2 * sp)
+        };
+        let beams = self
+            .page
+            .fills
+            .iter()
+            .filter(|f| is_beam(f, sp))
+            .filter(|f| x >= f.bounds.x0 - 0.5 && x <= f.bounds.x1 + 0.5)
+            .filter(|f| {
+                let (top, bottom) = beam_span_at(f, x);
+                top <= hi && bottom >= lo
+            })
+            .count();
+        let flags = self
+            .glyphs
+            .iter()
+            .filter_map(|g| match g.sym {
+                Sym::Flag(n)
+                    if (g.g.x - x).abs() < 0.5 * sp
+                        && (g.g.y - stem.end_y as f64).abs() < 1.0 * sp =>
+                {
+                    Some(n)
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        (beams as u8).max(flags)
+    }
+
+    /// An augmentation dot just right of `right`, at `y` or the space
+    /// above it.
+    fn dotted(&self, right: f64, y: f64) -> bool {
+        let sp = self.sp;
+        self.glyphs.iter().any(|g| {
+            g.sym == Sym::Dot
+                && g.g.x > right - 0.1 * sp
+                && g.g.x < right + 2.0 * sp
+                && (g.g.y - y).abs() < 0.75 * sp
+        })
+    }
+
+    /// A tie leaves the head: a curved, flat shape starting just right of
+    /// it that lands on a head at the same height or runs on past the
+    /// measure.
+    fn tied(&self, head: &Head, right: f64) -> bool {
+        let sp = self.sp;
+        self.page.fills.iter().filter(|f| f.curved).any(|f| {
+            let b = f.bounds;
+            if b.height() > 1.5 * sp || b.width() < 0.8 * sp {
+                return false;
+            }
+            let starts_here = b.x0 > head.x && b.x0 < right + 1.0 * sp;
+            let (ly, ry) = end_heights(f);
+            if !starts_here || (ly - head.y).abs() > 1.4 * sp {
+                return false;
+            }
+            let lands_level = (ry - ly).abs() < 0.5 * sp;
+            let runs_on = b.x1 > self.x1 - 0.5 * sp;
+            lands_level || runs_on
+        })
+    }
+
+    /// Lone digits above or below the staff: tuplet numbers (centre and
+    /// number). A digit with a letter or another digit next to it is part
+    /// of some text (a chord symbol, a measure number).
+    fn tuplet_marks(&self) -> Vec<(f64, f64, u8)> {
+        let sp = self.sp;
+        let mut marks: Vec<(f64, f64, u8)> = self
+            .glyphs
+            .iter()
+            .filter_map(|g| match g.sym {
+                Sym::TupletDigit(n) if n >= 2 => Some((g.center_x(sp), g.g.y, n)),
+                _ => None,
+            })
+            .collect();
+        let text = &self.page.glyphs;
+        for (i, g) in text.iter().enumerate() {
+            let Some(n) = g.ch.to_digit(10) else {
+                continue;
+            };
+            if n < 2 || is_music(g.ch) {
+                continue;
+            }
+            let (x, y) = (g.x, g.y);
+            if x < self.x0 || x >= self.x1 || y < self.above || y >= self.below {
+                continue;
+            }
+            let lone = !text.iter().enumerate().any(|(j, o)| {
+                j != i
+                    && !is_music(o.ch)
+                    && !o.ch.is_whitespace()
+                    && (o.y - y).abs() < 0.3 * g.size
+                    && (o.x - x).abs() < 0.9 * g.size
+            });
+            if lone {
+                let w = g.width.unwrap_or(0.5 * g.size);
+                marks.push((x + w / 2.0, y - 0.35 * g.size, n as u8));
+            }
+        }
+        marks
+    }
+
+    /// A multi-bar rest: its thick bar across the middle line, and the
+    /// count above the staff.
+    fn multi_rest(&self) -> Option<MultiRest> {
+        let sp = self.sp;
+        let middle = self.staff.line_ys[2];
+        let bar_line = self.page.lines.iter().any(|l| {
+            l.is_horizontal()
+                && l.width >= 0.4 * sp
+                && (l.y0 - middle).abs() < 0.6 * sp
+                && l.left() >= self.x0 - 1.0
+                && l.right() <= self.x1 + 1.0
+                && l.right() - l.left() >= 2.0 * sp
+        });
+        let bar_glyph = self.glyphs.iter().any(|g| g.sym == Sym::MultiRestBar);
+        if !bar_line && !bar_glyph {
+            return None;
+        }
+        let mut digits: Vec<(f64, u32)> = self
+            .glyphs
+            .iter()
+            .filter_map(|g| match g.sym {
+                Sym::TimeDigit(d) if g.g.y < self.staff.top() => Some((g.g.x, d)),
+                _ => None,
+            })
+            .collect();
+        digits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let count = (!digits.is_empty()).then(|| digits.iter().fold(0, |n, d| n * 10 + d.1));
+        Some(MultiRest {
+            count,
+            confident: count.is_some(),
+            digits: Vec::new(),
+        })
+    }
+}
+
+/// A beam: a filled shape with straight sides, wider than tall.
+fn is_beam(f: &Fill, sp: f64) -> bool {
+    !f.curved
+        && f.points.len() >= 4
+        && f.bounds.width() >= 0.5 * sp
+        && f.bounds.height() <= 3.0 * sp
+        && f.bounds.height() >= 0.2 * sp
+}
+
+/// The top and bottom of a beam at `x`, from its left and right ends.
+fn beam_span_at(f: &Fill, x: f64) -> (f64, f64) {
+    let (x0, x1) = (f.bounds.x0, f.bounds.x1);
+    let at = |side: f64| {
+        let ys: Vec<f64> = f
+            .points
+            .iter()
+            .filter(|p| (p.x - side).abs() < 0.75)
+            .map(|p| p.y)
+            .collect();
+        let lo = ys.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if lo.is_finite() {
+            (lo, hi)
+        } else {
+            (f.bounds.y0, f.bounds.y1)
+        }
+    };
+    let (l, r) = (at(x0), at(x1));
+    let t = if x1 > x0 {
+        ((x - x0) / (x1 - x0)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (l.0 + t * (r.0 - l.0), l.1 + t * (r.1 - l.1))
+}
+
+/// The heights of a curved shape's two ends: its leftmost and rightmost
+/// points.
+fn end_heights(f: &Fill) -> (f64, f64) {
+    let left = f
+        .points
+        .iter()
+        .min_by(|a, b| a.x.total_cmp(&b.x))
+        .map_or(f.bounds.y0, |p| p.y);
+    let right = f
+        .points
+        .iter()
+        .max_by(|a, b| a.x.total_cmp(&b.x))
+        .map_or(f.bounds.y0, |p| p.y);
+    (left, right)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extract::Line;
+
+    const SP: f64 = 20.0;
+
+    fn glyph(ch: u32, x: f64, y: f64) -> Glyph {
+        Glyph {
+            ch: char::from_u32(ch).unwrap(),
+            x,
+            y,
+            size: 4.0 * SP,
+            width: Some(1.18 * SP),
+        }
+    }
+
+    fn line(x0: f64, y0: f64, x1: f64, y1: f64, width: f64) -> Line {
+        Line {
+            x0,
+            y0,
+            x1,
+            y1,
+            width,
+        }
+    }
+
+    /// One staff (top line at y 100), treble clef, 4/4, then a measure
+    /// of C5 (with a stem) and quarter rests, and a final barline.
+    fn page() -> VectorPage {
+        let mut lines: Vec<Line> = (0..5)
+            .map(|i| {
+                line(
+                    50.0,
+                    100.0 + i as f64 * SP,
+                    650.0,
+                    100.0 + i as f64 * SP,
+                    2.0,
+                )
+            })
+            .collect();
+        let bottom = 100.0 + 4.0 * SP;
+        lines.push(line(50.0, 100.0, 50.0, bottom, 3.0));
+        lines.push(line(400.0, 100.0, 400.0, bottom, 3.0));
+        lines.push(line(650.0, 100.0, 650.0, bottom, 3.0));
+        // C5 sits in the third space from the bottom: y = bottom - 2.5 sp.
+        let c5 = bottom - 2.5 * SP;
+        lines.push(line(
+            200.0 + 1.18 * SP,
+            c5,
+            200.0 + 1.18 * SP,
+            c5 - 3.5 * SP,
+            2.4,
+        ));
+        let mut glyphs = vec![
+            glyph(0xE050, 60.0, bottom - SP),
+            glyph(0xE084, 110.0, 100.0 + SP),
+            glyph(0xE084, 110.0, 100.0 + 3.0 * SP),
+            glyph(0xE0A4, 200.0, c5),
+        ];
+        for x in [250.0, 300.0, 350.0] {
+            glyphs.push(glyph(0xE4E5, x, 100.0 + 2.0 * SP));
+        }
+        // Second measure: a whole note on the bottom line.
+        glyphs.push(glyph(0xE0A2, 500.0, bottom));
+        VectorPage {
+            width: 700.0,
+            height: 300.0,
+            glyphs,
+            lines,
+            fills: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_staff_its_measures_and_their_music_are_read() {
+        let layout = read_page(&page()).unwrap();
+        assert_eq!(layout.staves.len(), 1);
+        assert_eq!(layout.systems.len(), 1);
+        let measures = &layout.systems[0].measures;
+        assert_eq!(measures.len(), 2);
+        let first = &measures[0];
+        assert_eq!(first.signatures[0].clef, Some(RawClef::Treble));
+        assert_eq!(first.signatures[0].time, Some((4, 4)));
+        assert_eq!(first.heads[0].len(), 1);
+        let head = &first.heads[0][0];
+        assert_eq!(head.position, 5);
+        assert!(head.stem.is_some_and(|s| s.up));
+        assert_eq!(first.rests[0].len(), 3);
+        assert_eq!(measures[1].heads[0][0].position, 0);
+        assert_eq!(measures[1].heads[0][0].kind, HeadKind::Hollow);
+    }
+
+    #[test]
+    fn the_layout_becomes_the_right_notes() {
+        let raw = read_page(&page()).unwrap().to_raw_page();
+        let score = transcribr_sanitize::sanitize(&[raw]);
+        let measures = score.parts()[0].measures();
+        assert_eq!(measures.len(), 2);
+        assert!(!measures[0].flagged() && !measures[1].flagged());
+        let events = measures[0].voices()[0].events();
+        assert_eq!(events.len(), 4);
+        match &events[0] {
+            transcribr_ir::Event::Chord { notes, .. } => {
+                assert_eq!(notes[0].pitch.octave(), 5);
+            }
+            other => panic!("expected a note, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_page_without_music_glyphs_is_left_to_the_images() {
+        let mut page = page();
+        page.glyphs.retain(|g| !is_music(g.ch));
+        assert!(read_page(&page).is_none());
+    }
+}

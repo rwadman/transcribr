@@ -1,0 +1,235 @@
+//! What a PDF page draws, as plain data: glyphs (with the character
+//! they stand for), straight lines and filled shapes, in pixels at
+//! [`DPI`] with y growing downwards, the same frame the page is rendered
+//! in for showing it.
+
+use std::sync::Arc;
+
+use hayro::hayro_interpret::font::{Glyph as PdfGlyph, GlyphRun};
+use hayro::hayro_interpret::hayro_cmap::BfString;
+use hayro::hayro_interpret::hayro_syntax::Pdf;
+use hayro::hayro_interpret::{
+    BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
+    InterpreterCache, InterpreterSettings, SoftMask, TransformExt,
+};
+use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
+
+/// The resolution coordinates are given in, matching the page images.
+pub const DPI: f64 = 300.0;
+
+/// A drawn character.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Glyph {
+    pub ch: char,
+    /// The glyph's origin: its left edge, on its baseline.
+    pub x: f64,
+    pub y: f64,
+    /// The font size (one em).
+    pub size: f64,
+    /// How far the glyph advances, if the font says.
+    pub width: Option<f64>,
+}
+
+/// A straight stroked line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Line {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+    pub width: f64,
+}
+
+impl Line {
+    pub fn is_vertical(&self) -> bool {
+        (self.x1 - self.x0).abs() < 0.5 && (self.y1 - self.y0).abs() > 0.5
+    }
+
+    pub fn is_horizontal(&self) -> bool {
+        (self.y1 - self.y0).abs() < 0.5 && (self.x1 - self.x0).abs() > 0.5
+    }
+
+    pub fn top(&self) -> f64 {
+        self.y0.min(self.y1)
+    }
+
+    pub fn bottom(&self) -> f64 {
+        self.y0.max(self.y1)
+    }
+
+    pub fn left(&self) -> f64 {
+        self.x0.min(self.x1)
+    }
+
+    pub fn right(&self) -> f64 {
+        self.x0.max(self.x1)
+    }
+}
+
+/// A filled shape: a beam (straight sides) or a tie or slur (curved).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fill {
+    pub bounds: Rect,
+    /// The outline's corners and curve end points, in order.
+    pub points: Vec<Point>,
+    pub curved: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct VectorPage {
+    pub width: f64,
+    pub height: f64,
+    pub glyphs: Vec<Glyph>,
+    pub lines: Vec<Line>,
+    pub fills: Vec<Fill>,
+}
+
+/// Every page of the PDF in `data`.
+pub fn extract(data: Vec<u8>) -> Result<Vec<VectorPage>, String> {
+    let pdf = Pdf::new(Arc::new(data)).map_err(|e| format!("{e:?}"))?;
+    let cache = InterpreterCache::new();
+    let scale = DPI / 72.0;
+    let mut pages = Vec::new();
+    for page in pdf.pages().iter() {
+        let (w, h) = page.render_dimensions();
+        let transform = Affine::scale(scale) * page.initial_transform(true).to_kurbo();
+        let bbox = Rect::new(0.0, 0.0, w as f64 * scale, h as f64 * scale);
+        let settings = InterpreterSettings {
+            render_annotations: false,
+            ..Default::default()
+        };
+        let mut ctx = Context::new(transform, bbox, &cache, page.xref(), settings);
+        let mut collector = Collector {
+            page: VectorPage {
+                width: bbox.width(),
+                height: bbox.height(),
+                ..Default::default()
+            },
+        };
+        hayro::hayro_interpret::interpret_page(page, &mut ctx, &mut collector);
+        pages.push(collector.page);
+    }
+    Ok(pages)
+}
+
+struct Collector {
+    page: VectorPage,
+}
+
+impl<'a> Device<'a> for Collector {
+    fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, mode: &DrawMode) {
+        let path = props.transform * path.clone();
+        match mode {
+            DrawMode::Stroke(stroke) | DrawMode::FillAndStroke(_, stroke) => {
+                let width = stroke.line_width as f64
+                    * props.transform.as_coeffs()[0].hypot(props.transform.as_coeffs()[1]);
+                let mut start = None;
+                let mut last = None;
+                let mut straight = true;
+                for el in path.elements() {
+                    match *el {
+                        PathEl::MoveTo(p) => {
+                            start = Some(p);
+                            last = Some(p);
+                        }
+                        PathEl::LineTo(p) => {
+                            if let Some(a) = last {
+                                self.page.lines.push(Line {
+                                    x0: a.x,
+                                    y0: a.y,
+                                    x1: p.x,
+                                    y1: p.y,
+                                    width,
+                                });
+                            }
+                            last = Some(p);
+                        }
+                        PathEl::ClosePath => {
+                            if let (Some(a), Some(b)) = (last, start) {
+                                if a != b {
+                                    self.page.lines.push(Line {
+                                        x0: a.x,
+                                        y0: a.y,
+                                        x1: b.x,
+                                        y1: b.y,
+                                        width,
+                                    });
+                                }
+                            }
+                        }
+                        _ => straight = false,
+                    }
+                }
+                if let (false, DrawMode::Stroke(_)) = (straight, mode) {
+                    self.push_fill(&path);
+                }
+            }
+            DrawMode::Fill(_) => self.push_fill(&path),
+            DrawMode::Invisible => {}
+        }
+    }
+
+    fn push_clip_path(&mut self, _: &ClipPath) {}
+
+    fn push_transparency_group(&mut self, _: f32, _: Option<SoftMask<'a>>, _: BlendMode) {}
+
+    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
+        if matches!(mode, DrawMode::Invisible) {
+            return;
+        }
+        for g in run.glyphs() {
+            let Some(BfString::Char(ch)) = g.as_unicode() else {
+                continue;
+            };
+            let t = props.transform * g.transform();
+            let c = t.as_coeffs();
+            // Glyph space is a thousandth of an em.
+            let unit = c[0].hypot(c[1]);
+            let origin = t * Point::ORIGIN;
+            let width = match &**g {
+                PdfGlyph::Outline(o) => o.advance_width().map(|a| a as f64 * unit),
+                PdfGlyph::Type3(_) => None,
+            };
+            self.page.glyphs.push(Glyph {
+                ch,
+                x: origin.x,
+                y: origin.y,
+                size: unit * 1000.0,
+                width,
+            });
+        }
+    }
+
+    fn draw_image(&mut self, _: Image<'a, '_>, _: ImageDrawProps<'a>) {}
+
+    fn pop_clip(&mut self) {}
+
+    fn pop_transparency_group(&mut self) {}
+}
+
+impl Collector {
+    fn push_fill(&mut self, path: &BezPath) {
+        let bounds = path.bounding_box();
+        // The page's white background.
+        if bounds.width() >= self.page.width * 0.9 && bounds.height() >= self.page.height * 0.9 {
+            return;
+        }
+        let mut points = Vec::new();
+        let mut curved = false;
+        for el in path.elements() {
+            match *el {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => points.push(p),
+                PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => {
+                    curved = true;
+                    points.push(p);
+                }
+                PathEl::ClosePath => {}
+            }
+        }
+        self.page.fills.push(Fill {
+            bounds,
+            points,
+            curved,
+        });
+    }
+}
