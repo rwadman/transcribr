@@ -12,8 +12,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use transcribr_ir::{
-    skeleton, Clef, ClefSign, Event, Harmony, Key, Measure, MeasureAttributes, NoteHead,
-    PartBuilder, Pitch, Rational, Score, Step, Time, Tuplet, Voice,
+    skeleton, Clef, ClefSign, Direction, DirectionKind, Event, Harmony, Key, Measure,
+    MeasureAttributes, NoteHead, PartBuilder, Pitch, Rational, Score, Step, Time, Tuplet, Voice,
 };
 
 use crate::music::{self, MeasureVoices, Ties};
@@ -73,6 +73,9 @@ pub struct SessionMeasure {
     /// Repeats, ending, barline and jumps.
     #[serde(default)]
     pub structure: crate::RawStructure,
+    /// Dynamics, hairpins, rehearsal and tempo marks, text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markings: Vec<crate::RawMarking>,
 }
 
 /// A page (in the order given, counting from 0) and a box on it, in
@@ -245,36 +248,132 @@ pub enum ChoiceError {
 /// `before`-th event (counting only voice 1's if there are two voices),
 /// or, over a measure rest, its place across the measure to the beat.
 fn harmonies(chords: &[crate::RawChord], measure: &Measure, length: Rational) -> Vec<Harmony> {
-    let Some(voice) = measure.voices().first() else {
+    if measure.voices().is_empty() {
         return Vec::new();
-    };
-    let events = voice.events();
-    let mut onsets = Vec::with_capacity(events.len());
-    let mut at = Rational::ZERO;
-    for e in events {
-        onsets.push(at);
-        at = at + e.duration();
     }
-    let rest_only = events.iter().all(|e| matches!(e, Event::Rest { .. }));
+    let place = Place::of(measure, length);
     chords
         .iter()
         .filter_map(|c| {
             let mut harmony = crate::chords::parse(&c.text)?;
-            harmony.offset = if rest_only {
-                let quarters = (length.num() * 4 / length.den()).max(1);
-                let beat = (c.at.clamp(0.0, 1.0) * quarters as f64).floor() as i64;
-                Rational::new(beat.min(quarters - 1), 4)
-            } else {
-                let i = if measure.voices().len() > 1 {
-                    c.before_upper
-                } else {
-                    c.before
-                };
-                onsets[i.min(onsets.len() - 1)]
-            };
+            harmony.offset = place.offset(c.before, c.before_upper, c.at);
             Some(harmony)
         })
         .collect()
+}
+
+/// Where in a measure (as built from its chosen reading) something
+/// printed over it stands.
+struct Place {
+    /// The first voice's event onsets.
+    onsets: Vec<Rational>,
+    rest_only: bool,
+    two_voices: bool,
+    length: Rational,
+}
+
+impl Place {
+    fn of(measure: &Measure, length: Rational) -> Place {
+        let events = measure.voices().first().map_or(&[][..], |v| v.events());
+        let mut onsets = Vec::with_capacity(events.len());
+        let mut at = Rational::ZERO;
+        for e in events {
+            onsets.push(at);
+            at = at + e.duration();
+        }
+        Place {
+            onsets,
+            rest_only: events.iter().all(|e| matches!(e, Event::Rest { .. })),
+            two_voices: measure.voices().len() > 1,
+            length,
+        }
+    }
+
+    /// The onset of the `before`-th event (`before_upper`-th of voice 1
+    /// if there are two), or over a measure rest, `at` across the measure
+    /// to the beat.
+    fn offset(&self, before: usize, before_upper: usize, at: f64) -> Rational {
+        if self.rest_only || self.onsets.is_empty() {
+            let quarters = (self.length.num() * 4 / self.length.den()).max(1);
+            let beat = (at.clamp(0.0, 1.0) * quarters as f64).floor() as i64;
+            Rational::new(beat.min(quarters - 1), 4)
+        } else {
+            let i = if self.two_voices {
+                before_upper
+            } else {
+                before
+            };
+            self.onsets[i.min(self.onsets.len() - 1)]
+        }
+    }
+}
+
+/// The markings over `measure` as directions, with `open` (a hairpin
+/// still open from an earlier measure) kept paired: a start while one is
+/// open closes it first, a stop with none open is dropped.
+fn directions(
+    markings: &[crate::RawMarking],
+    measure: &Measure,
+    length: Rational,
+    open: &mut bool,
+) -> Vec<Direction> {
+    use crate::RawMarkingKind as K;
+    let place = Place::of(measure, length);
+    let mut out = Vec::new();
+    // Paired in the order they'll be written: by offset, a hairpin's
+    // end before anything else at the same place and its start after.
+    let rank = |m: &crate::RawMarking| match m.kind {
+        K::WedgeStop => 0,
+        K::WedgeStart { .. } => 2,
+        _ => 1,
+    };
+    let mut sorted: Vec<(Rational, &crate::RawMarking)> = markings
+        .iter()
+        .map(|m| (place.offset(m.before, m.before_upper, m.at), m))
+        .collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0).then(rank(a.1).cmp(&rank(b.1))));
+    for (offset, m) in sorted {
+        let kind = match &m.kind {
+            K::Dynamic(d) => DirectionKind::Dynamic(d.clone()),
+            K::WedgeStart { crescendo } => {
+                if *open {
+                    out.push(Direction {
+                        offset,
+                        kind: DirectionKind::WedgeStop,
+                        below: m.below,
+                    });
+                }
+                *open = true;
+                DirectionKind::WedgeStart {
+                    crescendo: *crescendo,
+                }
+            }
+            K::WedgeStop => {
+                if !*open {
+                    continue;
+                }
+                *open = false;
+                DirectionKind::WedgeStop
+            }
+            K::Rehearsal(r) => DirectionKind::Rehearsal(r.clone()),
+            K::Tempo {
+                beat_den,
+                dotted,
+                per_minute,
+            } => DirectionKind::Tempo {
+                beat: Rational::new(1, (*beat_den).max(1) as i64),
+                dotted: *dotted,
+                per_minute: *per_minute,
+            },
+            K::Words(w) => DirectionKind::Words(w.clone()),
+        };
+        out.push(Direction {
+            offset,
+            kind,
+            below: m.below,
+        });
+    }
+    out
 }
 
 impl SessionMeasure {
@@ -478,6 +577,7 @@ impl Session {
                         reviewed: false,
                         chords: raw.map(|r| r.chords.clone()).unwrap_or_default(),
                         structure: raw.map(|r| r.structure.clone()).unwrap_or_default(),
+                        markings: raw.map(|r| r.markings.clone()).unwrap_or_default(),
                     });
                 }
             }
@@ -498,6 +598,7 @@ impl Session {
                     reviewed: false,
                     chords: Vec::new(),
                     structure: crate::RawStructure::default(),
+                    markings: Vec::new(),
                 });
             }
         }
@@ -602,6 +703,7 @@ impl Session {
             .map(|part| {
                 let mut measures: Vec<Measure> = Vec::new();
                 let mut ties: Vec<Vec<Ties>> = Vec::new();
+                let mut wedge_open = false;
                 for m in &part.measures {
                     let length = m.length.to_rational()?;
                     let attributes = m.attributes.to_attributes();
@@ -617,6 +719,8 @@ impl Session {
                     };
                     let harmonies = harmonies(&m.chords, &first, length);
                     first = first.with_harmonies(harmonies);
+                    let directions = directions(&m.markings, &first, length, &mut wedge_open);
+                    first = first.with_directions(directions);
                     let count = m.count.max(1);
                     let (start, end) = m.structure.split();
                     first = first.with_structure(if count > 1 {
@@ -650,6 +754,24 @@ impl Session {
                 }
                 if measures.is_empty() {
                     return None;
+                }
+                // A hairpin never closed is left out (its start dropped).
+                if wedge_open {
+                    if let Some(at) = measures.iter().rposition(|m| {
+                        m.directions()
+                            .iter()
+                            .any(|d| matches!(d.kind, DirectionKind::WedgeStart { .. }))
+                    }) {
+                        let measure = measures[at].clone();
+                        let mut directions = measure.directions().to_vec();
+                        if let Some(k) = directions
+                            .iter()
+                            .rposition(|d| matches!(d.kind, DirectionKind::WedgeStart { .. }))
+                        {
+                            directions.remove(k);
+                        }
+                        measures[at] = measure.with_directions(directions);
+                    }
                 }
                 let mut builder = PartBuilder::new();
                 link_ties(&mut measures, &ties, &mut builder.ties);
@@ -1026,7 +1148,7 @@ mod tests {
         /// didn't know repeat signs).
         #[test]
         fn default_choices_give_what_sanitize_gave(pages in prop::collection::vec(arb_page(), 0..3)) {
-            let repeats = pages.iter().flat_map(|p| &p.systems).flat_map(|s| &s.staves).flat_map(|s| &s.measures).any(|m| m.repeat.is_some() || !m.chords.is_empty() || m.structure != crate::RawStructure::default());
+            let repeats = pages.iter().flat_map(|p| &p.systems).flat_map(|s| &s.staves).flat_map(|s| &s.measures).any(|m| m.repeat.is_some() || !m.chords.is_empty() || !m.markings.is_empty() || m.structure != crate::RawStructure::default());
             prop_assume!(!repeats);
             let session = Session::from_pages(&pages);
             prop_assert_eq!(xml(&session.score()), xml(&crate::legacy::sanitize(&pages)));

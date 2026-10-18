@@ -140,3 +140,72 @@ fn repeats_endings_and_jumps_are_written() {
         assert!(xml.contains(expected), "missing {expected}");
     }
 }
+
+#[test]
+fn dynamics_hairpins_rehearsal_tempo_and_text_are_written() {
+    use transcribr_ir::{Direction, DirectionKind};
+    let at = |n: i64, kind: DirectionKind, below: bool| Direction {
+        offset: Rational::new(n, 4),
+        kind,
+        below,
+    };
+    let c = Pitch::new(Step::C, 0, 5).unwrap();
+    let events = (0..4).map(|_| Event::note(c, Rational::QUARTER)).collect();
+    let directions = vec![
+        at(0, DirectionKind::Rehearsal("A".into()), false),
+        at(
+            0,
+            DirectionKind::Tempo {
+                beat: Rational::QUARTER,
+                dotted: false,
+                per_minute: 92,
+            },
+            false,
+        ),
+        at(0, DirectionKind::Words("Swing".into()), false),
+        at(0, DirectionKind::Dynamic("mf".into()), true),
+        at(1, DirectionKind::WedgeStart { crescendo: true }, true),
+        at(3, DirectionKind::WedgeStop, true),
+        at(3, DirectionKind::Dynamic("weird".into()), true),
+    ];
+    let measure = Measure::new(
+        MeasureAttributes {
+            clef: None,
+            key: Some(Key::c_major()),
+            time: Some(Time::new(4, 4).unwrap()),
+        },
+        vec![Voice::new(events, Rational::WHOLE).unwrap()],
+    )
+    .unwrap()
+    .with_directions(directions);
+    let score = Score::new(vec![PartBuilder::new()
+        .finish("Lead", vec![measure])
+        .unwrap()])
+    .unwrap();
+    let verified = write_verified(&score);
+    assert!(!verified.fell_back_to_skeleton);
+    let xml = &verified.musicxml;
+    for expected in [
+        "<rehearsal>A</rehearsal>",
+        "<per-minute>92</per-minute>",
+        r#"<sound tempo="92"/>"#,
+        "<words>Swing</words>",
+        "<mf/>",
+        r#"<wedge type="crescendo" number="1"/>"#,
+        r#"<wedge type="stop" number="1"/>"#,
+        "<other-dynamics>weird</other-dynamics>",
+        r#"placement="below""#,
+    ] {
+        assert!(xml.contains(expected), "missing {expected}");
+    }
+}
+
+#[test]
+fn checker_rejects_an_unclosed_hairpin() {
+    use transcribr_musicxml::CheckError;
+    let xml = r#"<?xml version="1.0"?><score-partwise version="4.0"><part-list><score-part id="P1"><part-name>x</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><direction><direction-type><wedge type="crescendo" number="1"/></direction-type></direction><note><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure></part></score-partwise>"#;
+    assert!(matches!(
+        check_musicxml(xml),
+        Err(CheckError::BadWedge { .. })
+    ));
+}

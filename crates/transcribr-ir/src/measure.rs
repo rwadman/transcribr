@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 use crate::attributes::{Clef, Key, Time};
+use crate::direction::Direction;
 use crate::event::{Event, NoteHead};
 use crate::harmony::Harmony;
 use crate::rational::Rational;
@@ -189,6 +190,7 @@ pub struct Measure {
     flagged: bool,
     harmonies: Vec<Harmony>,
     structure: Structure,
+    directions: Vec<Direction>,
 }
 
 impl Measure {
@@ -209,6 +211,7 @@ impl Measure {
             flagged: false,
             harmonies: Vec::new(),
             structure: Structure::default(),
+            directions: Vec::new(),
         })
     }
 
@@ -226,6 +229,7 @@ impl Measure {
             flagged: false,
             harmonies: Vec::new(),
             structure: Structure::default(),
+            directions: Vec::new(),
         }
     }
 
@@ -272,6 +276,22 @@ impl Measure {
 
     pub fn structure(&self) -> &Structure {
         &self.structure
+    }
+
+    /// The measure with its dynamics, hairpins, rehearsal marks, tempo
+    /// marks and text, in order of their offsets (and at the same offset,
+    /// in the order given: a hairpin's end must come before the next
+    /// one's start). One whose offset isn't within the measure is dropped.
+    pub fn with_directions(mut self, mut directions: Vec<Direction>) -> Self {
+        let length = self.length();
+        directions.retain(|d| d.offset >= Rational::ZERO && d.offset < length);
+        directions.sort_by_key(|d| d.offset);
+        self.directions = directions;
+        self
+    }
+
+    pub fn directions(&self) -> &[Direction] {
+        &self.directions
     }
 
     /// Marks this measure as uncertain, so the user can see where to

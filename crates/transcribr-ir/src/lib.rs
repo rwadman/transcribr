@@ -5,6 +5,7 @@
 //! matching stop id rather than independent flags.
 
 mod attributes;
+mod direction;
 mod event;
 mod harmony;
 mod measure;
@@ -18,6 +19,7 @@ mod structure;
 pub use attributes::{
     Clef, ClefError, ClefSign, Key, KeyError, Time, TimeError, TimeSymbol, Transpose,
 };
+pub use direction::{Direction, DirectionKind};
 pub use event::{Event, NoteHead};
 pub use harmony::{ChordKind, ChordNote, Degree, DegreeKind, Harmony};
 pub use measure::{Measure, MeasureAttributes, MeasureError, Tuplet, Voice, VoiceError};

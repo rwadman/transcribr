@@ -33,6 +33,9 @@ pub struct Measure {
     /// "ending-start:1", "ending-stop:2", "ending-open:2", "double",
     /// "final", "segno", "coda", "ds", "dc", "tocoda", "fine".
     pub structure: Vec<String>,
+    /// Other markings: "dyn:mf", "wedge:crescendo", "wedge:stop",
+    /// "reh:A", "tempo:92", "text:swing".
+    pub markings: Vec<String>,
 }
 
 /// A chord symbol: where in the measure, and what it says.
@@ -216,6 +219,55 @@ fn parse_part(part: Node) -> Result<Vec<Staff>> {
                             _ => {}
                         }
                     }
+                    let mut markings: Vec<String> = Vec::new();
+                    for t in el.descendants().filter(|n| n.is_element()) {
+                        match t.tag_name().name() {
+                            "dynamics" => {
+                                markings.extend(t.children().filter(|c| c.is_element()).map(|c| {
+                                    match c.tag_name().name() {
+                                        "other-dynamics" => {
+                                            format!("dyn:{}", c.text().unwrap_or("").trim())
+                                        }
+                                        name => format!("dyn:{name}"),
+                                    }
+                                }))
+                            }
+                            "wedge" => {
+                                if let Some(kind @ ("crescendo" | "diminuendo" | "stop")) =
+                                    t.attribute("type")
+                                {
+                                    markings.push(format!("wedge:{kind}"))
+                                }
+                            }
+                            "rehearsal" => {
+                                markings.push(format!("reh:{}", t.text().unwrap_or("").trim()))
+                            }
+                            "per-minute" => {
+                                markings.push(format!("tempo:{}", t.text().unwrap_or("").trim()))
+                            }
+                            "words" => {
+                                let text = t.text().unwrap_or("");
+                                let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                                // Dynamics set as text in the music font.
+                                let dynamic: Option<String> = (!plain.is_empty())
+                                    .then(|| plain.chars().map(dynamic_letter).collect())
+                                    .flatten();
+                                if let Some(letters) = dynamic {
+                                    markings.push(format!("dyn:{letters}"));
+                                } else if jump_words(text).is_empty()
+                                    && !plain.is_empty()
+                                    // transcribr's own "look here" mark.
+                                    && plain != "?"
+                                {
+                                    markings.push(format!("text:{}", plain.to_lowercase()));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    for m in &mut current {
+                        m.markings.extend(markings.iter().cloned());
+                    }
                     items.sort();
                     items.dedup();
                     // A coda sign beside "To" is the To Coda's.
@@ -372,6 +424,20 @@ fn update_signatures(attributes: Node, signatures: &mut [Signature]) {
             _ => {}
         }
     }
+}
+
+/// A SMuFL dynamics letter (p, m, f, r, s, z, n) as itself.
+fn dynamic_letter(c: char) -> Option<char> {
+    Some(match c as u32 {
+        0xE520 => 'p',
+        0xE521 => 'm',
+        0xE522 => 'f',
+        0xE523 => 'r',
+        0xE524 => 's',
+        0xE525 => 'z',
+        0xE526 => 'n',
+        _ => return None,
+    })
 }
 
 /// The jumps a direction's words name.

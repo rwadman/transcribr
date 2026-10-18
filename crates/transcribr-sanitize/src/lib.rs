@@ -111,6 +111,36 @@ impl RawStructure {
     }
 }
 
+/// A dynamic, hairpin end, rehearsal mark, tempo mark or text printed at
+/// a measure, placed like a [`RawChord`].
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RawMarking {
+    pub kind: RawMarkingKind,
+    pub before: usize,
+    pub before_upper: usize,
+    pub at: f64,
+    #[serde(default)]
+    pub below: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RawMarkingKind {
+    Dynamic(String),
+    WedgeStart {
+        crescendo: bool,
+    },
+    WedgeStop,
+    Rehearsal(String),
+    /// Beats a minute of a note value (`beat_den`: 4 for quarters).
+    Tempo {
+        beat_den: u32,
+        dotted: bool,
+        per_minute: u32,
+    },
+    Words(String),
+}
+
 /// A chord symbol over a measure, as printed, and where it is: how many
 /// of the measure's events (in the order given, left to right) come
 /// before it, counting all of them and only those not in voice 2, and
@@ -130,6 +160,8 @@ pub struct RawChord {
 /// nothing readable).
 #[derive(Clone, Debug, Default)]
 pub struct RawMeasure {
+    /// Dynamics, hairpins, rehearsal and tempo marks, text.
+    pub markings: Vec<RawMarking>,
     /// Repeats, ending, barline and jumps at this measure.
     pub structure: RawStructure,
     /// Chord symbols printed over the measure.

@@ -4,7 +4,8 @@
 
 use image::{GrayImage, Luma};
 use transcribr_sanitize::{
-    Bounds, RawChord, RawMeasure, RawPage, RawStaff, RawStructure, RawSystem,
+    Bounds, RawChord, RawMarking, RawMarkingKind, RawMeasure, RawPage, RawStaff, RawStructure,
+    RawSystem,
 };
 
 use crate::accidentals::attach_accidentals;
@@ -73,6 +74,9 @@ pub struct MeasureBox {
     pub chords: Vec<Vec<(f64, String)>>,
     /// Repeats, ending, barline and jumps (the same for every staff).
     pub structure: RawStructure,
+    /// Per staff: dynamics, hairpin ends, rehearsal and tempo marks, text,
+    /// with their left edge and whether they're under the staff.
+    pub markings: Vec<Vec<(f64, RawMarkingKind, bool)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -140,6 +144,23 @@ impl PageLayout {
                                     time: signature.time,
                                     repeat: m.repeats.get(k).copied().filter(|&n| n > 0),
                                     structure: m.structure.clone(),
+                                    markings: m
+                                        .markings
+                                        .get(k)
+                                        .map_or(&[][..], |v| v.as_slice())
+                                        .iter()
+                                        .map(|(x, kind, below)| {
+                                            let (before, before_upper, at) =
+                                                position(*x, &events, staff.staff_space, m);
+                                            RawMarking {
+                                                kind: kind.clone(),
+                                                before,
+                                                before_upper,
+                                                at,
+                                                below: *below,
+                                            }
+                                        })
+                                        .collect(),
                                     chords: chords_at(
                                         m.chords.get(k).map_or(&[][..], |v| v.as_slice()),
                                         &events,
@@ -177,19 +198,36 @@ fn chords_at(
     chords
         .iter()
         .map(|(x, text)| {
-            let before = |e: &&(f64, transcribr_sanitize::RawEvent)| e.0 < x + 0.3 * sp;
+            let (before, before_upper, at) = position(*x, events, sp, m);
             RawChord {
                 text: text.clone(),
-                before: events.iter().filter(before).count(),
-                before_upper: events
-                    .iter()
-                    .filter(before)
-                    .filter(|e| e.1.voice != Some(2))
-                    .count(),
-                at: (x - m.x0 as f64) / (m.x1 as f64 - m.x0 as f64).max(1.0),
+                before,
+                before_upper,
+                at,
             }
         })
         .collect()
+}
+
+/// Where something printed at column `x` over a measure stands: how
+/// many of its events (all, and those not in voice 2) start before it,
+/// and how far across the measure it is.
+fn position(
+    x: f64,
+    events: &[(f64, transcribr_sanitize::RawEvent)],
+    sp: f64,
+    m: &MeasureBox,
+) -> (usize, usize, f64) {
+    let before = |e: &&(f64, transcribr_sanitize::RawEvent)| e.0 < x + 0.3 * sp;
+    (
+        events.iter().filter(before).count(),
+        events
+            .iter()
+            .filter(before)
+            .filter(|e| e.1.voice != Some(2))
+            .count(),
+        (x - m.x0 as f64) / (m.x1 as f64 - m.x0 as f64).max(1.0),
+    )
 }
 
 /// `staves` placed at the parts they belong to, out of `count`; a part
@@ -773,6 +811,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
                 repeats: Vec::new(),
                 chords: Vec::new(),
                 structure: RawStructure::default(),
+                markings: Vec::new(),
             });
         }
         start = bar.x1;
@@ -796,6 +835,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
             repeats: Vec::new(),
             chords: Vec::new(),
             structure: RawStructure::default(),
+            markings: Vec::new(),
         });
     }
 

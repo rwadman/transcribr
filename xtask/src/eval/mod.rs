@@ -597,6 +597,30 @@ fn metrics(s: &Summary) -> Vec<(&'static str, Option<f64>)> {
             f1(c.matched_structure, c.truth_structure, c.pred_structure),
         ),
         (
+            "dynamics, hairpins (F1)",
+            f1(
+                c.markings[0].matched,
+                c.markings[0].truth,
+                c.markings[0].pred,
+            ),
+        ),
+        (
+            "rehearsal, tempo marks (F1)",
+            f1(
+                c.markings[1].matched,
+                c.markings[1].truth,
+                c.markings[1].pred,
+            ),
+        ),
+        (
+            "other text (F1)",
+            f1(
+                c.markings[2].matched,
+                c.markings[2].truth,
+                c.markings[2].pred,
+            ),
+        ),
+        (
             "chord roots (F1)",
             f1(c.matched_chord_roots, c.truth_chords, c.pred_chords),
         ),
