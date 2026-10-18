@@ -3,11 +3,11 @@
 //! the same rules hold at any resolution.
 
 use image::{GrayImage, Luma};
-use transcribr_sanitize::{Bounds, RawMeasure, RawPage, RawStaff, RawSystem};
+use transcribr_sanitize::{Bounds, RawChord, RawMeasure, RawPage, RawStaff, RawSystem};
 
 use crate::accidentals::attach_accidentals;
 use crate::digits::DigitTemplates;
-use crate::events::staff_events;
+use crate::events::staff_events_at;
 use crate::multirest::{count_glyphs, find_bar, read_count, MultiRest};
 use crate::notes::{detect_heads, Head};
 use crate::rests::{detect_rests, Rest};
@@ -67,6 +67,8 @@ pub struct MeasureBox {
     /// Per staff, how many measures before this one a repeat sign
     /// (simile) here says to play again; 0 for none.
     pub repeats: Vec<u8>,
+    /// Per staff, the chord symbols printed over it: left edge and text.
+    pub chords: Vec<Vec<(f64, String)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -105,6 +107,20 @@ impl PageLayout {
                             .iter()
                             .map(|m| {
                                 let signature = m.signatures.get(k).cloned().unwrap_or_default();
+                                let events = match (m.heads.get(k), m.rests.get(k)) {
+                                    (Some(heads), Some(rests)) => {
+                                        let marks =
+                                            m.tuplet_marks.get(k).map_or(&[][..], |v| v.as_slice());
+                                        staff_events_at(
+                                            heads,
+                                            rests,
+                                            marks,
+                                            staff.staff_space,
+                                            staff.line_ys[2],
+                                        )
+                                    }
+                                    _ => Vec::new(),
+                                };
                                 RawMeasure {
                                     multi_rest: m.multi_rest.as_ref().and_then(|r| r.count),
                                     uncertain: m.uncertain,
@@ -119,22 +135,13 @@ impl PageLayout {
                                     key: signature.key,
                                     time: signature.time,
                                     repeat: m.repeats.get(k).copied().filter(|&n| n > 0),
-                                    events: match (m.heads.get(k), m.rests.get(k)) {
-                                        (Some(heads), Some(rests)) => {
-                                            let marks = m
-                                                .tuplet_marks
-                                                .get(k)
-                                                .map_or(&[][..], |v| v.as_slice());
-                                            staff_events(
-                                                heads,
-                                                rests,
-                                                marks,
-                                                staff.staff_space,
-                                                staff.line_ys[2],
-                                            )
-                                        }
-                                        _ => Vec::new(),
-                                    },
+                                    chords: chords_at(
+                                        m.chords.get(k).map_or(&[][..], |v| v.as_slice()),
+                                        &events,
+                                        staff.staff_space,
+                                        m,
+                                    ),
+                                    events: events.into_iter().map(|(_, e)| e).collect(),
                                 }
                             })
                             .collect(),
@@ -151,6 +158,33 @@ impl PageLayout {
             .collect();
         RawPage { systems }
     }
+}
+
+/// Chord symbols (left edge, text) over a measure, placed among its
+/// events (x, event): a chord stands over the first event whose head
+/// starts at or after it.
+fn chords_at(
+    chords: &[(f64, String)],
+    events: &[(f64, transcribr_sanitize::RawEvent)],
+    sp: f64,
+    m: &MeasureBox,
+) -> Vec<RawChord> {
+    chords
+        .iter()
+        .map(|(x, text)| {
+            let before = |e: &&(f64, transcribr_sanitize::RawEvent)| e.0 < x + 0.3 * sp;
+            RawChord {
+                text: text.clone(),
+                before: events.iter().filter(before).count(),
+                before_upper: events
+                    .iter()
+                    .filter(before)
+                    .filter(|e| e.1.voice != Some(2))
+                    .count(),
+                at: (x - m.x0 as f64) / (m.x1 as f64 - m.x0 as f64).max(1.0),
+            }
+        })
+        .collect()
 }
 
 /// `staves` placed at the parts they belong to, out of `count`; a part
@@ -732,6 +766,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
                 rests: Vec::new(),
                 tuplet_marks: Vec::new(),
                 repeats: Vec::new(),
+                chords: Vec::new(),
             });
         }
         start = bar.x1;
@@ -753,6 +788,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
             rests: Vec::new(),
             tuplet_marks: Vec::new(),
             repeats: Vec::new(),
+            chords: Vec::new(),
         });
     }
 

@@ -6,6 +6,7 @@
 
 mod attributes;
 mod event;
+mod harmony;
 mod measure;
 mod part;
 mod pitch;
@@ -17,6 +18,7 @@ pub use attributes::{
     Clef, ClefError, ClefSign, Key, KeyError, Time, TimeError, TimeSymbol, Transpose,
 };
 pub use event::{Event, NoteHead};
+pub use harmony::{ChordKind, ChordNote, Degree, DegreeKind, Harmony};
 pub use measure::{Measure, MeasureAttributes, MeasureError, Tuplet, Voice, VoiceError};
 pub use part::{Part, PartBuilder, PartError};
 pub use pitch::{Pitch, PitchError, Step};

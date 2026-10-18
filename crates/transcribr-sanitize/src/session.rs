@@ -12,8 +12,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use transcribr_ir::{
-    skeleton, Clef, ClefSign, Event, Key, Measure, MeasureAttributes, NoteHead, PartBuilder, Pitch,
-    Rational, Score, Step, Time, Tuplet, Voice,
+    skeleton, Clef, ClefSign, Event, Harmony, Key, Measure, MeasureAttributes, NoteHead,
+    PartBuilder, Pitch, Rational, Score, Step, Time, Tuplet, Voice,
 };
 
 use crate::music::{self, MeasureVoices, Ties};
@@ -67,6 +67,9 @@ pub struct SessionMeasure {
     pub chosen: usize,
     /// Someone has chosen a reading here: it is no longer flagged.
     pub reviewed: bool,
+    /// Chord symbols printed over the measure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chords: Vec<crate::RawChord>,
 }
 
 /// A page (in the order given, counting from 0) and a box on it, in
@@ -232,6 +235,43 @@ pub enum ChoiceError {
         measure: usize,
         reading: usize,
     },
+}
+
+/// The chord symbols over `measure` (as built from its chosen reading),
+/// each at the onset of the event it stands over: the first voice's
+/// `before`-th event (counting only voice 1's if there are two voices),
+/// or, over a measure rest, its place across the measure to the beat.
+fn harmonies(chords: &[crate::RawChord], measure: &Measure, length: Rational) -> Vec<Harmony> {
+    let Some(voice) = measure.voices().first() else {
+        return Vec::new();
+    };
+    let events = voice.events();
+    let mut onsets = Vec::with_capacity(events.len());
+    let mut at = Rational::ZERO;
+    for e in events {
+        onsets.push(at);
+        at = at + e.duration();
+    }
+    let rest_only = events.iter().all(|e| matches!(e, Event::Rest { .. }));
+    chords
+        .iter()
+        .filter_map(|c| {
+            let mut harmony = crate::chords::parse(&c.text)?;
+            harmony.offset = if rest_only {
+                let quarters = (length.num() * 4 / length.den()).max(1);
+                let beat = (c.at.clamp(0.0, 1.0) * quarters as f64).floor() as i64;
+                Rational::new(beat.min(quarters - 1), 4)
+            } else {
+                let i = if measure.voices().len() > 1 {
+                    c.before_upper
+                } else {
+                    c.before
+                };
+                onsets[i.min(onsets.len() - 1)]
+            };
+            Some(harmony)
+        })
+        .collect()
 }
 
 impl SessionMeasure {
@@ -433,6 +473,7 @@ impl Session {
                         readings,
                         chosen: repeated.map_or(0, |r| r.1),
                         reviewed: false,
+                        chords: raw.map(|r| r.chords.clone()).unwrap_or_default(),
                     });
                 }
             }
@@ -451,6 +492,7 @@ impl Session {
                     readings: vec![REST.clone()],
                     chosen: 0,
                     reviewed: false,
+                    chords: Vec::new(),
                 });
             }
         }
@@ -568,6 +610,8 @@ impl Session {
                         }
                         _ => (Measure::rest(length, attributes), Vec::new()),
                     };
+                    let harmonies = harmonies(&m.chords, &first, length);
+                    first = first.with_harmonies(harmonies);
                     let count = m.count.max(1);
                     if m.multi_rest && count >= 2 {
                         first = first.with_multi_rest(count);
@@ -968,7 +1012,7 @@ mod tests {
         /// didn't know repeat signs).
         #[test]
         fn default_choices_give_what_sanitize_gave(pages in prop::collection::vec(arb_page(), 0..3)) {
-            let repeats = pages.iter().flat_map(|p| &p.systems).flat_map(|s| &s.staves).flat_map(|s| &s.measures).any(|m| m.repeat.is_some());
+            let repeats = pages.iter().flat_map(|p| &p.systems).flat_map(|s| &s.staves).flat_map(|s| &s.measures).any(|m| m.repeat.is_some() || !m.chords.is_empty());
             prop_assume!(!repeats);
             let session = Session::from_pages(&pages);
             prop_assert_eq!(xml(&session.score()), xml(&crate::legacy::sanitize(&pages)));

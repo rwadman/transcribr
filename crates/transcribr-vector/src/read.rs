@@ -468,6 +468,19 @@ fn measures(
         (above, below)
     };
 
+    // Chord symbols over each staff, read across the whole system.
+    let words: Vec<Vec<(f64, f64, String)>> = (0..staves.len())
+        .map(|k| {
+            let layout = &layouts[staves[k]];
+            chord_words(
+                page,
+                &layout.staff,
+                band(k).0,
+                layout.left as f64,
+                layout.right as f64 + 1.0,
+            )
+        })
+        .collect();
     let mut measures: Vec<MeasureBox> = bounds
         .into_iter()
         .map(|(x0, x1, uncertain)| {
@@ -482,6 +495,7 @@ fn measures(
                 rests: Vec::new(),
                 tuplet_marks: Vec::new(),
                 repeats: Vec::new(),
+                chords: Vec::new(),
             };
             for k in 0..staves.len() {
                 let staff = &layouts[staves[k]].staff;
@@ -511,6 +525,13 @@ fn measures(
                 m.rests.push(rests);
                 m.tuplet_marks.push(marks);
                 m.repeats.push(staff_measure.repeat());
+                m.chords.push(
+                    words[k]
+                        .iter()
+                        .filter(|w| w.1 >= x0 as f64 && w.1 < x1 as f64)
+                        .map(|w| (w.0, w.2.clone()))
+                        .collect(),
+                );
                 if k == 0 {
                     m.multi_rest = multi;
                 }
@@ -927,6 +948,84 @@ impl StaffMeasure<'_, '_> {
             digits: Vec::new(),
         })
     }
+}
+
+/// Chord symbols printed above `staff` between `x0` and `x1` (with
+/// `above` the top of its band): left edge, the middle of its root (what
+/// decides its measure: a chord can start just before the barline, over
+/// the measure's first note) and text. Text above the staff is grouped
+/// into words (superscripts and music-font accidentals included); a word
+/// that reads as a chord, and isn't boxed (a rehearsal letter), is one.
+fn chord_words(
+    page: &VectorPage,
+    staff: &Staff,
+    above: f64,
+    x0: f64,
+    x1: f64,
+) -> Vec<(f64, f64, String)> {
+    let sp = staff.staff_space;
+    let chordish = |c: char| {
+        !c.is_whitespace()
+            && (!is_music(c)
+                || matches!(c as u32, 0xE260..=0xE264 | 0xE870..=0xE87F | 0xED60..=0xED62))
+    };
+    let mut glyphs: Vec<&Glyph> = page
+        .glyphs
+        .iter()
+        .filter(|g| chordish(g.ch))
+        .filter(|g| g.x >= x0 && g.x < x1)
+        .filter(|g| g.y >= above && g.y < staff.top() - 0.5 * sp)
+        .collect();
+    glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
+    // x0, x1, baseline, size, middle of the first glyph, text
+    let mut words: Vec<(f64, f64, f64, f64, f64, String)> = Vec::new();
+    for g in glyphs {
+        let width = g.width.unwrap_or(0.55 * g.size);
+        // A word goes on with a glyph on its line, just after it; a
+        // new root letter after a gap starts another chord.
+        let joins = |w: &(f64, f64, f64, f64, f64, String)| {
+            let gap = g.x - w.1;
+            let new_root = matches!(g.ch, 'A'..='G') && gap > 0.05 * w.3;
+            gap > -0.25 * w.3
+                && gap <= 0.25 * w.3
+                && !new_root
+                && g.y <= w.2 + 0.3 * w.3
+                && g.y >= w.2 - 0.9 * w.3
+        };
+        match words.iter_mut().rev().find(|w| joins(w)) {
+            Some(w) => {
+                w.1 = w.1.max(g.x + width);
+                w.5.push(g.ch);
+            }
+            None => words.push((
+                g.x,
+                g.x + width,
+                g.y,
+                g.size,
+                g.x + width / 2.0,
+                g.ch.to_string(),
+            )),
+        }
+    }
+    words
+        .into_iter()
+        .filter(|w| transcribr_sanitize::parse_chord(&w.5).is_some())
+        .filter(|w| !boxed(page, sp, w.0, w.1, w.2 - w.3 * 0.75, w.2))
+        .map(|w| (w.0, w.4, w.5))
+        .collect()
+}
+
+/// Whether lines box in the region (a rehearsal mark's frame).
+fn boxed(page: &VectorPage, sp: f64, x0: f64, x1: f64, y0: f64, y1: f64) -> bool {
+    let reach = 1.5 * sp;
+    let lines = &page.lines;
+    let left = lines.iter().any(|l| {
+        l.is_vertical() && l.x0 < x0 && l.x0 > x0 - reach && l.top() < y0 && l.bottom() > y1
+    });
+    let right = lines.iter().any(|l| {
+        l.is_vertical() && l.x0 > x1 && l.x0 < x1 + reach && l.top() < y0 && l.bottom() > y1
+    });
+    left && right
 }
 
 /// A beam: a filled shape with straight sides, wider than tall.

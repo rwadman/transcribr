@@ -4,7 +4,7 @@
 use proptest::prelude::*;
 use transcribr_ir::Rational;
 use transcribr_sanitize::{
-    RawClef, RawEvent, RawEventKind, RawHead, RawMeasure, RawPage, RawStaff, RawSystem,
+    RawChord, RawClef, RawEvent, RawEventKind, RawHead, RawMeasure, RawPage, RawStaff, RawSystem,
 };
 
 pub fn arb_clef() -> impl Strategy<Value = RawClef> {
@@ -82,9 +82,24 @@ pub fn arb_measure() -> impl Strategy<Value = RawMeasure> {
         prop::option::weighted(0.3, (0u32..300, 0u32..40)),
         prop::collection::vec(arb_event(), 0..8),
         prop::option::weighted(0.1, 0u8..4),
+        prop::collection::vec(
+            (
+                prop_oneof![
+                    Just("C7"),
+                    Just("Fm7♭5"),
+                    Just("B♭Δ/D"),
+                    Just("N.C."),
+                    Just("Swing")
+                ],
+                0usize..10,
+                0usize..10,
+                -0.5f64..1.5,
+            ),
+            0..3,
+        ),
     )
         .prop_map(
-            |(multi_rest, uncertain, clef, key, time, events, repeat)| RawMeasure {
+            |(multi_rest, uncertain, clef, key, time, events, repeat, chords)| RawMeasure {
                 multi_rest,
                 uncertain,
                 count_uncertain: uncertain && multi_rest.is_some(),
@@ -94,6 +109,15 @@ pub fn arb_measure() -> impl Strategy<Value = RawMeasure> {
                 time,
                 events,
                 repeat,
+                chords: chords
+                    .into_iter()
+                    .map(|(text, before, before_upper, at)| RawChord {
+                        text: text.to_string(),
+                        before,
+                        before_upper,
+                        at,
+                    })
+                    .collect(),
             },
         )
 }
