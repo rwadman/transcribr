@@ -593,6 +593,31 @@ fn metrics(s: &Summary) -> Vec<(&'static str, Option<f64>)> {
             pct(c.matched_transpose, c.paired_staves),
         ),
         (
+            "  missed: bar not aligned (%)",
+            pct(c.missed.unaligned_bar, c.truth_notes),
+        ),
+        (
+            "  missed: bar has no notes (%)",
+            pct(c.missed.empty_bar, c.truth_notes),
+        ),
+        (
+            "  missed: accidental (%)",
+            pct(c.missed.accidental, c.truth_notes),
+        ),
+        (
+            "  missed: other pitch (%)",
+            pct(c.missed.other_pitch, c.truth_notes),
+        ),
+        ("  missed: onset (%)", pct(c.missed.onset, c.truth_notes)),
+        (
+            "  missed: not found (%)",
+            pct(c.missed.not_found, c.truth_notes),
+        ),
+        (
+            "extra notes (% of predicted)",
+            pct(c.extra_notes, c.pred_notes),
+        ),
+        (
             "multi-bar rests (recall)",
             pct(c.matched_multi_rests, c.truth_multi_rests),
         ),

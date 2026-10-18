@@ -6,6 +6,9 @@ use crate::{Pitch, Rational, SpanId};
 #[derive(Clone, Debug)]
 pub struct NoteHead {
     pub pitch: Pitch,
+    /// Drawn as a slash (rhythm only, as in a solo section): the pitch
+    /// is just where it sits on the staff.
+    pub slash: bool,
     pub tie_start: Option<SpanId>,
     pub tie_stop: Option<SpanId>,
 }
@@ -14,6 +17,7 @@ impl NoteHead {
     pub fn new(pitch: Pitch) -> Self {
         NoteHead {
             pitch,
+            slash: false,
             tie_start: None,
             tie_stop: None,
         }

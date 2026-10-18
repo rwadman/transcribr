@@ -56,6 +56,43 @@ pub struct Counts {
     pub paired_staves: usize,
     #[serde(default)]
     pub matched_transpose: usize,
+    /// Why truth notes went unmatched, one reason each (see [`Missed`]).
+    #[serde(default)]
+    pub missed: Missed,
+    /// Predicted notes that match nothing in the truth, nor explain a
+    /// missed note.
+    #[serde(default)]
+    pub extra_notes: usize,
+}
+
+/// Unmatched truth notes by the likeliest reason, checked in this order.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Missed {
+    /// The bar wasn't matched with any predicted bar.
+    pub unaligned_bar: usize,
+    /// The predicted bar has no notes at all (usually rhythm that didn't
+    /// add up, written as a measure rest).
+    pub empty_bar: usize,
+    /// A predicted note at the same time, same step and octave: the
+    /// accidental is wrong.
+    pub accidental: usize,
+    /// A predicted note at the same time with another pitch.
+    pub other_pitch: usize,
+    /// The same pitch, at another time in the bar.
+    pub onset: usize,
+    /// Nothing in the predicted bar explains it.
+    pub not_found: usize,
+}
+
+impl Missed {
+    fn add(&mut self, o: &Missed) {
+        self.unaligned_bar += o.unaligned_bar;
+        self.empty_bar += o.empty_bar;
+        self.accidental += o.accidental;
+        self.other_pitch += o.other_pitch;
+        self.onset += o.onset;
+        self.not_found += o.not_found;
+    }
 }
 
 impl Counts {
@@ -87,6 +124,8 @@ impl Counts {
         self.matched_ties += o.matched_ties;
         self.paired_staves += o.paired_staves;
         self.matched_transpose += o.matched_transpose;
+        self.missed.add(&o.missed);
+        self.extra_notes += o.extra_notes;
         self.matched_time += o.matched_time;
     }
 }
@@ -174,12 +213,26 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
         for e in &m.events {
             match e.kind {
                 Kind::Rest => c.pred_rests += 1,
-                Kind::Note { .. } => c.pred_notes += 1,
+                Kind::Note { .. } | Kind::Slash => c.pred_notes += 1,
             }
             c.pred_ties += e.tie as usize;
         }
     }
-    for (ti, pi) in align_measures(truth, pred) {
+    let alignment = align_measures(truth, pred);
+    let mut aligned_truth = vec![false; truth.len()];
+    let mut aligned_pred = vec![false; pred.len()];
+    for &(ti, pi) in &alignment {
+        aligned_truth[ti] = true;
+        aligned_pred[pi] = true;
+    }
+    let notes = |m: &Measure| m.events.iter().filter(|e| e.kind != Kind::Rest).count();
+    for (m, _) in truth.iter().zip(&aligned_truth).filter(|(_, a)| !**a) {
+        c.missed.unaligned_bar += notes(m);
+    }
+    for (m, _) in pred.iter().zip(&aligned_pred).filter(|(_, a)| !**a) {
+        c.extra_notes += notes(m);
+    }
+    for (ti, pi) in alignment {
         c.aligned_measures += 1;
         let (t, p) = (&truth[ti], &pred[pi]);
         if t.multi_rest.is_some() && t.multi_rest == p.multi_rest {
@@ -197,13 +250,14 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
             c.matched_same_duration += same_duration as usize;
             match te.kind {
                 Kind::Rest => c.matched_rests += 1,
-                Kind::Note { .. } => c.matched_notes += 1,
+                Kind::Note { .. } | Kind::Slash => c.matched_notes += 1,
             }
             c.matched_accidentals += te.accidental as usize;
             c.matched_ties += (te.tie && pe.tie) as usize;
             c.matched_tuplet_events +=
                 (te.tuplet.is_some() && te.tuplet == pe.tuplet && same_duration) as usize;
         }
+        explain_misses(t, p, &pairs, c);
         let exact = t.events.len() == p.events.len()
             && pairs.len() == t.events.len()
             && pairs.iter().all(|&(a, b)| {
@@ -214,12 +268,76 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
     }
 }
 
+/// Sorts an aligned bar's unmatched truth notes into [`Missed`]
+/// reasons, each using up the predicted note that explains it, and
+/// counts the predicted notes left over as extra.
+fn explain_misses(t: &Measure, p: &Measure, pairs: &[(usize, usize)], c: &mut Counts) {
+    let is_note = |e: &Ev| e.kind != Kind::Rest;
+    let mut free: Vec<bool> = p.events.iter().map(is_note).collect();
+    for &(_, b) in pairs {
+        free[b] = false;
+    }
+    let mut missed: Vec<usize> = (0..t.events.len())
+        .filter(|&a| is_note(&t.events[a]) && !pairs.iter().any(|&(x, _)| x == a))
+        .collect();
+    if !p.events.iter().any(is_note) {
+        c.missed.empty_bar += missed.len();
+        return;
+    }
+    let pitch = |e: &Ev| match e.kind {
+        Kind::Note {
+            step,
+            alter,
+            octave,
+        } => Some((step, octave, alter)),
+        // Apart from every pitch: drawn as a note, it's "another pitch".
+        Kind::Slash => Some((u8::MAX, 0, 0)),
+        Kind::Rest => None,
+    };
+    // Most specific explanation first, so a near miss isn't used up by a
+    // looser one.
+    type Test = fn((u8, i8, i8), (u8, i8, i8), bool) -> bool;
+    type Slot = fn(&mut Missed) -> &mut usize;
+    let tests: [(Test, Slot); 3] = [
+        (
+            |a, b, same_time| same_time && a.0 == b.0 && a.1 == b.1,
+            |m| &mut m.accidental,
+        ),
+        (|_, _, same_time| same_time, |m| &mut m.other_pitch),
+        (|a, b, _| a == b, |m| &mut m.onset),
+    ];
+    for (test, slot) in tests {
+        missed.retain(|&a| {
+            let te = &t.events[a];
+            let tp = pitch(te).expect("only notes are missed");
+            let found = (0..p.events.len()).find(|&b| {
+                free[b]
+                    && test(
+                        tp,
+                        pitch(&p.events[b]).unwrap(),
+                        te.onset == p.events[b].onset,
+                    )
+            });
+            match found {
+                Some(b) => {
+                    free[b] = false;
+                    *slot(&mut c.missed) += 1;
+                    false
+                }
+                None => true,
+            }
+        });
+    }
+    c.missed.not_found += missed.len();
+    c.extra_notes += free.iter().filter(|f| **f).count();
+}
+
 fn count_truth(m: &Measure, c: &mut Counts) {
     c.truth_multi_rests += m.multi_rest.is_some() as usize;
     for e in &m.events {
         match e.kind {
             Kind::Rest => c.truth_rests += 1,
-            Kind::Note { .. } => c.truth_notes += 1,
+            Kind::Note { .. } | Kind::Slash => c.truth_notes += 1,
         }
         c.truth_accidentals += e.accidental as usize;
         c.truth_ties += e.tie as usize;
@@ -428,5 +546,53 @@ mod tests {
         p[0].multi_rest = Some(2);
         let c = compare(&doc(t), &doc(p));
         assert_eq!(c.matched_multi_rests, 0);
+    }
+
+    #[test]
+    fn missed_notes_get_a_reason() {
+        let sharp = |onset, step| Ev {
+            kind: Kind::Note {
+                step,
+                alter: 1,
+                octave: 4,
+            },
+            ..note(onset, 1, step)
+        };
+        // C D E F against C D# A F: the D# has the wrong accidental, the
+        // A is another pitch where the E was.
+        let truth = doc(vec![
+            measure(vec![
+                note(0, 1, 0),
+                note(1, 1, 1),
+                note(2, 1, 2),
+                note(3, 1, 3),
+            ]),
+            measure(vec![note(0, 1, 0), note(1, 1, 1)]),
+            measure(vec![note(0, 4, 4)]),
+        ]);
+        let pred = doc(vec![
+            measure(vec![
+                note(0, 1, 0),
+                sharp(1, 1),
+                note(2, 1, 5),
+                note(3, 1, 3),
+            ]),
+            // C D sung as D C: one is matched, the other is off in time.
+            measure(vec![note(0, 1, 1), note(1, 1, 0)]),
+            measure(vec![rest(0, 4)]),
+        ]);
+        let c = compare(&truth, &pred);
+        assert_eq!(c.matched_notes, 3);
+        assert_eq!(
+            c.missed,
+            Missed {
+                accidental: 1,
+                other_pitch: 1,
+                onset: 1,
+                empty_bar: 1,
+                ..Missed::default()
+            }
+        );
+        assert_eq!(c.extra_notes, 0);
     }
 }

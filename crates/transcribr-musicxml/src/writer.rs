@@ -382,6 +382,9 @@ fn write_event(
                     w.write_event(Event::Empty(BytesStart::new("dot")))?;
                 }
                 write_time_modification(w, tuplet)?;
+                if note_head.slash {
+                    write_text_element(w, "notehead", "slash")?;
+                }
                 // The bracket is marked once per chord, on its first note.
                 let marks = bracket.filter(|(a, b)| note_index == 0 && (*a || *b));
                 if note_head.tie_start.is_some() || note_head.tie_stop.is_some() || marks.is_some()
