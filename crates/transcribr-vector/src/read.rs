@@ -136,7 +136,7 @@ pub fn read_page_looks(page: &VectorPage) -> Option<(PageLayout, Vec<Vec<StaffLo
     }
     let heads: Vec<&G> = glyphs
         .iter()
-        .filter(|g| matches!(g.sym, Sym::Head(..)) && g.g.size > 0.85 * em)
+        .filter(|g| matches!(g.sym, Sym::Head(..)) && g.g.size > 0.55 * em)
         .collect();
     let verticals: Vec<&Line> = page.lines.iter().filter(|l| l.is_vertical()).collect();
     let is_stem_of_a_head = |l: &Line| {
@@ -247,9 +247,10 @@ pub fn read_page_looks(page: &VectorPage) -> Option<(PageLayout, Vec<Vec<StaffLo
                             .flat_map(|m| m.heads.get(k))
                             .flatten()
                     };
+                    let staff_em = 4.0 * staff.staff.staff_space;
                     let small = glyphs.iter().any(|g| {
                         matches!(g.sym, Sym::Head(..))
-                            && g.g.size <= 0.85 * em
+                            && g.g.size <= 0.85 * staff_em
                             && g.g.y > top - 4.0 * sp
                             && g.g.y < bottom + 4.0 * sp
                             && g.g.x >= staff.left as f64
@@ -325,18 +326,28 @@ fn find_staves(lines: &[Line], sp: f64) -> Vec<(Staff, f64, f64)> {
             continue;
         }
         let mut chain = vec![start];
+        // A staff may be smaller than the page's usual one (a cue
+        // part), but its lines are evenly spaced.
+        let mut gap: Option<f64> = None;
         while chain.len() < 5 {
             let last = rows[*chain.last().unwrap()];
             let next = (0..rows.len()).find(|&j| {
                 let r = rows[j];
+                let d = r.0 - last.0;
+                let spaced = match gap {
+                    Some(g) => (d - g).abs() < 0.1 * g,
+                    None => d > 0.5 * sp && d < 1.3 * sp,
+                };
                 !used[j]
                     && (r.3 - last.3).abs() < 0.1 * r.3.max(last.3)
-                    && r.0 - last.0 > 0.8 * sp
-                    && r.0 - last.0 < 1.25 * sp
+                    && spaced
                     && r.1.max(last.1) < r.2.min(last.2)
             });
             match next {
-                Some(j) => chain.push(j),
+                Some(j) => {
+                    gap.get_or_insert(rows[j].0 - last.0);
+                    chain.push(j);
+                }
                 None => break,
             }
         }
@@ -375,7 +386,7 @@ fn measures(
     glyphs: &[G],
     page: &VectorPage,
     sp: f64,
-    em: f64,
+    _em: f64,
 ) -> Vec<MeasureBox> {
     let first = &layouts[staves[0]];
     let mut bounds: Vec<(u32, u32, bool)> = Vec::new();
@@ -468,10 +479,12 @@ fn measures(
                     .iter()
                     .filter(|g| inside(g.g.x + 0.1 * sp, g.g.y))
                     .collect();
+                // A staff can be set smaller than the rest (a cue part):
+                // its glyphs are measured against its own size.
                 let staff_measure = StaffMeasure {
                     staff,
-                    sp,
-                    em,
+                    sp: staff.staff_space,
+                    em: 4.0 * staff.staff_space,
                     x0: x0 as f64,
                     x1: x1 as f64,
                     above,
@@ -496,13 +509,21 @@ fn measures(
             m
         })
         .collect();
-    // A two-bar repeat sign sits on the barline between the two bars it
-    // fills: the second also repeats the bar two before it.
-    for i in 1..measures.len() {
-        for k in 0..staves.len() {
-            if measures[i - 1].repeats.get(k) == Some(&2) && measures[i].repeats.get(k) == Some(&0)
-            {
-                measures[i].repeats[k] = 2;
+    // A sign repeating n > 1 bars sits on the middle barline of the n
+    // bars it fills (the right barline of the bar it was found in): each
+    // of them repeats the bar n before it.
+    for k in 0..staves.len() {
+        let signs: Vec<(usize, u8)> = measures
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| m.repeats.get(k).filter(|&&n| n > 1).map(|&n| (i, n)))
+            .collect();
+        for (i, n) in signs {
+            let first = (i + 1).saturating_sub(n as usize / 2);
+            for m in measures.iter_mut().skip(first).take(n as usize) {
+                if let Some(r) = m.repeats.get_mut(k) {
+                    *r = n;
+                }
             }
         }
     }
@@ -545,10 +566,45 @@ impl StaffMeasure<'_, '_> {
             .map(|g| g.g.x)
             .fold(self.x1, f64::min);
 
+        // Small notes are cues (another part's rhythm, as a voice of
+        // their own), unless one comes just before a normal note with
+        // nothing at its own beat: a grace note, which takes no time.
+        let small = |g: &G| !normal(g) && g.g.size > 0.5 * self.em;
+        let events: Vec<f64> = self
+            .glyphs
+            .iter()
+            .filter(|g| normal(g) && matches!(g.sym, Sym::Head(..) | Sym::Rest(_)))
+            .map(|g| g.center_x(sp))
+            .collect();
+        let grace = |g: &G| {
+            let x = g.center_x(sp);
+            !events.iter().any(|&e| (e - x).abs() < 0.8 * sp)
+                && events.iter().any(|&e| e > x && e - x < 2.5 * sp)
+        };
+        // A small note in parentheses is an ornament's auxiliary note (a
+        // trill's), not one played in its own time.
+        let parenthesized = |g: &G| {
+            let (left, right, y) = (g.g.x, g.g.x + g.width(sp), g.g.y);
+            let bracket = |side: f64| {
+                self.page.fills.iter().any(|f| {
+                    let b = f.bounds;
+                    f.curved
+                        && b.width() < 0.3 * sp
+                        && b.height() > 0.6 * sp
+                        && b.height() < 2.5 * sp
+                        && b.y0 < y
+                        && b.y1 > y
+                        && (b.center().x - side).abs() < 0.6 * sp
+                })
+            };
+            bracket(left) && bracket(right)
+        };
+        let kept = |g: &G| normal(g) || (small(g) && !grace(g) && !parenthesized(g));
+
         // The heads, before the header, so an accidental in front of the
         // first note isn't read as a key signature.
         let mut heads: Vec<Head> = Vec::new();
-        for g in self.glyphs.iter().filter(|g| normal(g)) {
+        for g in self.glyphs.iter().filter(|g| kept(g)) {
             let Sym::Head(kind, slash) = g.sym else {
                 continue;
             };
@@ -570,6 +626,7 @@ impl StaffMeasure<'_, '_> {
                 dotted: self.dotted(right, g.g.y),
                 accidental: None,
                 tied: false,
+                small: !normal(g),
             });
             let last = heads.last_mut().unwrap();
             last.tied = self.tied(last, right);
@@ -650,7 +707,7 @@ impl StaffMeasure<'_, '_> {
         let rests: Vec<Rest> = self
             .glyphs
             .iter()
-            .filter(|g| normal(g))
+            .filter(|g| kept(g))
             .filter_map(|g| {
                 let Sym::Rest(kind) = g.sym else {
                     return None;
@@ -669,6 +726,7 @@ impl StaffMeasure<'_, '_> {
                     y,
                     kind,
                     dotted: self.dotted(right, g.g.y),
+                    small: !normal(g),
                 })
             })
             .collect();
@@ -1025,5 +1083,33 @@ mod tests {
         let mut page = page();
         page.glyphs.retain(|g| !is_music(g.ch));
         assert!(read_page(&page).is_none());
+    }
+
+    #[test]
+    fn a_four_bar_repeat_sign_fills_the_four_bars_around_it() {
+        // Six measures; the sign is found in the third (on its right
+        // barline), so bars 2 to 5 repeat.
+        let mut page = page();
+        let bottom = 100.0 + 4.0 * SP;
+        page.lines.retain(|l| !(l.is_vertical() && l.x0 > 60.0));
+        page.glyphs.retain(|g| g.ch == '\u{E050}');
+        page.glyphs.push(glyph(0xE0A2, 100.0, bottom));
+        page.glyphs.push(glyph(0xE0A2, 600.0, bottom));
+        for i in 1..=6 {
+            let x = 100.0 * i as f64 + 50.0;
+            page.lines.push(line(x, 100.0, x, bottom, 3.0));
+        }
+        page.lines
+            .iter_mut()
+            .filter(|l| l.is_horizontal())
+            .for_each(|l| l.x1 = 650.0);
+        page.glyphs.push(glyph(0xE502, 330.0, 100.0 + 2.0 * SP));
+        let layout = read_page(&page).unwrap();
+        let repeats: Vec<u8> = layout.systems[0]
+            .measures
+            .iter()
+            .map(|m| m.repeats[0])
+            .collect();
+        assert_eq!(repeats, [0, 4, 4, 4, 4, 0]);
     }
 }

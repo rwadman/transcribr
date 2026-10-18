@@ -26,6 +26,8 @@ pub struct Rest {
     pub y: f64,
     pub kind: RestKind,
     pub dotted: bool,
+    /// Printed small: a cue's rest.
+    pub small: bool,
 }
 
 /// Finds rests on `staff` between columns `x0` and `x1` of `clean`
@@ -86,7 +88,13 @@ pub fn detect_rests(
             let dot_y = staff.line_ys[4] - position as f64 * sp / 2.0;
             let right_edge = shape.x1 as f64 - 0.6 * sp;
             let dotted = has_dot(&ink, right_edge, dot_y, position, sp);
-            Some(Rest { x, y, kind, dotted })
+            Some(Rest {
+                x,
+                y,
+                kind,
+                dotted,
+                small: false,
+            })
         })
         .collect()
 }
