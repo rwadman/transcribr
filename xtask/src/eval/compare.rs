@@ -63,6 +63,16 @@ pub struct Counts {
     /// missed note.
     #[serde(default)]
     pub extra_notes: usize,
+    /// Chord symbols, and matched ones: by place, root, bass and kind;
+    /// and by place, root and bass only.
+    #[serde(default)]
+    pub truth_chords: usize,
+    #[serde(default)]
+    pub pred_chords: usize,
+    #[serde(default)]
+    pub matched_chords: usize,
+    #[serde(default)]
+    pub matched_chord_roots: usize,
 }
 
 /// Unmatched truth notes by the likeliest reason, checked in this order.
@@ -126,6 +136,10 @@ impl Counts {
         self.matched_transpose += o.matched_transpose;
         self.missed.add(&o.missed);
         self.extra_notes += o.extra_notes;
+        self.truth_chords += o.truth_chords;
+        self.pred_chords += o.pred_chords;
+        self.matched_chords += o.matched_chords;
+        self.matched_chord_roots += o.matched_chord_roots;
         self.matched_time += o.matched_time;
     }
 }
@@ -208,8 +222,10 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
     c.pred_measures += pred.len();
     for m in truth {
         count_truth(m, c);
+        c.truth_chords += m.chords.len();
     }
     for m in pred {
+        c.pred_chords += m.chords.len();
         for e in &m.events {
             match e.kind {
                 Kind::Rest => c.pred_rests += 1,
@@ -258,6 +274,8 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
                 (te.tuplet.is_some() && te.tuplet == pe.tuplet && same_duration) as usize;
         }
         explain_misses(t, p, &pairs, c);
+        c.matched_chords += matched_chords(&t.chords, &p.chords, true);
+        c.matched_chord_roots += matched_chords(&t.chords, &p.chords, false);
         let exact = t.events.len() == p.events.len()
             && pairs.len() == t.events.len()
             && pairs.iter().all(|&(a, b)| {
@@ -266,6 +284,34 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
             });
         c.exact_measures += exact as usize;
     }
+}
+
+/// How many chord symbols of `truth` have one in `pred` at the same
+/// place with the same root and bass (and kind, if `kind`).
+fn matched_chords(
+    truth: &[super::parse::Chord],
+    pred: &[super::parse::Chord],
+    kind: bool,
+) -> usize {
+    let mut free = vec![true; pred.len()];
+    truth
+        .iter()
+        .filter(|t| {
+            let found = pred.iter().enumerate().position(|(i, p)| {
+                free[i]
+                    && p.onset == t.onset
+                    && p.root == t.root
+                    // MuseScore writes "/G" (the chord goes on over G) as
+                    // no chord, without the bass.
+                    && (p.bass == t.bass || t.root.is_none())
+                    && (!kind || p.kind == t.kind)
+            });
+            if let Some(i) = found {
+                free[i] = false;
+            }
+            found.is_some()
+        })
+        .count()
 }
 
 /// Sorts an aligned bar's unmatched truth notes into [`Missed`]
@@ -448,6 +494,7 @@ mod tests {
             events,
             multi_rest: None,
             signature: Default::default(),
+            chords: Vec::new(),
         }
     }
 

@@ -589,6 +589,14 @@ fn metrics(s: &Summary) -> Vec<(&'static str, Option<f64>)> {
         ),
         ("ties (F1)", f1(c.matched_ties, c.truth_ties, c.pred_ties)),
         (
+            "chord symbols (F1)",
+            f1(c.matched_chords, c.truth_chords, c.pred_chords),
+        ),
+        (
+            "chord roots (F1)",
+            f1(c.matched_chord_roots, c.truth_chords, c.pred_chords),
+        ),
+        (
             "transposition (% of staves)",
             pct(c.matched_transpose, c.paired_staves),
         ),

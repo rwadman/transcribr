@@ -27,6 +27,19 @@ pub struct Measure {
     pub multi_rest: Option<u32>,
     /// Clef, key and time in force at the start of this measure.
     pub signature: Signature,
+    /// Chord symbols, in order.
+    pub chords: Vec<Chord>,
+}
+
+/// A chord symbol: where in the measure, and what it says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chord {
+    pub onset: Rational,
+    /// Step (0 = C) and alteration; `None` for "no chord".
+    pub root: Option<(u8, i8)>,
+    pub bass: Option<(u8, i8)>,
+    /// The MusicXML kind ("dominant", "minor-seventh", …).
+    pub kind: String,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -164,6 +177,32 @@ fn parse_part(part: Node) -> Result<Vec<Staff>> {
                             m.multi_rest = Some(count);
                         }
                     }
+                }
+                "harmony" => {
+                    let staff = child_num::<usize>(el, "staff")
+                        .unwrap_or(1)
+                        .clamp(1, staff_count);
+                    let offset = child_num::<i64>(el, "offset").unwrap_or(0);
+                    let note = |parent: &str, step: &str, alter: &str| {
+                        let n = child(el, parent)?;
+                        let s = child_text(n, step)?;
+                        // "No chord" has a root that is printed as nothing.
+                        if child(n, step)?.attribute("text") == Some("") {
+                            return None;
+                        }
+                        let step = "CDEFGAB".find(s)? as u8;
+                        let alter = child_text(n, alter)
+                            .and_then(|a| a.parse::<f64>().ok())
+                            .unwrap_or(0.0)
+                            .round() as i8;
+                        Some((step, alter))
+                    };
+                    current[staff - 1].chords.push(Chord {
+                        onset: Rational::new(cursor + offset, divisions),
+                        root: note("root", "root-step", "root-alter"),
+                        bass: note("bass", "bass-step", "bass-alter"),
+                        kind: child_text(el, "kind").unwrap_or("").to_string(),
+                    });
                 }
                 "backup" => cursor -= child_num::<i64>(el, "duration").unwrap_or(0),
                 "forward" => cursor += child_num::<i64>(el, "duration").unwrap_or(0),

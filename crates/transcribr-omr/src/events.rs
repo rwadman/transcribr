@@ -41,6 +41,21 @@ pub fn staff_events(
     sp: f64,
     middle_y: f64,
 ) -> Vec<RawEvent> {
+    staff_events_at(heads, rests, tuplet_marks, sp, middle_y)
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect()
+}
+
+/// [`staff_events`], each with its x (its leftmost head's, or its rest's,
+/// centre).
+pub fn staff_events_at(
+    heads: &[Head],
+    rests: &[Rest],
+    tuplet_marks: &[(f64, f64, u8)],
+    sp: f64,
+    middle_y: f64,
+) -> Vec<(f64, RawEvent)> {
     let mut chords: Vec<Vec<&Head>> = Vec::new();
     for head in heads {
         let same = chords.iter_mut().find(|chord| {
@@ -271,7 +286,7 @@ pub fn staff_events(
                 .collect();
         }
     }
-    events.into_iter().map(|(_, _, e)| e).collect()
+    events.into_iter().map(|(x, _, e)| (x, e)).collect()
 }
 
 /// The value as a triplet note (two thirds of it), for an undotted half

@@ -7,7 +7,7 @@ use transcribr_ir::{
     Clef, ClefSign, Key, Measure, MeasureAttributes, Score, Time, TimeSymbol, Transpose, Tuplet,
 };
 
-use crate::divisions::{divisions_for, event_ticks};
+use crate::divisions::{divisions_for, duration_ticks, event_ticks};
 use crate::note_type::type_and_dots;
 
 #[derive(Error, Debug)]
@@ -121,10 +121,30 @@ fn write_measure(
             && matches!(voice.events()[0], transcribr_ir::Event::Rest { .. })
             && voice.events()[0].duration() == voice_length;
 
+        // Chord symbols go with the first voice, each before the event it
+        // starts at (or the last one before it, offset).
+        let harmonies = if voice_index == 0 {
+            measure.harmonies()
+        } else {
+            &[]
+        };
         if is_full_measure {
+            for h in harmonies {
+                write_harmony(w, h, duration_ticks(h.offset, divisions))?;
+            }
             write_full_measure_rest(w, &voice_number, divisions, voice_length)?;
         } else {
+            let mut onset = transcribr_ir::Rational::ZERO;
             for (event_index, event) in voice.events().iter().enumerate() {
+                let end = onset + event.duration();
+                let last = event_index + 1 == voice.events().len();
+                for h in harmonies
+                    .iter()
+                    .filter(|h| h.offset >= onset && (h.offset < end || last))
+                {
+                    write_harmony(w, h, duration_ticks(h.offset - onset, divisions))?;
+                }
+                onset = end;
                 write_event(
                     w,
                     event,
@@ -214,6 +234,69 @@ fn write_attributes(
     }
 
     w.write_event(Event::End(quick_xml::events::BytesEnd::new("attributes")))?;
+    Ok(())
+}
+
+/// A chord symbol, `offset` ticks after the current position.
+fn write_harmony(
+    w: &mut XmlWriter<Cursor<Vec<u8>>>,
+    harmony: &transcribr_ir::Harmony,
+    offset: i64,
+) -> Result<(), WriteError> {
+    let note_step = |s: transcribr_ir::Step| format!("{s:?}");
+    let mut start = BytesStart::new("harmony");
+    start.push_attribute(("print-frame", "no"));
+    w.write_event(Event::Start(start))?;
+    w.write_event(Event::Start(BytesStart::new("root")))?;
+    match harmony.root {
+        Some(root) => {
+            write_text_element(w, "root-step", &note_step(root.step))?;
+            if root.alter != 0 {
+                write_text_element(w, "root-alter", &root.alter.to_string())?;
+            }
+        }
+        // "No chord" still needs a root; it is printed as nothing.
+        None => {
+            let mut step = BytesStart::new("root-step");
+            step.push_attribute(("text", ""));
+            w.write_event(Event::Start(step))?;
+            w.write_event(Event::Text(BytesText::new("C")))?;
+            w.write_event(Event::End(quick_xml::events::BytesEnd::new("root-step")))?;
+        }
+    }
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new("root")))?;
+    let mut kind = BytesStart::new("kind");
+    kind.push_attribute(("text", harmony.text.as_str()));
+    w.write_event(Event::Start(kind))?;
+    w.write_event(Event::Text(BytesText::new(harmony.kind.musicxml())))?;
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new("kind")))?;
+    if let Some(bass) = harmony.bass {
+        w.write_event(Event::Start(BytesStart::new("bass")))?;
+        write_text_element(w, "bass-step", &note_step(bass.step))?;
+        if bass.alter != 0 {
+            write_text_element(w, "bass-alter", &bass.alter.to_string())?;
+        }
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new("bass")))?;
+    }
+    for degree in &harmony.degrees {
+        // Printed in the kind's text already.
+        let mut start = BytesStart::new("degree");
+        start.push_attribute(("print-object", "no"));
+        w.write_event(Event::Start(start))?;
+        write_text_element(w, "degree-value", &degree.value.to_string())?;
+        write_text_element(w, "degree-alter", &degree.alter.to_string())?;
+        let kind = match degree.kind {
+            transcribr_ir::DegreeKind::Add => "add",
+            transcribr_ir::DegreeKind::Alter => "alter",
+            transcribr_ir::DegreeKind::Subtract => "subtract",
+        };
+        write_text_element(w, "degree-type", kind)?;
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new("degree")))?;
+    }
+    if offset != 0 {
+        write_text_element(w, "offset", &offset.to_string())?;
+    }
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new("harmony")))?;
     Ok(())
 }
 

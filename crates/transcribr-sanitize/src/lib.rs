@@ -9,11 +9,13 @@ extern crate self as transcribr_sanitize;
 #[cfg(test)]
 #[path = "../tests/arb/mod.rs"]
 mod arb;
+mod chords;
 #[cfg(test)]
 mod legacy;
 mod music;
 mod session;
 
+pub use chords::parse as parse_chord;
 pub use music::{
     measure_readings, measure_voices, pitch_at, solve, solve_k, MeasureVoices, RawEvent,
     RawEventKind, RawHead, Ties,
@@ -44,12 +46,27 @@ pub struct RawStaff {
     pub measures: Vec<RawMeasure>,
 }
 
+/// A chord symbol over a measure, as printed, and where it is: how many
+/// of the measure's events (in the order given, left to right) come
+/// before it, counting all of them and only those not in voice 2, and
+/// how far across the measure it is (0 to 1), for a measure read as a
+/// rest.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RawChord {
+    pub text: String,
+    pub before: usize,
+    pub before_upper: usize,
+    pub at: f64,
+}
+
 /// One measure as seen on the page. A multi-bar rest is one measure on
 /// the page but `count` measures in the score. Clef, key and time are
 /// what was read at the start of the measure (`None`: nothing shown, or
 /// nothing readable).
 #[derive(Clone, Debug, Default)]
 pub struct RawMeasure {
+    /// Chord symbols printed over the measure.
+    pub chords: Vec<RawChord>,
     /// A repeat sign (simile): the measure is the `n` measures before
     /// it played again.
     pub repeat: Option<u8>,

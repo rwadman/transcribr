@@ -2,6 +2,7 @@ use thiserror::Error;
 
 use crate::attributes::{Clef, Key, Time};
 use crate::event::{Event, NoteHead};
+use crate::harmony::Harmony;
 use crate::rational::Rational;
 
 #[derive(Error, Debug)]
@@ -185,6 +186,7 @@ pub struct Measure {
     new_system: bool,
     multi_rest: Option<u32>,
     flagged: bool,
+    harmonies: Vec<Harmony>,
 }
 
 impl Measure {
@@ -203,6 +205,7 @@ impl Measure {
             new_system: false,
             multi_rest: None,
             flagged: false,
+            harmonies: Vec::new(),
         })
     }
 
@@ -218,6 +221,7 @@ impl Measure {
             new_system: false,
             multi_rest: None,
             flagged: false,
+            harmonies: Vec::new(),
         }
     }
 
@@ -240,6 +244,20 @@ impl Measure {
     pub fn with_multi_rest(mut self, count: u32) -> Self {
         self.multi_rest = Some(count);
         self
+    }
+
+    /// The measure with chord symbols, in order of their offsets. One
+    /// whose offset isn't within the measure is dropped.
+    pub fn with_harmonies(mut self, mut harmonies: Vec<Harmony>) -> Self {
+        let length = self.length();
+        harmonies.retain(|h| h.offset >= Rational::ZERO && h.offset < length);
+        harmonies.sort_by_key(|h| h.offset);
+        self.harmonies = harmonies;
+        self
+    }
+
+    pub fn harmonies(&self) -> &[Harmony] {
+        &self.harmonies
     }
 
     /// Marks this measure as uncertain, so the user can see where to
