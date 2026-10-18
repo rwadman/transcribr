@@ -180,9 +180,10 @@ fn parse_part(part: Node) -> Result<Vec<Staff>> {
                         last_onset = onset;
                         onset
                     };
-                    // Cue notes and invisible notes/rests take up time but aren't printed,
-                    // so no recognizer could be expected to find them.
-                    if child(el, "cue").is_some() || el.attribute("print-object") == Some("no") {
+                    // Invisible notes and rests take up time but aren't printed, so no
+                    // recognizer could be expected to find them. (Cue notes are printed,
+                    // small, and count.)
+                    if el.attribute("print-object") == Some("no") {
                         continue;
                     }
                     let staff = child_num::<usize>(el, "staff")

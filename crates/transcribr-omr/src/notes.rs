@@ -38,6 +38,8 @@ pub struct Head {
     pub accidental: Option<i8>,
     /// A tie leaves the head, to the next note at its position.
     pub tied: bool,
+    /// Printed small: a cue (the rhythm of another part).
+    pub small: bool,
 }
 
 /// A notehead's stem: the column it's in and where it ends, away from
@@ -139,6 +141,7 @@ pub fn detect_heads(clean: &GrayImage, staff: &Staff, x0: u32, x1: u32) -> Vec<H
                     dotted: false,
                     accidental: None,
                     tied: false,
+                    small: false,
                 },
                 fit,
             ));
