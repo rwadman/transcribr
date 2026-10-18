@@ -70,6 +70,9 @@ pub struct SessionMeasure {
     /// Chord symbols printed over the measure.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chords: Vec<crate::RawChord>,
+    /// Repeats, ending, barline and jumps.
+    #[serde(default)]
+    pub structure: crate::RawStructure,
 }
 
 /// A page (in the order given, counting from 0) and a box on it, in
@@ -474,6 +477,7 @@ impl Session {
                         chosen: repeated.map_or(0, |r| r.1),
                         reviewed: false,
                         chords: raw.map(|r| r.chords.clone()).unwrap_or_default(),
+                        structure: raw.map(|r| r.structure.clone()).unwrap_or_default(),
                     });
                 }
             }
@@ -493,6 +497,7 @@ impl Session {
                     chosen: 0,
                     reviewed: false,
                     chords: Vec::new(),
+                    structure: crate::RawStructure::default(),
                 });
             }
         }
@@ -613,6 +618,12 @@ impl Session {
                     let harmonies = harmonies(&m.chords, &first, length);
                     first = first.with_harmonies(harmonies);
                     let count = m.count.max(1);
+                    let (start, end) = m.structure.split();
+                    first = first.with_structure(if count > 1 {
+                        start
+                    } else {
+                        m.structure.to_structure()
+                    });
                     if m.multi_rest && count >= 2 {
                         first = first.with_multi_rest(count);
                     }
@@ -625,8 +636,11 @@ impl Session {
                     measures.push(first);
                     ties.push(measure_ties);
                     ties.extend((1..count).map(|_| Vec::new()));
-                    measures.extend((1..count).map(|_| {
-                        let rest = Measure::rest(length, MeasureAttributes::default());
+                    measures.extend((1..count).map(|i| {
+                        let mut rest = Measure::rest(length, MeasureAttributes::default());
+                        if i + 1 == count {
+                            rest = rest.with_structure(end.clone());
+                        }
                         if m.multi_rest {
                             rest
                         } else {
@@ -1012,7 +1026,7 @@ mod tests {
         /// didn't know repeat signs).
         #[test]
         fn default_choices_give_what_sanitize_gave(pages in prop::collection::vec(arb_page(), 0..3)) {
-            let repeats = pages.iter().flat_map(|p| &p.systems).flat_map(|s| &s.staves).flat_map(|s| &s.measures).any(|m| m.repeat.is_some() || !m.chords.is_empty());
+            let repeats = pages.iter().flat_map(|p| &p.systems).flat_map(|s| &s.staves).flat_map(|s| &s.measures).any(|m| m.repeat.is_some() || !m.chords.is_empty() || m.structure != crate::RawStructure::default());
             prop_assume!(!repeats);
             let session = Session::from_pages(&pages);
             prop_assert_eq!(xml(&session.score()), xml(&crate::legacy::sanitize(&pages)));

@@ -4,6 +4,7 @@ use crate::attributes::{Clef, Key, Time};
 use crate::event::{Event, NoteHead};
 use crate::harmony::Harmony;
 use crate::rational::Rational;
+use crate::structure::Structure;
 
 #[derive(Error, Debug)]
 pub enum VoiceError {
@@ -187,6 +188,7 @@ pub struct Measure {
     multi_rest: Option<u32>,
     flagged: bool,
     harmonies: Vec<Harmony>,
+    structure: Structure,
 }
 
 impl Measure {
@@ -206,6 +208,7 @@ impl Measure {
             multi_rest: None,
             flagged: false,
             harmonies: Vec::new(),
+            structure: Structure::default(),
         })
     }
 
@@ -222,6 +225,7 @@ impl Measure {
             multi_rest: None,
             flagged: false,
             harmonies: Vec::new(),
+            structure: Structure::default(),
         }
     }
 
@@ -258,6 +262,16 @@ impl Measure {
 
     pub fn harmonies(&self) -> &[Harmony] {
         &self.harmonies
+    }
+
+    /// The measure with its repeats, ending, barline and jumps.
+    pub fn with_structure(mut self, structure: Structure) -> Self {
+        self.structure = structure;
+        self
+    }
+
+    pub fn structure(&self) -> &Structure {
+        &self.structure
     }
 
     /// Marks this measure as uncertain, so the user can see where to

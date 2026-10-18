@@ -496,6 +496,7 @@ fn measures(
                 tuplet_marks: Vec::new(),
                 repeats: Vec::new(),
                 chords: Vec::new(),
+                structure: Default::default(),
             };
             for k in 0..staves.len() {
                 let staff = &layouts[staves[k]].staff;
@@ -543,6 +544,8 @@ fn measures(
             m
         })
         .collect();
+    read_structure(&mut measures, &first.staff, glyphs, page, sp);
+
     // A sign repeating n > 1 bars sits on the middle barline of the n
     // bars it fills (the right barline of the bar it was found in): each
     // of them repeats the bar n before it.
@@ -950,6 +953,234 @@ impl StaffMeasure<'_, '_> {
     }
 }
 
+/// The measure among `measures` that column `x` falls in.
+fn measure_at(measures: &mut [MeasureBox], x: f64) -> Option<&mut MeasureBox> {
+    measures
+        .iter_mut()
+        .find(|m| x >= m.x0 as f64 - 1.0 && x < m.x1 as f64 + 1.0)
+}
+
+/// The measure a segno or coda sign marks: the one its middle is over,
+/// or the system's first if it hangs off the left of the staff.
+fn sign_measure<'m>(measures: &'m mut [MeasureBox], g: &Glyph) -> Option<&'m mut MeasureBox> {
+    let middle = g.x + g.width.unwrap_or(0.0) / 2.0;
+    let first = measures.first().map_or(0.0, |m| m.x0 as f64);
+    if middle < first {
+        return measures.first_mut();
+    }
+    measure_at(measures, middle)
+}
+
+/// Repeats, endings, final and double barlines, segno, coda and jumps,
+/// read for a system's `measures` from its first staff (`first`) and the
+/// space above it.
+fn read_structure(
+    measures: &mut [MeasureBox],
+    first: &Staff,
+    glyphs: &[G],
+    page: &VectorPage,
+    sp: f64,
+) {
+    let (top, bottom) = (first.top(), first.bottom());
+    let spanning = |l: &&Line| {
+        l.is_vertical() && l.top() <= top + 0.25 * sp && l.bottom() >= bottom - 0.25 * sp
+    };
+    let bars: Vec<&Line> = page.lines.iter().filter(spanning).collect();
+
+    // Repeat dots: just right of a barline, a repeat starts in the
+    // measure they're in; just left of one, it ends there.
+    for g in glyphs
+        .iter()
+        .filter(|g| g.sym == Sym::RepeatDot && g.g.y > top && g.g.y < bottom)
+    {
+        let x = g.g.x;
+        let right_of = bars.iter().any(|l| x > l.x0 && x - l.x0 < 1.5 * sp);
+        let left_of = bars.iter().any(|l| x < l.x0 && l.x0 - x < 1.5 * sp);
+        if let Some(m) = measure_at(measures, x) {
+            if right_of && (!left_of || x - m.x0 as f64 <= m.x1 as f64 - x) {
+                m.structure.repeat_start = true;
+            } else if left_of {
+                m.structure.repeat_end = true;
+            }
+        }
+    }
+    // A thick line at the end: a final barline (or the end of a repeat);
+    // two thin ones: a double barline.
+    // (A thick line before the next measure's start-repeat dots is that
+    // repeat's.)
+    let starts_repeat: Vec<bool> = measures.iter().map(|m| m.structure.repeat_start).collect();
+    for (i, m) in measures.iter_mut().enumerate() {
+        if starts_repeat.get(i + 1) == Some(&true) {
+            continue;
+        }
+        let group: Vec<&&Line> = bars
+            .iter()
+            .filter(|l| l.x0 >= m.x1 as f64 - 0.5 * sp && l.x0 <= m.x1 as f64 + 1.5 * sp)
+            .collect();
+        let thick = group.iter().any(|l| l.width >= 0.3 * sp);
+        if !m.structure.repeat_end {
+            if thick {
+                m.structure.final_bar = true;
+            } else if group.len() >= 2 {
+                m.structure.double_bar = true;
+            }
+        }
+    }
+
+    // Endings: a bracket above the staff, hooked down at its start, with
+    // its number ("1.", "2.") just after the hook.
+    let hook_at = |x: f64, y: f64| {
+        page.lines.iter().any(|l| {
+            l.is_vertical()
+                && (l.x0 - x).abs() < 0.3 * sp
+                && (l.top() - y).abs() < 0.3 * sp
+                && l.bottom() - l.top() > 0.8 * sp
+                && l.bottom() - l.top() < 4.0 * sp
+        })
+    };
+    for l in page.lines.iter().filter(|l| {
+        l.is_horizontal()
+            && l.y0 < top - 1.0 * sp
+            && l.y0 > top - 10.0 * sp
+            && l.right() - l.left() >= 2.0 * sp
+            && l.width < 0.3 * sp
+    }) {
+        let (left, right, y) = (l.left(), l.right(), l.y0);
+        let starts = hook_at(left, y);
+        let mut label: Vec<&Glyph> = page
+            .glyphs
+            .iter()
+            .filter(|g| !is_music(g.ch) && !g.ch.is_whitespace())
+            .filter(|g| g.x > left && g.x < left + 3.0 * sp && g.y > y && g.y < y + 3.0 * sp)
+            .collect();
+        label.sort_by(|a, b| a.x.total_cmp(&b.x));
+        let text: String = label.iter().map(|g| g.ch).collect();
+        // "1.", "2.", "1, 2." (a boxed measure number has no period).
+        let numbered = text.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && text.contains(['.', ','])
+            && text
+                .chars()
+                .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | ' '));
+        if !numbered && starts {
+            continue;
+        }
+        let numbers: String = text.trim_end_matches(['.', ' ']).to_string();
+        if starts {
+            if let Some(m) = measure_at(measures, left + 0.5 * sp) {
+                m.structure.ending_start = Some(numbers.clone());
+            }
+        } else if !hook_at(right, y) {
+            // Neither hook: not an ending (a line of some other kind).
+            continue;
+        }
+        // Its end: the last measure starting before it (an open ending
+        // can run on a little past its last barline).
+        if let Some(m) = measures
+            .iter_mut()
+            .rev()
+            .find(|m| (m.x0 as f64) < right - 0.5 * sp)
+        {
+            m.structure.ending_stop = Some((numbers, hook_at(right, y)));
+        }
+    }
+
+    // Segno and coda signs (a coda sign right after text is part of a
+    // "To Coda").
+    for g in page
+        .glyphs
+        .iter()
+        .filter(|g| g.y < top && g.y > top - 10.0 * sp)
+    {
+        let after_text = page.glyphs.iter().any(|t| {
+            !is_music(t.ch)
+                && t.ch.is_alphabetic()
+                && t.x < g.x
+                && g.x - t.x < 2.0 * sp
+                && (t.y - g.y).abs() < 2.0 * sp
+        });
+        match g.ch as u32 {
+            0xE047 | 0xE04A => {
+                if let Some(m) = sign_measure(measures, g) {
+                    m.structure.segno = true;
+                }
+            }
+            0xE048 | 0xE049 if !after_text => {
+                if let Some(m) = sign_measure(measures, g) {
+                    m.structure.coda = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Jumps: lines of text over the system that say D.S., D.C.,
+    // To Coda or Fine, given to the measure their end is in.
+    // (A coda sign in a line of text stands for the word: "To ⊕".)
+    let mut text: Vec<&Glyph> = page
+        .glyphs
+        .iter()
+        .filter(|g| !is_music(g.ch) || matches!(g.ch as u32, 0xE048 | 0xE049))
+        .filter(|g| g.y < top && g.y > top - 6.0 * sp)
+        .collect();
+    text.sort_by(|a, b| a.x.total_cmp(&b.x));
+    let mut lines: Vec<(f64, f64, f64, String)> = Vec::new(); // x0, x1, y, text
+    for g in text {
+        let width = g.width.unwrap_or(0.5 * g.size);
+        let ch = if g.ch.is_whitespace() { ' ' } else { g.ch };
+        // Spaces are drawn too, so a word's letters and the words of a
+        // phrase follow each other closely; a wider gap starts other text.
+        // (A note name right after a lower-case letter, with no space,
+        // is a chord symbol starting: "To Coda" then "A♭6".)
+        let chord_after = |l: &(f64, f64, f64, String)| {
+            matches!(ch, 'A'..='G') && l.3.chars().last().is_some_and(|c| c.is_lowercase())
+        };
+        match lines.iter_mut().rev().find(|l| {
+            (l.2 - g.y).abs() < 0.3 * g.size
+                && g.x - l.1 < 0.25 * g.size
+                && g.x >= l.0
+                && !chord_after(l)
+        }) {
+            Some(l) => {
+                l.1 = l.1.max(g.x + width);
+                if is_music(ch) {
+                    l.3.push_str(" Coda");
+                } else {
+                    l.3.push(ch);
+                }
+            }
+            None if !ch.is_whitespace() && !is_music(ch) => {
+                lines.push((g.x, g.x + width, g.y, ch.to_string()))
+            }
+            None => {}
+        }
+    }
+    let lines: Vec<(f64, f64, f64, String)> = lines
+        .into_iter()
+        .map(|(a, b, y, t)| (a, b, y, t.split_whitespace().collect::<Vec<_>>().join(" ")))
+        .collect();
+    for (x0, x1, _, line) in lines {
+        let lower = line.to_lowercase();
+        // "To Coda" can run on past the end of its measure; the others
+        // end at it.
+        let at = if lower.contains("to coda") {
+            x0 + 0.5 * sp
+        } else {
+            x1 - sp
+        };
+        let jump = lower.contains("d.s.")
+            || lower.contains("d.c.")
+            || lower.contains("to coda")
+            || lower
+                .split(|c: char| !c.is_alphabetic())
+                .any(|w| w == "fine");
+        if jump {
+            if let Some(m) = measure_at(measures, at) {
+                m.structure.jumps.push(line.trim().to_string());
+            }
+        }
+    }
+}
+
 /// Chord symbols printed above `staff` between `x0` and `x1` (with
 /// `above` the top of its band): left edge, the middle of its root (what
 /// decides its measure: a chord can start just before the barline, over
@@ -1223,5 +1454,37 @@ mod tests {
             .map(|m| m.repeats[0])
             .collect();
         assert_eq!(repeats, [0, 4, 4, 4, 4, 0]);
+    }
+
+    #[test]
+    fn repeat_dots_and_an_ending_are_read() {
+        let mut page = page();
+        // Dots just left of the middle barline (x 400): a repeat ends
+        // in the first measure.
+        for y in [100.0 + 1.5 * SP, 100.0 + 2.5 * SP] {
+            page.glyphs.push(glyph(0xE044, 385.0, y));
+        }
+        // A first ending over the second measure: bracket, hook, "1.".
+        let y = 100.0 - 3.0 * SP;
+        page.lines.push(line(405.0, y, 640.0, y, 1.5));
+        page.lines.push(line(405.0, y, 405.0, y + 2.0 * SP, 1.5));
+        page.lines.push(line(640.0, y, 640.0, y + 2.0 * SP, 1.5));
+        for (ch, x) in [('1', 412.0), ('.', 420.0)] {
+            page.glyphs.push(Glyph {
+                ch,
+                x,
+                y: y + SP,
+                size: 1.5 * SP,
+                width: Some(8.0),
+            });
+        }
+        let layout = read_page(&page).unwrap();
+        let measures = &layout.systems[0].measures;
+        assert!(measures[0].structure.repeat_end);
+        assert_eq!(measures[1].structure.ending_start.as_deref(), Some("1"));
+        assert_eq!(
+            measures[1].structure.ending_stop,
+            Some(("1".to_string(), true))
+        );
     }
 }

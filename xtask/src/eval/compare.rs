@@ -73,6 +73,14 @@ pub struct Counts {
     pub matched_chords: usize,
     #[serde(default)]
     pub matched_chord_roots: usize,
+    /// Repeats, endings, special barlines and jumps (see
+    /// [`super::parse::Measure::structure`]).
+    #[serde(default)]
+    pub truth_structure: usize,
+    #[serde(default)]
+    pub pred_structure: usize,
+    #[serde(default)]
+    pub matched_structure: usize,
 }
 
 /// Unmatched truth notes by the likeliest reason, checked in this order.
@@ -140,6 +148,9 @@ impl Counts {
         self.pred_chords += o.pred_chords;
         self.matched_chords += o.matched_chords;
         self.matched_chord_roots += o.matched_chord_roots;
+        self.truth_structure += o.truth_structure;
+        self.pred_structure += o.pred_structure;
+        self.matched_structure += o.matched_structure;
         self.matched_time += o.matched_time;
     }
 }
@@ -223,9 +234,11 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
     for m in truth {
         count_truth(m, c);
         c.truth_chords += m.chords.len();
+        c.truth_structure += m.structure.len();
     }
     for m in pred {
         c.pred_chords += m.chords.len();
+        c.pred_structure += m.structure.len();
         for e in &m.events {
             match e.kind {
                 Kind::Rest => c.pred_rests += 1,
@@ -276,6 +289,13 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
         explain_misses(t, p, &pairs, c);
         c.matched_chords += matched_chords(&t.chords, &p.chords, true);
         c.matched_chord_roots += matched_chords(&t.chords, &p.chords, false);
+        let mut free: Vec<&String> = p.structure.iter().collect();
+        for item in &t.structure {
+            if let Some(i) = free.iter().position(|p| *p == item) {
+                free.remove(i);
+                c.matched_structure += 1;
+            }
+        }
         let exact = t.events.len() == p.events.len()
             && pairs.len() == t.events.len()
             && pairs.iter().all(|&(a, b)| {
@@ -495,6 +515,7 @@ mod tests {
             multi_rest: None,
             signature: Default::default(),
             chords: Vec::new(),
+            structure: Vec::new(),
         }
     }
 
