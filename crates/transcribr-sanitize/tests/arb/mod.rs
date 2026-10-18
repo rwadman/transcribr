@@ -39,6 +39,7 @@ pub fn arb_event() -> impl Strategy<Value = RawEvent> {
                         accidental,
                         tied,
                         slash: false,
+                        cross: false,
                     })
                     .collect(),
             )

@@ -178,6 +178,7 @@ pub fn staff_events_at(
                     accidental: h.accidental,
                     tied: h.tied,
                     slash: h.kind == HeadKind::Slash,
+                    cross: h.cross,
                 })
                 .collect();
             let mut top = chord.iter().map(|h| h.y).fold(f64::INFINITY, f64::min) - 0.5 * sp;
@@ -327,6 +328,7 @@ mod tests {
             accidental: None,
             tied: false,
             small: false,
+            cross: false,
         }
     }
 

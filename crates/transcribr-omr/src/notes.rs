@@ -40,6 +40,8 @@ pub struct Head {
     pub tied: bool,
     /// Printed small: a cue (the rhythm of another part).
     pub small: bool,
+    /// An x notehead (cymbals and hi-hat in a drum part).
+    pub cross: bool,
 }
 
 /// A notehead's stem: the column it's in and where it ends, away from
@@ -142,6 +144,7 @@ pub fn detect_heads(clean: &GrayImage, staff: &Staff, x0: u32, x1: u32) -> Vec<H
                     accidental: None,
                     tied: false,
                     small: false,
+                    cross: false,
                 },
                 fit,
             ));

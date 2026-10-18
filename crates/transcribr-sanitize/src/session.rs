@@ -158,6 +158,9 @@ pub enum ReadingEvent {
         /// Drawn as slashes (rhythm only).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         slash: bool,
+        /// Drawn as x noteheads.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cross: bool,
     },
 }
 
@@ -844,6 +847,7 @@ impl ReadingVoice {
                         .map(|&p| SessionPitch::of(p))
                         .collect(),
                     slash: notes.iter().all(|n| n.slash),
+                    cross: notes.iter().all(|n| n.cross),
                 },
             })
             .collect();
@@ -876,12 +880,14 @@ impl ReadingVoice {
                     pitches,
                     tied,
                     slash,
+                    cross,
                 } => {
                     let heads: Vec<NoteHead> = pitches
                         .iter()
                         .map(|p| {
                             p.to_pitch().map(|pitch| NoteHead {
                                 slash: *slash,
+                                cross: *cross,
                                 ..NoteHead::new(pitch)
                             })
                         })
