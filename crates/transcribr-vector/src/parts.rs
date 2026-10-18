@@ -91,26 +91,38 @@ fn cost(staff: &StaffLook, slot: &StaffLook) -> f64 {
 /// its words is the start of the other's word in the same place, letters
 /// in order, and numbers equal.
 pub fn same_instrument(a: &str, b: &str) -> bool {
+    // Words, split at anything not a letter or digit and between letters
+    // and digits ("Piano2" is "piano", "2").
     let words = |s: &str| -> Vec<String> {
-        s.split(|c: char| !c.is_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
-            .collect()
+        let mut words: Vec<String> = Vec::new();
+        let mut last: Option<bool> = None;
+        for c in s.chars() {
+            if !c.is_alphanumeric() {
+                last = None;
+                continue;
+            }
+            let digit = c.is_ascii_digit();
+            if last != Some(digit) {
+                words.push(String::new());
+            }
+            words.last_mut().unwrap().extend(c.to_lowercase());
+            last = Some(digit);
+        }
+        words
     };
     let (a, b) = (words(a), words(b));
     if a == b {
         return true;
     }
-    let (short, long) = if a.len() <= b.len() {
-        (&a, &b)
-    } else {
-        (&b, &a)
+    // Each word of the shorter name abbreviates a word of the longer,
+    // in order.
+    let shortens = |short: &[String], long: &[String]| {
+        let mut rest = long.iter();
+        !short.is_empty()
+            && short.len() <= long.len()
+            && short.iter().all(|w| rest.any(|l| abbreviates(w, l)))
     };
-    if short.is_empty() {
-        return false;
-    }
-    let mut rest = long.iter();
-    short.iter().all(|w| rest.any(|l| abbreviates(w, l)))
+    shortens(&a, &b) || shortens(&b, &a)
 }
 
 fn abbreviates(short: &str, long: &str) -> bool {
@@ -140,6 +152,7 @@ mod tests {
         assert!(same_instrument("Tpt. 2", "Trumpet in B♭ 2"));
         assert!(!same_instrument("Tpt. 1", "Trumpet in B♭ 2"));
         assert!(!same_instrument("A. Sx.", "Tenor Saxophone"));
+        assert!(same_instrument("Piano2", "Pno. 2"));
     }
 
     #[test]
