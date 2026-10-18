@@ -378,7 +378,22 @@ impl Session {
 
                     // The notes and rests read, if they can be made to
                     // fill the measure; otherwise a measure rest, flagged.
+                    // A repeat sign: the measures it repeats, read again.
+                    let repeated = raw
+                        .and_then(|r| r.repeat)
+                        .filter(|&n| n > 0 && !shared_rest)
+                        .and_then(|n| {
+                            let earlier = parts[part].len().checked_sub(n as usize)?;
+                            let source = &parts[part][earlier];
+                            (source.length == Fraction::of(length)
+                                && source.count == 1
+                                && !source.multi_rest)
+                                .then(|| (source.readings.clone(), source.chosen))
+                        });
                     let readings = match raw.filter(|r| !r.events.is_empty() && !shared_rest) {
+                        _ if repeated.is_some() => {
+                            repeated.clone().map(|r| r.0).unwrap_or_default()
+                        }
                         Some(r) => {
                             let clef = clefs[part].unwrap_or_else(Clef::treble);
                             let key = keys[part].unwrap_or_else(Key::c_major);
@@ -416,7 +431,7 @@ impl Session {
                         multi_rest: shared_rest,
                         flags,
                         readings,
-                        chosen: 0,
+                        chosen: repeated.map_or(0, |r| r.1),
                         reviewed: false,
                     });
                 }
@@ -949,9 +964,12 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(300))]
 
-        /// The session's defaults are the sanitizer as it was.
+        /// The session's defaults are the sanitizer as it was (which
+        /// didn't know repeat signs).
         #[test]
         fn default_choices_give_what_sanitize_gave(pages in prop::collection::vec(arb_page(), 0..3)) {
+            let repeats = pages.iter().flat_map(|p| &p.systems).flat_map(|s| &s.staves).flat_map(|s| &s.measures).any(|m| m.repeat.is_some());
+            prop_assume!(!repeats);
             let session = Session::from_pages(&pages);
             prop_assert_eq!(xml(&session.score()), xml(&crate::legacy::sanitize(&pages)));
         }
