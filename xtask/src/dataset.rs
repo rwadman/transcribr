@@ -120,6 +120,14 @@ pub const CLASSES: &[&str] = &[
     "lyricsText",
     "rehearsalText",
     "text",
+    "tuplet2",
+    "tuplet3",
+    "tuplet4",
+    "tuplet5",
+    "tuplet6",
+    "tuplet7",
+    "tuplet8",
+    "tuplet9",
 ];
 
 /// The class of a SMuFL glyph.
@@ -439,6 +447,26 @@ fn examples(root: &Path, dir: &Path) -> Result<Split> {
                 continue;
             }
             boxes.push((class_id(class), b[0], b[1], b[2], b[3]));
+        }
+        // A tuplet's number is a digit of the text font inside its box.
+        let tuplets: Vec<[f32; 4]> = labels
+            .iter()
+            .flat_map(|l| &l.symbols)
+            .filter(|s| s.class == "Tuplet")
+            .map(|s| s.bbox)
+            .collect();
+        for g in &page.glyphs {
+            let (Some(n @ '2'..='9'), Some(b)) = (Some(g.ch), g.bounds) else {
+                continue;
+            };
+            let b = [b.x0 * k, b.y0 * k, b.x1 * k, b.y1 * k].map(|v| v as f32);
+            let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+            if tuplets
+                .iter()
+                .any(|t| t[0] <= cx && cx <= t[2] && t[1] <= cy && cy <= t[3])
+            {
+                boxes.push((class_id(&format!("tuplet{n}")), b[0], b[1], b[2], b[3]));
+            }
         }
         let mut texts = Vec::new();
         for s in labels.iter().flat_map(|l| &l.symbols) {

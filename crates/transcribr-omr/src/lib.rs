@@ -7,6 +7,7 @@ mod debug;
 mod digits;
 mod events;
 mod layout;
+pub mod learned;
 mod multirest;
 mod notes;
 mod rests;
@@ -18,7 +19,8 @@ pub use debug::draw_layout_overlay;
 pub use digits::{DigitReading, DigitTemplates, Glyph, GLYPH_HEIGHT, GLYPH_WIDTH};
 pub use events::{staff_events, staff_events_at};
 pub use layout::{
-    analyze_page, remove_staff_lines, Barline, MeasureBox, PageLayout, StaffLayout, SystemLayout,
+    analyze_page, analyze_page_with, remove_staff_lines, Barline, MeasureBox, PageLayout,
+    StaffLayout, SystemLayout,
 };
 pub use multirest::MultiRest;
 pub use notes::{detect_heads, Head, HeadKind, Stem};

@@ -1,6 +1,9 @@
 """Exports a trained detector to ONNX for transcribr's Rust side.
 
-    uv run python export.py runs/detector/best.pt detector.onnx
+    uv run python export.py runs/detector/best.pt [detector.onnx]
+
+Without an output path it installs the model where transcribr looks for
+it (on macOS ~/Library/Application Support/transcribr/detector.onnx).
 
 The model takes `image`: (1, 1, h, w) float grayscale in 0..255, white
 paper, scaled so staff lines are `staff_space` pixels apart, with h and w
@@ -13,6 +16,8 @@ staff space are stored in the file's metadata.
 
 import argparse
 import json
+import os
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -24,11 +29,26 @@ from detector.data import STAFF_SPACE, STRIDE
 from detector.model import Detector, Exported
 
 
+def installed_path() -> Path:
+    """Where transcribr looks for the detector (see `detector_path` in
+    crates/transcribr-pipeline)."""
+    if sys.platform == "darwin":
+        data = Path.home() / "Library/Application Support"
+    elif sys.platform == "win32":
+        data = Path(os.environ["APPDATA"])
+    else:
+        data = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share"))
+    return data / "transcribr" / "detector.onnx"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("checkpoint", type=Path)
-    ap.add_argument("out", type=Path)
+    ap.add_argument("out", type=Path, nargs="?", help="default: where transcribr looks for it")
     args = ap.parse_args()
+    if args.out is None:
+        args.out = installed_path()
+        args.out.parent.mkdir(parents=True, exist_ok=True)
 
     ck = torch.load(args.checkpoint, map_location="cpu")
     names = ck["classes"]

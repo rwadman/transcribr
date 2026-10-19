@@ -37,6 +37,11 @@ def main() -> None:
     ap.add_argument("--eval-every", type=int, default=2000)
     ap.add_argument("--eval-pages", type=int, default=60)
     ap.add_argument("--resume", type=Path)
+    ap.add_argument(
+        "--init",
+        type=Path,
+        help="start from this checkpoint's weights; classes are matched by name, new ones start fresh",
+    )
     args = ap.parse_args()
     dataset = args.dataset or args.corpus / "dataset"
     args.out.mkdir(parents=True, exist_ok=True)
@@ -56,6 +61,8 @@ def main() -> None:
     print(f"{sum(p.numel() for p in model.parameters()) / 1e6:.1f}M parameters on {device}")
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=1e-4)
     step, best = 0, -1.0
+    if args.init:
+        init(model, torch.load(args.init, map_location=device), names)
     if args.resume:
         ck = torch.load(args.resume, map_location=device)
         model.load_state_dict(ck["model"])
@@ -110,6 +117,26 @@ def main() -> None:
                     (args.out / "best.txt").write_text(f"step {step}: mean F1 {100 * mean:.1f}\n{table}\n")
             if step >= args.steps:
                 break
+
+
+def init(model: Detector, ck: dict, names: list[str]) -> None:
+    """Copies `ck`'s weights into `model`. The heatmap's last layer has a
+    row per class: rows of classes both know are copied by name."""
+    state = model.state_dict()
+    old = ck["model"]
+    index = {c: i for i, c in enumerate(ck["classes"])}
+    for key, value in old.items():
+        if key not in state:
+            continue
+        if state[key].shape == value.shape:
+            state[key] = value
+        elif key.startswith("heat.1."):
+            for i, c in enumerate(names):
+                if c in index:
+                    state[key][i] = value[index[c]]
+    model.load_state_dict(state)
+    kept = sum(c in index for c in names)
+    print(f"initialized from a checkpoint at step {ck['step']}: {kept} of {len(names)} classes known")
 
 
 if __name__ == "__main__":

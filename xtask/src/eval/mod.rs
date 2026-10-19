@@ -49,6 +49,11 @@ pub struct Args {
     /// Only units whose id contains this text
     #[arg(long)]
     unit: Option<String>,
+    /// Only units in this split of the learned detector's dataset (`train`,
+    /// `val` or `test`; see `cargo xtask dataset`). Use `val` to measure the
+    /// detector on titles it wasn't trained on.
+    #[arg(long)]
+    detector_split: Option<String>,
     /// Only the first N runs (to try things out)
     #[arg(long)]
     limit: Option<usize>,
@@ -326,6 +331,10 @@ fn collect_jobs(root: &Path, manifest: &Manifest, args: &Args, inputs: &[String]
                 .unit
                 .as_ref()
                 .is_some_and(|f| !u.id.contains(f.as_str()))
+            || args.detector_split.as_ref().is_some_and(|want| {
+                crate::dataset::split_of(&root.join(&u.dir))
+                    .map_or(true, |(split, _)| split != *want)
+            })
         {
             continue;
         }
