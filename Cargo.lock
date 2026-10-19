@@ -3039,6 +3039,7 @@ name = "transcribr-pipeline"
 version = "0.1.0"
 dependencies = [
  "image",
+ "transcribr-detector",
  "transcribr-input",
  "transcribr-ir",
  "transcribr-musicxml",

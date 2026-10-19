@@ -11,6 +11,7 @@ use transcribr_sanitize::{
 use crate::accidentals::attach_accidentals;
 use crate::digits::DigitTemplates;
 use crate::events::staff_events_at;
+use crate::learned::{self, Found};
 use crate::multirest::{count_glyphs, find_bar, read_count, MultiRest};
 use crate::notes::{detect_heads, Head};
 use crate::rests::{detect_rests, Rest};
@@ -266,6 +267,12 @@ fn in_parts(staves: Vec<RawStaff>, parts: &[usize], count: usize) -> Vec<RawStaf
 /// Finds staves, barlines, systems and measures on a binarized page
 /// (ink `0`, background `255`).
 pub fn analyze_page(binary: &GrayImage) -> PageLayout {
+    analyze_page_with(binary, None)
+}
+
+/// [`analyze_page`], taking the noteheads, rests and what hangs on them
+/// from the learned detector's symbols (in `binary`'s pixels) when given.
+pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLayout {
     let staves = detect_staves(binary);
     let without_lines = remove_staff_lines(binary, &staves);
 
@@ -273,7 +280,10 @@ pub fn analyze_page(binary: &GrayImage) -> PageLayout {
         .into_iter()
         .map(|staff| {
             let (left, right) = staff_extent(binary, &staff);
-            let barlines = find_barlines(&without_lines, &staff, left, right);
+            let mut barlines = find_barlines(&without_lines, &staff, left, right);
+            if let Some(found) = found {
+                barlines = learned::with_barlines(barlines, &staff, found, left);
+            }
             StaffLayout {
                 staff,
                 left,
@@ -291,7 +301,10 @@ pub fn analyze_page(binary: &GrayImage) -> PageLayout {
             let mut system = build_system(&staves, members);
             detect_multi_rests(binary, &without_lines, &staves, &mut system, &templates);
             read_signatures(&without_lines, &staves, &mut system, &signature_templates);
-            read_music(&without_lines, &staves, &mut system, &signature_templates);
+            match found {
+                Some(found) => read_music_learned(&without_lines, &staves, &mut system, found),
+                None => read_music(&without_lines, &staves, &mut system, &signature_templates),
+            }
             system
         })
         .collect();
@@ -374,6 +387,102 @@ fn read_music(
             .iter()
             .map(|&(i, from)| tuplet_marks(clean, &staves[i].staff, from, measure.x1, templates))
             .collect();
+    }
+}
+
+/// [`read_music`] with the noteheads and rests from the learned
+/// detector; tuplet numbers are still read from the pixels.
+fn read_music_learned(
+    clean: &GrayImage,
+    staves: &[StaffLayout],
+    system: &mut SystemLayout,
+    found: &[Found],
+) {
+    let templates = SignatureTemplates::builtin();
+    let members: Vec<&Staff> = system.staves.iter().map(|&i| &staves[i].staff).collect();
+    let per_staff = learned::by_staff(found, &members);
+    for measure in &mut system.measures {
+        let count = system.staves.len();
+        if measure.multi_rest.is_some() {
+            measure.heads = vec![Vec::new(); count];
+            measure.rests = vec![Vec::new(); count];
+            measure.tuplet_marks = vec![Vec::new(); count];
+            continue;
+        }
+        let ranges: Vec<(&Staff, u32)> = members
+            .iter()
+            .enumerate()
+            .map(|(k, &staff)| {
+                let from = measure
+                    .signatures
+                    .get(k)
+                    .map_or(measure.x0, |s| s.content_start.max(measure.x0));
+                (staff, from)
+            })
+            .collect();
+        measure.heads = ranges
+            .iter()
+            .zip(&per_staff)
+            .map(|(&(staff, from), found)| learned::heads(clean, staff, found, from, measure.x1))
+            .collect();
+        measure.rests = ranges
+            .iter()
+            .zip(&per_staff)
+            .map(|(&(staff, from), found)| learned::rests(staff, found, from, measure.x1))
+            .collect();
+        measure.tuplet_marks = ranges
+            .iter()
+            .map(|&(staff, from)| tuplet_marks(clean, staff, from, measure.x1, &templates))
+            .collect();
+        measure.repeats = vec![0; count];
+    }
+    // A sign repeating one bar fills its bar; one repeating n bars sits
+    // on the middle barline of the n bars it fills, each repeating the
+    // bar n before it.
+    for (k, found) in per_staff.iter().enumerate() {
+        for sign in found.iter() {
+            let n: u8 = match sign.class.as_str() {
+                "repeat1Bar" => 1,
+                "repeat2Bars" => 2,
+                "repeat4Bars" => 4,
+                _ => continue,
+            };
+            let x = sign.x();
+            let Some(i) = (if n == 1 {
+                system
+                    .measures
+                    .iter()
+                    .position(|m| m.x0 as f64 <= x && x <= m.x1 as f64)
+            } else {
+                system
+                    .measures
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| {
+                        (a.1.x1 as f64 - x)
+                            .abs()
+                            .total_cmp(&(b.1.x1 as f64 - x).abs())
+                    })
+                    .map(|(i, _)| i)
+            }) else {
+                continue;
+            };
+            let first = (i + 1).saturating_sub(n as usize / 2);
+            let first = if n == 1 { i } else { first };
+            for m in system.measures.iter_mut().skip(first).take(n as usize) {
+                m.repeats[k] = n;
+                // What the detector took for notes in the sign is the sign.
+                let sp = members[k].staff_space;
+                let near = |px: f64, py: f64| {
+                    px >= sign.x0 - 0.3 * sp
+                        && px <= sign.x1 + 0.3 * sp
+                        && py >= sign.y0 - 0.3 * sp
+                        && py <= sign.y1 + 0.3 * sp
+                };
+                m.heads[k].retain(|h| !near(h.x, h.y));
+                m.rests[k].retain(|r| !near(r.x, r.y));
+            }
+        }
     }
 }
 

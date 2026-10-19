@@ -146,7 +146,11 @@ def targets(boxes: np.ndarray, size: int, classes: int):
     reg = np.zeros((4, n, n), np.float32)
     mask = np.zeros((n, n), np.float32)
     ys, xs = np.mgrid[0:n, 0:n].astype(np.float32)
-    for c, x0, y0, x1, y1 in boxes:
+    # Symbols can share a centre (a head on a ledger line, a stem's middle
+    # and a beam's); the cell's box is the smallest one's, the larger ones
+    # being written first.
+    order = np.argsort(-(boxes[:, 3] - boxes[:, 1]) * (boxes[:, 4] - boxes[:, 2]), kind="stable")
+    for c, x0, y0, x1, y1 in boxes[order]:
         w, h = max(x1 - x0, 1.0) / STRIDE, max(y1 - y0, 1.0) / STRIDE
         cx, cy = (x0 + x1) / 2 / STRIDE, (y0 + y1) / 2 / STRIDE
         ix, iy = min(int(cx), n - 1), min(int(cy), n - 1)
