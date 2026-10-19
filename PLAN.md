@@ -469,7 +469,7 @@ files that were online-only.
 | M3 | Clefs, key and time signatures | The skeleton has the right signatures |
 | M4 | Noteheads vs **rests by shape** (classified, not by size), stems, **flags and beam counting**, dots; rhythm solver | Simple single-voice music comes out mostly right; eighths and rests stop being misread |
 | M5 | Chords, **accidentals and key-signature pitch spelling**, multiple voices, ties, **tuplets** (numbers + rhythm inference), **transposing instruments** | Horn and bass parts from the band library come out mostly right; piano becomes workable |
-| M6 | ONNX engine; accuracy benchmark vs classical | Big jump in recognition quality |
+| M6 | ONNX engine; accuracy benchmark vs classical (first version: `ml/`, `crates/transcribr-detector`, `cargo xtask dataset`; not yet in the image pipeline) | Big jump in recognition quality |
 | M7 | GUI with overlays and per-measure confidence (first version: `crates/transcribr-app`) | Review before export |
 | M8 | Big band extras: repeats/voltas/segno/coda, chord symbols, slash notation, measure repeats, rehearsal marks, articulations, dynamics, slurs, lyrics, drum notation | Full parts from the band library, closer to finished scores |
 
