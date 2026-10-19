@@ -1,6 +1,7 @@
 //! Project tasks for transcribr. Run with `cargo xtask <task>`.
 
 mod corpus;
+mod dataset;
 mod degrade;
 mod detect;
 mod digit_templates;
@@ -37,6 +38,10 @@ enum Cmd {
     /// Check the symbol detectors against the corpus labels, page by page (much
     /// faster than `eval`; run `cargo xtask labels` first).
     Detect(detect::Args),
+    /// Export page images with per-symbol boxes and fine classes, read from the
+    /// vector PDFs and SVG labels: training data for the learned detector
+    /// (writes corpus/dataset/, git-ignored with the rest of the corpus).
+    Dataset(dataset::Args),
     /// Regenerate the digit templates for multi-bar rest counts by rendering known
     /// counts with MuseScore (writes crates/transcribr-omr/src/digit_templates.txt).
     DigitTemplates(digit_templates::Args),
@@ -53,6 +58,7 @@ fn main() -> anyhow::Result<()> {
         Cmd::Labels(args) => labels::run(args),
         Cmd::DigitTemplates(args) => digit_templates::run(args),
         Cmd::Detect(args) => detect::run(args),
+        Cmd::Dataset(args) => dataset::run(args),
         Cmd::SignatureTemplates(args) => signature_templates::run(args),
     }
 }

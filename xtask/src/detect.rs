@@ -4,6 +4,7 @@
 //! found where MuseScore drew them?
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{bail, Context, Result};
 use image::{Rgb, RgbImage};
@@ -28,6 +29,18 @@ pub struct Args {
     /// but not there, blue missed
     #[arg(long)]
     overlay: Option<PathBuf>,
+    /// Find the symbols with this learned detector (from `ml/export.py`)
+    /// instead of the classical detectors
+    #[arg(long)]
+    model: Option<PathBuf>,
+    /// Check the scan-like `page-N.degraded.jpg` copies instead of the clean
+    /// renders
+    #[arg(long)]
+    degraded: bool,
+    /// Only units in this split of the detector's dataset (`train`, `val`
+    /// or `test`; see `cargo xtask dataset`)
+    #[arg(long)]
+    split: Option<String>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -63,6 +76,13 @@ pub fn run(args: Args) -> Result<()> {
                 .as_ref()
                 .is_none_or(|u| p.to_string_lossy().contains(u.as_str()))
         })
+        .filter(|p| {
+            args.split.as_ref().is_none_or(|want| {
+                p.parent()
+                    .and_then(|d| crate::dataset::split_of(d).ok())
+                    .is_some_and(|(split, _)| split == *want)
+            })
+        })
         .filter_map(|labels| {
             let png = PathBuf::from(labels.to_string_lossy().replace(".labels.json", ".png"));
             png.exists().then_some((png, labels))
@@ -78,9 +98,24 @@ pub fn run(args: Args) -> Result<()> {
         std::fs::create_dir_all(dir)?;
     }
 
+    let model = match &args.model {
+        Some(path) => Some(Mutex::new(
+            transcribr_detector::Detector::load(path)
+                .with_context(|| format!("loading {}", path.display()))?,
+        )),
+        None => None,
+    };
     let results: Vec<Result<(Tally, Tally)>> = chosen
         .par_iter()
-        .map(|(png, labels)| check_page(png, labels, args.overlay.as_deref()))
+        .map(|(png, labels)| {
+            check_page(
+                png,
+                labels,
+                args.degraded,
+                model.as_ref(),
+                args.overlay.as_deref(),
+            )
+        })
         .collect();
     let mut heads = Tally::default();
     let mut rests = Tally::default();
@@ -156,9 +191,29 @@ fn match_labels(found: &[(f64, f64, f64)], truth: &[[f32; 4]], tx: f64, ty: f64)
     }
 }
 
-fn check_page(png: &Path, labels: &Path, overlay: Option<&Path>) -> Result<(Tally, Tally)> {
-    let labels: PageLabels = serde_json::from_str(&std::fs::read_to_string(labels)?)
+fn check_page(
+    png: &Path,
+    labels: &Path,
+    degraded: bool,
+    model: Option<&Mutex<transcribr_detector::Detector>>,
+    overlay: Option<&Path>,
+) -> Result<(Tally, Tally)> {
+    let mut labels: PageLabels = serde_json::from_str(&std::fs::read_to_string(labels)?)
         .with_context(|| format!("reading {}", labels.display()))?;
+    let png = if degraded {
+        let jpg = PathBuf::from(png.to_string_lossy().replace(".png", ".degraded.jpg"));
+        moved_to_degraded(&mut labels, png, &jpg)?;
+        jpg
+    } else {
+        png.to_path_buf()
+    };
+    let png = png.as_path();
+    // MuseScore's SVG of some big scores holds notes beyond the page.
+    let (w, h) = (labels.width as f32, labels.height as f32);
+    labels.symbols.retain(|s| {
+        let (x, y) = ((s.bbox[0] + s.bbox[2]) / 2.0, (s.bbox[1] + s.bbox[3]) / 2.0);
+        (0.0..w).contains(&x) && (0.0..h).contains(&y)
+    });
     let page = transcribr_input::load_pages(png)?.remove(0);
     let binary = transcribr_input::preprocess::binarize_sauvola(&page.gray, 25, 0.2);
     let binary = transcribr_input::preprocess::denoise(&binary);
@@ -166,7 +221,24 @@ fn check_page(png: &Path, labels: &Path, overlay: Option<&Path>) -> Result<(Tall
 
     let mut heads = Vec::new();
     let mut rests = Vec::new();
-    for system in &layout.systems {
+    if let Some(model) = model {
+        // The model wants the page's scale; the staff finder needs a clean
+        // page to give it, so read it from the run lengths.
+        let sp = transcribr_detector::staff_space(&page.gray).context("no staff lines")? as f64;
+        let mut model = model.lock().unwrap();
+        let found = model.detect(&page.gray, sp as f32, 0.3)?;
+        for d in found {
+            let name = &model.classes()[d.class];
+            let (x, y) = d.center();
+            let at = (x as f64, y as f64, sp);
+            if name.starts_with("notehead") {
+                heads.push(at);
+            } else if name.starts_with("rest") && name != "restMultiBar" {
+                rests.push(at);
+            }
+        }
+    }
+    for system in layout.systems.iter().filter(|_| model.is_none()) {
         for measure in &system.measures {
             for (k, &staff) in system.staves.iter().enumerate() {
                 let sp = layout.staves[staff].staff.staff_space;
@@ -227,4 +299,30 @@ fn check_page(png: &Path, labels: &Path, overlay: Option<&Path>) -> Result<(Tall
         image.save(dir.join(name))?;
     }
     Ok((head_match.tally, rest_match.tally))
+}
+
+/// Moves the labels of a clean page onto its degraded copy, as
+/// `cargo xtask dataset` does.
+fn moved_to_degraded(labels: &mut PageLabels, png: &Path, jpg: &Path) -> Result<()> {
+    let dir = png.parent().context("no parent dir")?;
+    let n: usize = png
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|s| s.strip_prefix("page-"))
+        .and_then(|s| s.parse().ok())
+        .context("unexpected file name")?;
+    let meta: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("meta.json"))?)?;
+    let params: Vec<crate::degrade::DegradeParams> =
+        serde_json::from_value(meta["degraded"].clone())?;
+    let p = params
+        .iter()
+        .find(|p| p.page == n)
+        .context("no degraded copy of this page")?;
+    let to = image::image_dimensions(jpg)?;
+    let from = (labels.width, labels.height);
+    for s in &mut labels.symbols {
+        s.bbox = crate::dataset::degrade_box(s.bbox, from, to, p);
+    }
+    (labels.width, labels.height) = to;
+    Ok(())
 }

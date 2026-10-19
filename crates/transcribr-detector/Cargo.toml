@@ -1,0 +1,11 @@
+[package]
+name = "transcribr-detector"
+version.workspace = true
+edition.workspace = true
+description = "The learned symbol detector for scans and photos, run with ONNX Runtime"
+
+[dependencies]
+image.workspace = true
+ort = "=2.0.0-rc.14"
+serde_json.workspace = true
+thiserror.workspace = true

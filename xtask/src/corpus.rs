@@ -276,6 +276,16 @@ pub fn run(args: Args) -> Result<()> {
         .map(|f| score_unit(&root, f))
         .collect::<Result<Vec<_>>>()?;
     extract_parts(&ms, &root, &work, &mut units, args.jobs)?;
+    if args.limit.is_none() {
+        let kept = unreachable_units(&root, &units, &skipped);
+        if !kept.is_empty() {
+            eprintln!(
+                "  keeping {} units built earlier from files that can't be read now",
+                kept.len()
+            );
+        }
+        units.extend(kept);
+    }
 
     for u in units.iter_mut() {
         if let Err(e) = prepare_render(&root.join(&u.dir)) {
@@ -314,7 +324,9 @@ pub fn run(args: Args) -> Result<()> {
                 style: Some(style),
                 dpi: cfg.variant_dpi,
                 sub: Some(sub),
-                outputs: &["truth.musicxml", "page.png"],
+                // The PDF and SVG give the detector's training data symbol
+                // boxes in each font (`cargo xtask labels`, `dataset`).
+                outputs: &["truth.musicxml", "score.pdf", "page.png", "page.svg"],
             },
             args.jobs,
         )?;
@@ -462,6 +474,46 @@ fn discover(cfg: &Config) -> (Vec<Found>, Vec<Found>, Vec<Skipped>) {
         pdfs.into_values().collect(),
         skipped,
     )
+}
+
+/// The units built earlier, and their parts, from source files that are
+/// there but can't be read now (online-only in Google Drive) or whose
+/// source folder is missing. They stay as they were: a file Drive hasn't
+/// downloaded hasn't been deleted, and their `render.mscz` is enough to
+/// export from.
+fn unreachable_units(root: &Path, units: &[Unit], skipped: &[Skipped]) -> Vec<Unit> {
+    let unreachable = |r: &SourceRef| {
+        skipped.iter().any(|s| {
+            s.source.source == r.source
+                && (s.source.path == r.path || s.source.path.is_empty())
+                && !s.reason.starts_with("empty")
+        })
+    };
+    let mut kept = Vec::new();
+    for e in fs::read_dir(root.join("scores"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let Some(u) = load_meta(&e.path()) else {
+            continue;
+        };
+        if u.kind != "score"
+            || units.iter().any(|x| x.id == u.id)
+            || !u.sources.iter().any(unreachable)
+        {
+            continue;
+        }
+        kept.push(u);
+        for p in fs::read_dir(e.path().join("parts"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            kept.extend(load_meta(&p.path()));
+        }
+    }
+    kept
 }
 
 // ---------- 2–3. score and part units ----------
@@ -832,6 +884,12 @@ fn postprocess(root: &Path, u: &mut Unit, variants: &[String], do_degrade: bool)
         for (_, p) in &vp {
             if let Err(e) = degrade::flatten_png(p) {
                 u.errors.push(format!("{e:#}"));
+            }
+        }
+        for (_, svg) in page_files(&vd, "page", "svg") {
+            if let Err(e) = gzip_file(&svg) {
+                u.errors
+                    .push(format!("compressing {}: {e:#}", svg.display()));
             }
         }
         let stats = musicxml::stats(&vd.join("truth.musicxml")).ok();

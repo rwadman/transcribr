@@ -15,3 +15,11 @@
 .DS_Store
 .idea/
 .vscode/
+
+# Detector training: the Python environment and training runs (checkpoints
+# are trained on the corpus, so they stay local like it).
+/ml/.venv/
+/ml/runs/
+__pycache__/
+/ml/*.log
+/ml/*.onnx
