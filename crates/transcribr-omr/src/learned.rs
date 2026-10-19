@@ -334,6 +334,40 @@ pub fn with_barlines(
     grouped
 }
 
+/// `marks` (tuplet numbers read from the pixels: centre and number) with
+/// the numbers the detector read between columns `x0` and `x1` that they
+/// lack.
+pub fn with_tuplet_marks(
+    mut marks: Vec<(f64, f64, u8)>,
+    staff: &Staff,
+    found: &[&Found],
+    x0: u32,
+    x1: u32,
+) -> Vec<(f64, f64, u8)> {
+    let sp = staff.staff_space;
+    for f in found {
+        let Some(n) = f
+            .class
+            .strip_prefix("tuplet")
+            .and_then(|n| n.parse::<u8>().ok())
+        else {
+            continue;
+        };
+        let (x, y) = (f.x(), f.y());
+        if x < x0 as f64 || x > x1 as f64 {
+            continue;
+        }
+        if !marks
+            .iter()
+            .any(|&(mx, my, _)| (mx - x).abs() < sp && (my - y).abs() < sp)
+        {
+            marks.push((x, y, n));
+        }
+    }
+    marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    marks
+}
+
 /// The rests among `found` (one staff's symbols) between columns `x0`
 /// and `x1`.
 pub fn rests(staff: &Staff, found: &[&Found], x0: u32, x1: u32) -> Vec<Rest> {
@@ -457,6 +491,20 @@ mod tests {
                 (RestKind::Eighth, false, true)
             ]
         );
+    }
+
+    #[test]
+    fn tuplet_numbers_join_those_read_from_the_pixels() {
+        let staff = staff();
+        let all = [
+            found("tuplet5", 100.0, 80.0, 6.0, 9.0),
+            found("tuplet3", 200.0, 80.0, 6.0, 9.0),
+            found("tuplet", 200.0, 82.0, 60.0, 14.0),
+            found("tuplet3", 500.0, 80.0, 6.0, 9.0),
+        ];
+        let refs: Vec<&Found> = all.iter().collect();
+        let marks = with_tuplet_marks(vec![(201.0, 81.0, 3)], &staff, &refs, 0, 300);
+        assert_eq!(marks, [(100.0, 80.0, 5), (201.0, 81.0, 3)]);
     }
 
     #[test]

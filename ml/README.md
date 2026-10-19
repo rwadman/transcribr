@@ -53,9 +53,42 @@ finder supplies each page's staff space. Clean renders are degraded on the fly
 `train.py` scores the validation pages every 2000 steps and keeps the best
 checkpoint.
 
+## Using it
+
+```bash
+uv run python export.py runs/detector/best.pt   # installs it for transcribr
+```
+
+Exported without an output path, the model goes where transcribr looks for
+it: on macOS `~/Library/Application Support/transcribr/detector.onnx`. You
+can also point `TRANSCRIBR_DETECTOR` at a model, or set it empty to use the
+classical detectors. With a model, the image path takes these from the
+detector:
+
+- noteheads, with kind, cue size and x heads;
+- accidentals, dots, flags and rests;
+- tuplet numbers, measure-repeat signs, and barlines the pixel test missed.
+
+Staves, clefs, keys and time signatures are still read from the pixels. So
+are stems, beams and ties, except that the detector's stems and beams fill
+in where the ink breaks up.
+
+To retrain with new classes, start from the old weights:
+
+```bash
+uv run python train.py --init runs/detector/best.pt --lr 1e-3 --steps 12000 --out runs/detector2
+```
+
 ## Benchmark
 
 ```bash
 cargo xtask detect --split val --model ml/detector.onnx [--degraded]
 cargo xtask detect --split val [--degraded]   # the classical detectors
+```
+
+End to end, on titles the detector wasn't trained on:
+
+```bash
+cargo xtask eval --kind part --detector-split val --inputs clean,degraded
+TRANSCRIBR_DETECTOR= cargo xtask eval --kind part --detector-split val --inputs clean,degraded
 ```

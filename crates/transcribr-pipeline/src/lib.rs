@@ -51,15 +51,38 @@ fn vector_layouts(input: &Path) -> Vec<Option<PageLayout>> {
         .unwrap_or_default()
 }
 
-/// The learned symbol detector (PLAN.md M6), if `TRANSCRIBR_DETECTOR`
-/// names a model exported by `ml/export.py`; loaded once. Without one the
-/// classical detectors read the noteheads and rests.
+/// Where the learned symbol detector's model is looked for:
+/// `TRANSCRIBR_DETECTOR` if set (empty for none, to compare with the
+/// classical detectors), else `detector.onnx` in transcribr's folder of
+/// the user's application data (on macOS
+/// `~/Library/Application Support/transcribr`).
+pub fn detector_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("TRANSCRIBR_DETECTOR") {
+        return (!path.is_empty()).then(|| path.into());
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let data = if cfg!(target_os = "macos") {
+        home.map(|h| h.join("Library/Application Support"))
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.map(|h| h.join(".local/share")))
+    };
+    let path = data?.join("transcribr").join("detector.onnx");
+    path.exists().then_some(path)
+}
+
+/// The learned symbol detector (PLAN.md M6), loaded once from
+/// [`detector_path`]. Without one the classical detectors read the
+/// noteheads and rests.
 fn detector() -> Option<&'static Mutex<Detector>> {
     static DETECTOR: OnceLock<Option<Mutex<Detector>>> = OnceLock::new();
     DETECTOR
         .get_or_init(|| {
-            let path = std::env::var_os("TRANSCRIBR_DETECTOR")?;
-            match Detector::load(Path::new(&path)) {
+            let path = detector_path()?;
+            match Detector::load(&path) {
                 Ok(d) => Some(Mutex::new(d)),
                 Err(e) => {
                     eprintln!("transcribr: can't load the detector {path:?}: {e}");

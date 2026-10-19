@@ -432,7 +432,11 @@ fn read_music_learned(
             .collect();
         measure.tuplet_marks = ranges
             .iter()
-            .map(|&(staff, from)| tuplet_marks(clean, staff, from, measure.x1, &templates))
+            .zip(&per_staff)
+            .map(|(&(staff, from), found)| {
+                let read = tuplet_marks(clean, staff, from, measure.x1, &templates);
+                learned::with_tuplet_marks(read, staff, found, from, measure.x1)
+            })
             .collect();
         measure.repeats = vec![0; count];
     }
