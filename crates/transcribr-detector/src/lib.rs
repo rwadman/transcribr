@@ -12,6 +12,7 @@ use std::path::Path;
 
 use image::imageops::FilterType;
 use image::GrayImage;
+use ort::session::builder::AutoDevicePolicy;
 use ort::session::Session;
 use ort::value::Tensor;
 
@@ -56,7 +57,13 @@ impl Detector {
     /// Loads a model written by `ml/export.py`.
     pub fn load(path: &Path) -> Result<Self, Error> {
         let env = ort::environment::init().with_name("transcribr").build()?;
-        let session = Session::builder(&env)?.commit_from_file(path)?;
+        // On the CPU: ONNX Runtime's default picks the most efficient
+        // device, Core ML on a Mac, which compiles the model into the temp
+        // folder on every load and leaves it there (about 20 MB a run).
+        let session = Session::builder(&env)?
+            .with_auto_device(AutoDevicePolicy::PreferCPU)
+            .map_err(ort::Error::from)?
+            .commit_from_file(path)?;
         let meta = session.metadata()?;
         let classes: Vec<String> = meta
             .custom("classes")
