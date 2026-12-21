@@ -50,10 +50,18 @@ struct Cli {
     session: Option<PathBuf>,
 
     /// Open the input in the transcribr app to review its uncertain
-    /// measures, instead of writing anything here. Without this flag the
-    /// CLI never opens a window.
+    /// measures, instead of writing anything here. Several PDFs are the
+    /// parts of one score there; images are the pages of one part. Without
+    /// this flag the CLI never opens a window.
     #[arg(long, conflicts_with_all = ["empty", "output", "debug_dir", "session", "from_session", "choices"])]
     review: bool,
+
+    /// Merge score files, usually one part each, into one full score
+    /// instead of transcribing anything. Takes MusicXML (`.musicxml`,
+    /// `.mxl`) and, with MuseScore installed, `.mscz`; the parts are in
+    /// the order given. `--output` may be any of these too.
+    #[arg(long, requires = "output", conflicts_with_all = ["empty", "debug_dir", "instrument", "session", "review", "from_session", "choices"])]
+    merge: bool,
 
     /// Debugging: start from a saved session instead of input files.
     #[arg(long, value_name = "FILE", hide = true)]
@@ -88,6 +96,8 @@ enum CliError {
     Choice(#[from] transcribr_sanitize::ChoiceError),
     #[error("{0}")]
     Review(String),
+    #[error("{0}")]
+    Merge(String),
     #[error("io error with {path}: {source}")]
     Io {
         path: PathBuf,
@@ -128,6 +138,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
 
     if cli.inputs.is_empty() && cli.from_session.is_none() {
         return Err(CliError::NoInput);
+    }
+    if let (true, Some(output)) = (cli.merge, &cli.output) {
+        return merge(&cli.inputs, output, cli.mxl);
     }
     if cli.review {
         return review::open(&cli.inputs).map_err(CliError::Review);
@@ -186,6 +199,22 @@ fn run(cli: Cli) -> Result<(), CliError> {
         );
     }
     eprintln!("{} measure(s) flagged for review", session.flagged().len());
+    Ok(())
+}
+
+fn merge(inputs: &[PathBuf], output: &std::path::Path, mxl: bool) -> Result<(), CliError> {
+    transcribr_pipeline::merge::check_output(inputs, output).map_err(CliError::Merge)?;
+    let merged = transcribr_pipeline::merge::merge(inputs).map_err(CliError::Merge)?;
+    transcribr_pipeline::merge::save(&merged.musicxml, output, mxl).map_err(CliError::Merge)?;
+    for warning in &merged.warnings {
+        eprintln!("warning: {warning}");
+    }
+    eprintln!(
+        "wrote {} part(s), {} measure(s): {}",
+        merged.parts.len(),
+        merged.measures,
+        merged.parts.join(", ")
+    );
     Ok(())
 }
 

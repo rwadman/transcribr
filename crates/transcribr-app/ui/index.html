@@ -13,6 +13,7 @@
       <div class="doc-title" id="doc-title"></div>
       <div class="status" id="status"></div>
       <nav class="actions" id="review-actions" hidden>
+        <button id="add-part" title="Add another part of the same piece, to make one score of them">+ Add part…</button>
         <button id="to-bars" title="Back to checking the bars">← Bars</button>
         <button id="add-line" title="Draw in a line of music that wasn't found (L)">+ Missed line</button>
         <button id="prev" title="Previous bar to check">← Previous</button>
@@ -27,8 +28,8 @@
         <div class="drop" id="drop">
           <div class="drop-icon" aria-hidden="true">♪</div>
           <h1>Drop a PDF of a part or score here</h1>
-          <p>Or a scanned page (PNG, JPEG or TIFF). transcribr reads the music, then shows you the bars it isn't sure of so you can pick what the page says.</p>
-          <button id="open" class="primary">Choose a file…</button>
+          <p>Or scanned pages (PNG, JPEG or TIFF). Drop several PDFs to make one score of the parts of a piece. transcribr reads the music, then shows you the bars it isn't sure of so you can pick what the page says.</p>
+          <button id="open" class="primary">Choose files…</button>
         </div>
       </section>
 
@@ -39,6 +40,10 @@
       </section>
 
       <section class="screen review" id="review" hidden>
+        <aside class="parts" id="parts" hidden>
+          <h3>Parts</h3>
+          <ol id="part-list"></ol>
+        </aside>
         <div class="pages" id="pages"></div>
         <aside class="panel" id="panel">
           <div class="panel-empty" id="panel-empty">
@@ -48,6 +53,7 @@
           <div class="panel-empty" id="panel-bars-empty" hidden>
             <h2>First, check the bars</h2>
             <p>The notes are read into these bars, so get them right first: how many there are, their barlines, and the time and key signatures (shown by a bar's number where they change). Orange bars are the ones transcribr isn't sure of. Click a bar to change it. If a whole line wasn't found, use <b>+ Missed line</b> to draw it in.</p>
+            <div id="differences"></div>
             <ol class="lines" id="lines"></ol>
           </div>
           <div class="panel-bar" id="panel-bar" hidden>
@@ -56,6 +62,7 @@
               <span class="measure-where" id="bar-where"></span>
             </div>
             <ul class="reasons" id="bar-reasons"></ul>
+            <ul class="differences" id="bar-differences"></ul>
             <div class="crop-wrap"><canvas id="bar-crop"></canvas></div>
             <div class="bar-fields">
               <div id="bar-signatures"></div>
@@ -137,24 +144,35 @@
           <h1 id="export-title">Ready to export</h1>
           <p id="export-summary"></p>
           <p class="note" id="export-note"></p>
+          <ol class="export-parts" id="export-parts" hidden></ol>
           <label class="field" id="instrument-field">
             <span class="field-label">Played on</span>
             <select id="instrument"></select>
             <span class="field-hint" id="instrument-hint"></span>
           </label>
           <div class="export-actions">
-            <button id="save" class="primary">Save MusicXML…</button>
+            <button id="save" class="primary">Save score…</button>
             <button id="musescore">Open in MuseScore</button>
           </div>
           <p class="result" id="export-result" role="status"></p>
+          <ul class="export-warnings" id="export-warnings"></ul>
           <div class="export-links">
             <button id="back-to-review" class="link">← Back to the bars</button>
-            <button id="open-another" class="link">Open another file</button>
+            <button id="export-add-part" class="link">+ Add part…</button>
+            <button id="open-another" class="link">Open another piece</button>
           </div>
         </div>
       </section>
     </main>
 
+    <dialog id="drop-choice">
+      <p id="drop-choice-text"></p>
+      <div class="dialog-actions">
+        <button id="drop-cancel">Cancel</button>
+        <button id="drop-new">Open as a new piece</button>
+        <button id="drop-add" class="primary">Add to this score</button>
+      </div>
+    </dialog>
     <div class="toast" id="toast" role="alert" hidden></div>
     <div class="draw-hint" id="pick-hint" hidden><span id="pick-text"></span> <kbd>Esc</kbd> <span id="pick-done"></span></div>
     <div class="draw-hint" id="draw-hint" hidden>Drag a box over the missed line, from the top of its first staff to the bottom of its last. <kbd>Esc</kbd> cancels.</div>

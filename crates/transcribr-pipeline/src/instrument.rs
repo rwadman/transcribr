@@ -122,6 +122,33 @@ pub fn names() -> impl Iterator<Item = &'static str> {
     INSTRUMENTS.iter().map(|&(name, _, _)| name)
 }
 
+/// How far down in a score an instrument goes: woodwinds, brass, voice,
+/// then the rhythm section, each from high to low. A part with no known
+/// instrument goes last.
+pub fn score_order(instrument: Option<&str>) -> usize {
+    const ORDER: &[&str] = &[
+        "Flute",
+        "Clarinet in B♭",
+        "Bass Clarinet",
+        "Soprano Saxophone",
+        "Alto Saxophone",
+        "Tenor Saxophone",
+        "Baritone Saxophone",
+        "Horn in F",
+        "Trumpet in B♭",
+        "Trombone",
+        "Bass Trombone",
+        "Voice",
+        "Guitar",
+        "Piano",
+        "Bass",
+        "Drum Set",
+    ];
+    instrument
+        .and_then(|name| ORDER.iter().position(|&n| n == name))
+        .unwrap_or(ORDER.len())
+}
+
 /// The instrument a name such as "Tenor Saxophone" or "barytonsax"
 /// refers to, if any.
 pub fn parse(text: &str) -> Option<Instrument> {
@@ -201,6 +228,15 @@ mod tests {
         for name in names() {
             assert_eq!(named(name), Some(name));
         }
+    }
+
+    #[test]
+    fn every_instrument_has_its_place_in_a_score() {
+        let unknown = score_order(None);
+        for name in names() {
+            assert!(score_order(Some(name)) < unknown, "{name}");
+        }
+        assert!(score_order(Some("Alto Saxophone")) < score_order(Some("Trombone")));
     }
 
     #[test]

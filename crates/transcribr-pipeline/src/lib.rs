@@ -2,7 +2,10 @@
 //! and the desktop app: recognize pages, open a review [`Session`], and
 //! write the score through [`transcribr_musicxml::write_verified`].
 
+pub mod compare;
 pub mod instrument;
+pub mod merge;
+pub mod musescore;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};

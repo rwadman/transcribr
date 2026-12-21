@@ -76,7 +76,6 @@ const structure = {
   })),
 };
 const opened = {
-  title: "Smoke",
   pages: [{ width: 1000, height: 1400 }],
   session: { parts: [{ name: "Part 1", measures }], instrument: null },
   flagged: [[0, 3]],
@@ -139,6 +138,24 @@ const measures = opened.session.parts[0].measures;
 const source = (i) => (measures[i].same_as ?? null) === null ? i : source(measures[i].same_as);
 const shape = (i) => JSON.stringify(measures[i].readings[0].voices.map((v) => v.events.map((e) => e.pitches)));
 const flagged = () => opened.flagged.filter(([, i]) => !measures[i].reviewed);
+// A second part, added later: by the first, its key is wrong at bar 2.
+const second = structuredClone(opened);
+const docs = [{ label: 'Smoke', doc: opened, instrument: null }];
+let selected = 0;
+const isSecond = () => docs[selected].doc === second;
+const flaggedIn = (doc) => (doc === second ? second.flagged : flagged());
+const show = () => structuredClone({ ...docs[selected].doc, flagged: flaggedIn(docs[selected].doc) });
+const differences = () => isSecond() && second.structure.systems[0].bars[1].keys[0] !== -2
+  ? [{ bar: null, number: null, about: 'bar_count', own: 8, others: 9, after: 2 }, { bar: 1, number: 2, about: 'key', others: -2 }]
+  : [];
+const view = () => ({
+  title: 'Smoke',
+  parts: docs.map((d, i) => ({
+    label: d.label, instrument: d.instrument, instruments: ['Trombone', 'Bass'], bars: 8,
+    bars_checked: d.doc.bars_checked, flagged: flaggedIn(d.doc).length, reviewed: 0,
+    disagreements: i === selected ? differences().length : 0, current: i === selected,
+  })),
+});
 window.__calls = [];
 window.__TAURI__ = {
   core: {
@@ -146,13 +163,32 @@ window.__TAURI__ = {
       __calls.push(cmd);
       switch (cmd) {
         case 'initial_files': return ['/smoke.pdf'];
-        case 'open_files': return structuredClone(opened);
+        case 'open_files':
+          if (args.add) {
+            docs.push({ label: 'Low brass', doc: second, instrument: 'Bass' });
+            selected = 1;
+          }
+          return { ...show(), failed: args.add ? ['bad.pdf: not a PDF'] : [] };
+        case 'pick_files': return ['/Smoke-Bass.pdf', '/bad.pdf'];
+        case 'parts': return view();
+        case 'disagreements': return differences();
+        case 'keep_bars': docs[selected].doc.structure = structuredClone(args.structure); return;
+        case 'select_part': selected = args.index; return show();
+        case 'move_part': {
+          const now = docs[selected];
+          docs.splice(args.to, 0, ...docs.splice(args.from, 1));
+          selected = docs.indexOf(now);
+          return view();
+        }
+        case 'remove_part': docs.splice(args.index, 1); selected = 0; return view();
+        case 'export': return { path: '/tmp/Smoke.musicxml', blank: [], warnings: ['Low brass: 8 bars, not 9'] };
         case 'page_image': return PNG.slice(0);
         case 'set_structure':
           // The measures are where the bars are now.
           args.structure.systems.flatMap((l) => l.bars).forEach((b, i) =>
             Object.assign(measures[i].location.bounds, { x0: b.x0, x1: b.x1 }));
-          return structuredClone({ ...opened, structure: args.structure, bars_checked: true });
+          Object.assign(opened, { structure: args.structure, bars_checked: true });
+          return structuredClone(opened);
         case 'reading_musicxml': return MUSICXML;
         case 'draft_musicxml': throw { kind: 'short', voice: 0, by: { num: 1, den: 4 } };
         case 'lookalikes':
@@ -345,6 +381,64 @@ const mouse = (target, type, x, y) =>
     check(text('#measure-title') === 'Bar 2', 'notes: it stays on bar 2, not ' + text('#measure-title'));
     check(text('#reasons') === 'Checked by you', 'notes: bar 2 is checked: ' + text('#reasons'));
     check(text('#status').startsWith('All bars checked'), 'notes: all checked, status ' + text('#status'));
+    check($('#parts').hidden, 'parts: one part needs no list');
+
+    // Another part: it opens at its bars, compared with the first.
+    const current = () => text('#part-list .part.current');
+    $('#add-part').click();
+    await until(() => !$('#parts').hidden && !$('#review').hidden);
+    await wait(400);
+    check(text('#toast').includes('bad.pdf: not a PDF'), 'parts: a file that failed is named: ' + text('#toast'));
+    $('#toast').textContent = '';
+    check($$('#part-list .part').length === 2, 'parts: two parts listed');
+    check(current() === 'Low brassBars not checked2 unlike the others', 'parts: the new one is shown: ' + current());
+    check(!$('#panel-bars-empty').hidden, 'parts: it starts at its bars');
+    check($$('#differences li').length === 2, 'parts: its differences are listed: ' + text('#differences'));
+    check($$('.bar-box.differs').length === 1, 'parts: the differing bar is marked');
+    button('#differences', 'Show').click();
+    await wait(100);
+    check(text('#bar-title') === 'Bar 2', 'parts: Show goes to the bar, not ' + text('#bar-title'));
+    button('#bar-differences', 'Change it').click();
+    await wait(500);
+    check(signs() === '0/0 4/4 ♮, 0/1 2♭', 'parts: the key is taken from the others: ' + signs());
+    check($$('.differs').length === 0 && !$('#differences li'), 'parts: then nothing differs');
+
+    // To the first part and back: the bars are as they were left.
+    $$('#part-list .part')[0].click();
+    await until(() => current().startsWith('Smoke'));
+    await wait(200);
+    check(!$('#panel-measure').hidden || !$('#panel-empty').hidden, 'parts: the first is at its notes');
+    check($('#export').hidden, 'parts: a finished part does not lead to export');
+    $$('#part-list .part')[1].click();
+    await until(() => current().startsWith('Low brass'));
+    await wait(200);
+    check(signs() === '0/0 4/4 ♮, 0/1 2♭', 'parts: the bars were kept: ' + signs());
+    button('.part-actions', '↑').click();
+    await wait(200);
+    check($$('#part-list .part')[0].classList.contains('current'), 'parts: moved up');
+
+    // The export lists both and says what doesn't agree.
+    $$('#part-list .part')[1].click();
+    await until(() => current().startsWith('Smoke'));
+    await wait(200);
+    $('#to-export').click();
+    await until(() => !$('#export').hidden);
+    check($$('#export-parts .part').length === 2 && $('#instrument-field').hidden, 'parts: both are in the export');
+    check(text('#export-parts').includes('Low brass (Bass)'), 'parts: with their instruments: ' + text('#export-parts'));
+    check(text('#export-summary').includes('2 parts'), 'parts: summary ' + text('#export-summary'));
+    $('#save').click();
+    await wait(200);
+    check(text('#export-result') === 'Saved /tmp/Smoke.musicxml.', 'parts: ' + text('#export-result'));
+    check(text('#export-warnings').includes('8 bars, not 9'), 'parts: saved with its warning');
+
+    $$('#export-parts .part')[0].click();
+    await until(() => !$('#review').hidden);
+    await wait(200);
+    button('.part-actions', 'Remove').click();
+    check(docs.length === 2, 'parts: removing takes two clicks');
+    button('.part-actions', 'Really').click();
+    await wait(400);
+    check(docs.length === 1 && $('#parts').hidden, 'parts: removed');
   } catch (e) {
     failures.push('the steps stopped: ' + (e.stack || e));
   }
@@ -433,4 +527,4 @@ const { failures, errors } = outcome;
 for (const f of failures) console.error("✗ " + f);
 for (const e of errors) console.error("✗ " + e);
 if (failures.length || errors.length) process.exit(1);
-console.log("smoke: the Bars step and the notes step render and respond");
+console.log("smoke: the Bars step, the notes step and the parts render and respond");

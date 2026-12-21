@@ -3,7 +3,7 @@
 //! installer puts MuseScore 4.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Where MuseScore 4's installers put the binary.
 const INSTALLED: &[&str] = &[
@@ -35,12 +35,51 @@ fn is_file(path: &Path) -> bool {
     path.metadata().is_ok_and(|m| m.is_file())
 }
 
+fn installed() -> Result<PathBuf, String> {
+    find().ok_or_else(|| {
+        "MuseScore 4 isn't installed where transcribr looks for it. \
+         Install it from musescore.org, or set MSCORE_BIN to its mscore binary."
+            .to_string()
+    })
+}
+
+/// Converts files with one run of MuseScore: each pair is a file and
+/// what to make of it, by its extension. `scratch` is a folder for the
+/// list of jobs. MuseScore sometimes aborts after writing its output, so
+/// what counts is the files, not the exit code.
+pub fn convert(jobs: &[(PathBuf, PathBuf)], scratch: &Path) -> Result<(), String> {
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let bin = installed()?;
+    let list: Vec<_> = jobs
+        .iter()
+        .map(|(from, to)| serde_json::json!({ "in": from, "out": to }))
+        .collect();
+    let path = scratch.join("jobs.json");
+    std::fs::write(&path, serde_json::Value::from(list).to_string())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let output = Command::new(&bin)
+        .arg("-j")
+        .arg(&path)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("couldn't start MuseScore ({}): {e}", bin.display()))?;
+    for (from, to) in jobs {
+        if !to.metadata().is_ok_and(|m| m.len() > 0) {
+            return Err(format!(
+                "MuseScore couldn't convert {}: {}",
+                from.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Opens `score` in MuseScore without waiting for it.
 pub fn open(score: &Path) -> Result<(), String> {
-    let bin = find().ok_or(
-        "MuseScore 4 isn't installed where transcribr looks for it. \
-         Install it from musescore.org, or set MSCORE_BIN to its mscore binary.",
-    )?;
+    let bin = installed()?;
     Command::new(&bin)
         .arg(score)
         .spawn()

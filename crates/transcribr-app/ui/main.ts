@@ -19,6 +19,18 @@ import {
   VALUES,
 } from "./rhythm.js";
 import {
+  applyDifference,
+  differenceText,
+  Difference,
+  fixable,
+  inPart,
+  instrumentSelect,
+  PartView,
+  progressOf,
+  ProjectView,
+  warningNote,
+} from "./parts.js";
+import {
   addLine,
   Bar,
   BarKey,
@@ -73,7 +85,6 @@ interface Session {
 }
 
 interface Opened {
-  title: string;
   pages: { width: number; height: number }[];
   session: Session;
   flagged: [number, number][];
@@ -88,9 +99,17 @@ interface Edited {
   flagged: Key[];
 }
 
+interface OpenedFiles extends Opened {
+  /// The files that couldn't be read, with why.
+  failed: string[];
+}
+
 interface Exported {
   path: string;
-  fell_back_to_skeleton: boolean;
+  /// The parts that failed the final check and are blank.
+  blank: string[];
+  /// Where the parts don't agree.
+  warnings: string[];
 }
 
 type Key = [part: number, measure: number];
@@ -131,7 +150,14 @@ const reason = (flag: string) => REASONS[flag] ?? flag.replace(/_/g, " ");
 
 // ---- State ----
 
+/// The part being worked on.
 let doc: Opened | null = null;
+/// The score it belongs to.
+let project: ProjectView = { title: "", parts: [] };
+/// Where the part differs from the others, by its bars as last sent.
+let differences: Difference[] = [];
+/// Going to another part, or changing the list of them.
+let switching = false;
 /// The instrument was picked by hand rather than guessed.
 let instrumentPicked = false;
 let flagged: Key[] = [];
@@ -202,16 +228,21 @@ const measureAt = (k: Key) => doc!.session.parts[k[0]].measures[k[1]];
 
 // ---- Opening ----
 
-async function openFiles(paths: string[]) {
+/// Opens files as a new piece, or as more parts of this one.
+async function openFiles(paths: string[], add = false) {
   if (paths.length === 0) return;
-  $("loading-title").textContent = `Reading ${baseName(paths[0])}…`;
+  const back = (["review", "export"] as Screen[]).find((s) => !$(s).hidden) ?? "start";
+  clearTimeout(partsTimer);
+  if (add) await sendBars();
+  $("loading-title").textContent =
+    paths.length === 1 ? `Reading ${baseName(paths[0])}…` : `Reading ${paths.length} files…`;
   $("loading-detail").textContent = "Finding staves, bars and notes";
   show("loading");
-  let opened: Opened;
+  let opened: OpenedFiles;
   try {
-    opened = await invoke<Opened>("open_files", { paths });
+    opened = await invoke<OpenedFiles>("open_files", { paths, add });
   } catch (e) {
-    show(doc ? "review" : "start");
+    show(back);
     toast(`Couldn't read that file: ${e}`);
     return;
   }
@@ -222,22 +253,201 @@ async function openFiles(paths: string[]) {
     console.error(e);
     toast(`Couldn't show it: ${e}`);
   }
+  if (opened.failed.length) toast(`Couldn't read ${opened.failed.join("; ")}`);
 }
 
-async function pickAndOpen() {
+async function pickAndOpen(add: boolean) {
   const paths = await invoke<string[] | null>("pick_files");
-  if (paths) await openFiles(paths);
+  if (paths) await openFiles(paths, add);
 }
 
+/// Shows the part the Rust side has selected.
 async function load(opened: Opened) {
   instrumentPicked = false;
   pageImages.forEach((img) => URL.revokeObjectURL(img.src));
   pageImages = await Promise.all(opened.pages.map((_, i) => loadPage(i)));
-  $("doc-title").textContent = opened.title;
+  await refreshParts();
   takeOpened(opened);
   renderPages();
+  $("pages").scrollTop = 0;
   if (opened.bars_checked) enterNotes();
   else enterBars();
+}
+
+// ---- The parts of the score ----
+
+const together = () => project.parts.length > 1;
+
+/// Asks for the parts' progress and where this one differs from the
+/// others, and shows both.
+async function refreshParts() {
+  const [view, found] = await Promise.all([
+    invoke<ProjectView>("parts"),
+    invoke<Difference[]>("disagreements"),
+  ]);
+  showParts(view);
+  differences = found;
+}
+
+function showParts(view: ProjectView) {
+  project = view;
+  $("doc-title").textContent = view.title;
+  $("parts").hidden = !together();
+  $("part-list").replaceChildren(...view.parts.map(partItem));
+}
+
+function partItem(part: PartView, index: number) {
+  const { text, done } = progressOf(part);
+  const button = el(
+    "button",
+    { className: `part${part.current ? " current" : ""}${done ? " done" : ""}` },
+    el("span", { className: "part-name" }, part.label),
+    el("span", { className: "hint" }, text),
+  );
+  if (part.disagreements) {
+    const n = part.disagreements;
+    const title = "Things in its bars that the other parts have differently";
+    button.append(el("span", { className: "differs", title }, `${n} unlike the others`));
+  }
+  button.addEventListener("click", () => selectPart(index));
+  const item = el("li", {}, button);
+  if (!part.current) return item;
+
+  if (part.instruments.length) {
+    const select = instrumentSelect(part);
+    select.addEventListener("change", () => setPartInstrument(index, select.value));
+    item.append(el("label", { className: "part-field" }, "Played on ", select));
+  }
+  const action = (label: string, title: string, act: () => void, disabled = false) => {
+    const b = el("button", { className: "link", title, disabled }, label);
+    b.addEventListener("click", act);
+    return b;
+  };
+  const remove = action("Remove", "Take this part out of the score", () => {
+    // What was checked in it is lost, so it takes two clicks.
+    if (remove.dataset.sure) removePart(index);
+    remove.dataset.sure = "yes";
+    remove.textContent = "Really remove?";
+  });
+  item.append(
+    el(
+      "div",
+      { className: "part-actions" },
+      action("↑", "Move up in the score", () => movePart(index, index - 1), index === 0),
+      action("↓", "Move down in the score", () => movePart(index, index + 1), index === project.parts.length - 1),
+      remove,
+      ...(index > 0
+        ? [action("Join with above", "This isn't a part of its own: its pages continue the part above", () => joinPart(index))]
+        : []),
+    ),
+  );
+  return item;
+}
+
+/// One change to the parts at a time: each may show another part.
+async function changeParts(what: string, f: () => Promise<void>) {
+  if (switching) return;
+  switching = true;
+  try {
+    await sendBars();
+    await f();
+  } catch (e) {
+    toast(`Couldn't ${what}: ${e}`);
+  } finally {
+    switching = false;
+  }
+}
+
+const selectPart = (index: number) =>
+  changeParts("show that part", async () => {
+    if (project.parts[index].current && !$("review").hidden) return;
+    await load(await invoke<Opened>("select_part", { index }));
+  });
+
+const movePart = (from: number, to: number) =>
+  changeParts("move it", async () => showParts(await invoke<ProjectView>("move_part", { from, to })));
+
+const joinPart = (index: number) =>
+  changeParts("join them", async () => load(await invoke<Opened>("join_part", { index })));
+
+const removePart = (index: number) =>
+  changeParts("remove it", async () => {
+    const view = await invoke<ProjectView>("remove_part", { index });
+    await load(await invoke<Opened>("select_part", { index: view.parts.findIndex((p) => p.current) }));
+  });
+
+const setPartInstrument = (part: number, name: string) =>
+  changeParts("change the instrument", async () => {
+    doc!.session.instrument = await invoke<string | null>("set_instrument", { part, name: name || null });
+    instrumentPicked = true;
+    await refreshParts();
+    showDifferences();
+  });
+
+let partsTimer = 0;
+
+/// Soon after a change: this part's bars are sent, and all parts compared
+/// again.
+function partsChanged() {
+  clearTimeout(partsTimer);
+  if (!doc || !together()) return;
+  partsTimer = window.setTimeout(async () => {
+    // Between two parts, these bars may not be the selected one's.
+    if (switching) return;
+    const of = doc;
+    try {
+      await sendBars();
+      await refreshParts();
+    } catch (e) {
+      console.error(e);
+      return;
+    }
+    if (doc === of) showDifferences();
+  }, 150);
+}
+
+/// The bars being checked, as they are now, to the Rust side: they're
+/// there when the part is shown again.
+async function sendBars() {
+  clearTimeout(partsTimer);
+  if (doc && step === "bars") await invoke("keep_bars", { structure: bars });
+}
+
+/// The differences at a bar (`null`: all of them).
+const differencesAt = (key: BarKey | null) =>
+  key ? differences.filter((d) => sameBar(allBars(bars)[d.bar ?? -1] ?? null, key)) : differences;
+
+/// Marks the bars that differ from the other parts, and says how.
+function showDifferences() {
+  if (step !== "bars") return;
+  updateBarBoxes();
+  updateStatus(false);
+  const instrument = project.parts.find((p) => p.current)?.instrument ?? null;
+  const row = (d: Difference, inBar: boolean) => {
+    const key = allBars(bars)[d.bar ?? -1] ?? null;
+    const text = differenceText(d, instrument);
+    const item = el("li", {}, el("span", {}, inBar || d.number === null ? text : `Bar ${d.number}: ${text}`));
+    if (key && !inBar) {
+      const go = el("button", { className: "link" }, "Show");
+      go.addEventListener("click", () => selectBar(key));
+      item.append(go);
+    }
+    if (key && inBar && fixable(bars, key, d)) {
+      const use = el("button", {}, "Change it");
+      use.addEventListener("click", () => changeBar(() => applyDifference(bars, key, d)));
+      item.append(use);
+    }
+    return item;
+  };
+  $("bar-differences").replaceChildren(...(currentBar ? differencesAt(currentBar).map((d) => row(d, true)) : []));
+  $("differences").replaceChildren(
+    ...(differences.length
+      ? [
+          el("h3", {}, "Unlike the other parts"),
+          el("ul", { className: "differences" }, ...differences.map((d) => row(d, false))),
+        ]
+      : []),
+  );
 }
 
 /// The document as the Rust side has it now.
@@ -266,12 +476,14 @@ function enterNotes() {
   $("panel-bar").hidden = true;
   renderOverlay();
   showMeasure(null);
-  if (flagged.length === 0) {
+  // With several parts, the score isn't done when one of them is.
+  if (flagged.length === 0 && !together()) {
     showExport();
-  } else {
-    show("review");
-    select(flagged[0]);
+    return;
   }
+  show("review");
+  const first = flagged[0] ?? unresolved()[0];
+  if (first) select(first);
 }
 
 async function loadPage(index: number): Promise<HTMLImageElement> {
@@ -367,12 +579,13 @@ function updateBoxes() {
   });
 }
 
-function updateStatus() {
+function updateStatus(compare = true) {
   const status = $("status");
   if (!doc || !$("loading").hidden) {
     status.textContent = "";
     return;
   }
+  if (compare) partsChanged();
   for (const id of ["to-export", "to-bars"]) $(id).hidden = step !== "notes";
   $("bars-done").hidden = step !== "bars";
   $("add-line").hidden = step !== "bars";
@@ -380,7 +593,7 @@ function updateStatus() {
     const total = barCount(bars);
     const unsure = allBars(bars).filter((k) => barAt(bars, k).flags.length > 0).length;
     const lines = bars.systems.length;
-    status.textContent = `${total} bar${total === 1 ? "" : "s"} on ${lines} line${lines === 1 ? "" : "s"}${unsure ? ` · ${unsure} to check` : ""}`;
+    status.textContent = `${total} bar${total === 1 ? "" : "s"} on ${lines} line${lines === 1 ? "" : "s"}${unsure ? ` · ${unsure} to check` : ""}${differences.length ? ` · ${differences.length} unlike the other parts` : ""}`;
     ($("prev") as HTMLButtonElement).disabled = !unsureBar(-1);
     ($("next") as HTMLButtonElement).disabled = !unsureBar(1);
     return;
@@ -705,6 +918,7 @@ function updateBarBoxes() {
     const [i, j] = box.dataset.key!.split("/").map(Number);
     box.classList.toggle("flagged", barAt(bars, [i, j]).flags.length > 0);
     box.classList.toggle("current", sameBar(currentBar, [i, j]));
+    box.classList.toggle("differs", differencesAt([i, j]).length > 0);
     box.classList.toggle("splitting", splitting && sameBar(currentBar, [i, j]));
   });
 }
@@ -855,6 +1069,7 @@ function signatureFields(key: BarKey, staves: number[], change: (f: (bar: Bar) =
 function showBar(key: BarKey | null) {
   $("panel-bars-empty").hidden = key !== null;
   $("panel-bar").hidden = key === null;
+  showDifferences();
   if (!key) {
     showLines();
     return;
@@ -922,9 +1137,10 @@ function showLines() {
   );
 }
 
-/// The next (+1) or previous (-1) bar recognition is unsure of.
+/// The next (+1) or previous (-1) bar recognition is unsure of, or that
+/// differs from the other parts.
 function unsureBar(direction: 1 | -1): BarKey | null {
-  const unsure = allBars(bars).filter((k) => barAt(bars, k).flags.length > 0);
+  const unsure = allBars(bars).filter((k) => barAt(bars, k).flags.length > 0 || differencesAt(k).length > 0);
   const after = (a: BarKey, b: BarKey) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
   if (!currentBar) return direction === 1 ? unsure[0] ?? null : null;
   const candidates = direction === 1
@@ -989,6 +1205,7 @@ async function changeSignature(measure: Key, key: BarKey, f: (bar: Bar) => void)
 
 /// The bars are right: the notes are read into them.
 async function confirmBars() {
+  clearTimeout(partsTimer);
   // Every bar counts as checked now.
   bars.systems.forEach((s) => s.bars.forEach((b) => (b.flags = [])));
   try {
@@ -1471,15 +1688,21 @@ function editorKey(e: KeyboardEvent): boolean {
 
 // ---- Export ----
 
-function showExport() {
+async function showExport() {
+  try {
+    await refreshParts();
+  } catch (e) {
+    toast(String(e));
+    return;
+  }
+  const many = together();
   const all = doc!.session.parts.flatMap((p) => p.measures);
-  const bars = barNumbers.reduce((n, part, p) => {
-    const ms = doc!.session.parts[p].measures;
-    return Math.max(n, part.length ? part[part.length - 1] + Math.max(1, ms[ms.length - 1].count) - 1 : 0);
-  }, 0);
-  const reviewed = all.filter((m) => m.reviewed).length;
-  const parts = doc!.session.parts.length;
-  $("export-title").textContent = flagged.length ? "Export with bars still to check" : "Ready to export";
+  const bars = Math.max(0, ...project.parts.map((p) => p.bars));
+  const reviewed = project.parts.reduce((n, p) => n + p.reviewed, 0);
+  const left = project.parts.reduce((n, p) => n + p.flagged, 0);
+  const open = project.parts.filter((p) => !p.bars_checked).length;
+  const parts = many ? project.parts.length : doc!.session.parts.length;
+  $("export-title").textContent = left || (many && open) ? "Export with bars still to check" : "Ready to export";
   $("export-summary").textContent = [
     `${bars} bar${bars === 1 ? "" : "s"}`,
     parts > 1 ? `${parts} parts` : "",
@@ -1487,20 +1710,40 @@ function showExport() {
   ]
     .filter(Boolean)
     .join(" · ");
-  $("export-note").textContent = flagged.length
-    ? `${flagged.length} bar${flagged.length === 1 ? " is" : "s are"} still unchecked. They get a red “?” in MuseScore so you can find them there.`
-    : reviewed
-      ? "Every bar transcribr was unsure of has been checked."
-      : "transcribr was sure of every bar.";
+  $("export-note").textContent = left
+    ? `${left} bar${left === 1 ? " is" : "s are"} still unchecked. They get a red “?” in MuseScore so you can find them there.`
+    : many && open
+      ? "The bars of some parts haven't been checked."
+      : reviewed
+        ? "Every bar transcribr was unsure of has been checked."
+        : "transcribr was sure of every bar.";
   $("export-result").textContent = "";
+  $("export-warnings").replaceChildren();
+  $("export-parts").hidden = !many;
+  $("export-parts").replaceChildren(
+    ...(many
+      ? project.parts.map((part, index) => {
+          const name = part.instrument && !inPart(part) ? `${part.label} (${part.instrument})` : part.label;
+          const { text, done } = progressOf(part);
+          const button = el(
+            "button",
+            { className: `part${done ? " done" : ""}` },
+            el("span", { className: "part-name" }, name),
+            el("span", { className: "hint" }, part.instrument || !part.instruments.length ? text : `${text} · instrument not set`),
+          );
+          button.addEventListener("click", () => selectPart(index));
+          return el("li", {}, button);
+        })
+      : []),
+  );
   showInstrument();
-  $("back-to-review").hidden = all.every((m) => !m.location);
+  $("back-to-review").hidden = !many && all.every((m) => !m.location);
   show("export");
 }
 
 function showInstrument() {
   const field = $("instrument-field");
-  field.hidden = doc!.instruments.length === 0;
+  field.hidden = doc!.instruments.length === 0 || together();
   if (field.hidden) return;
   const select = $<HTMLSelectElement>("instrument");
   const current = doc!.session.instrument;
@@ -1520,6 +1763,7 @@ async function setInstrument() {
   const select = $<HTMLSelectElement>("instrument");
   try {
     doc!.session.instrument = await invoke<string | null>("set_instrument", {
+      part: 0,
       name: select.value || null,
     });
     instrumentPicked = true;
@@ -1531,22 +1775,37 @@ async function setInstrument() {
   }
 }
 
+function showExported(done: string, { blank, warnings }: Exported) {
+  const lost =
+    blank.length === 0
+      ? ""
+      : together()
+        ? ` The music of ${blank.join(", ")} didn't pass the final check, so it's blank there.`
+        : " The music didn't pass the final check, so it's an empty score of the same shape.";
+  $("export-result").textContent = done + lost;
+  $("export-warnings").replaceChildren(
+    ...(warnings.length ? [el("li", { className: "hint" }, warningNote(warnings.length))] : []),
+    ...warnings.map((w) => el("li", {}, w)),
+  );
+}
+
 async function save() {
+  const button = $<HTMLButtonElement>("save");
+  button.disabled = true;
   try {
     const saved = await invoke<Exported | null>("export");
-    if (!saved) return;
-    $("export-result").textContent = saved.fell_back_to_skeleton
-      ? `Saved ${saved.path}, but the music didn't pass the final check, so it's an empty score of the same shape.`
-      : `Saved ${saved.path}`;
+    if (saved) showExported(`Saved ${saved.path}.`, saved);
   } catch (e) {
     toast(String(e));
+  } finally {
+    button.disabled = false;
   }
 }
 
 async function openInMuseScore() {
   try {
-    const path = await invoke<string>("open_in_musescore");
-    $("export-result").textContent = `Opening ${baseName(path)} in MuseScore…`;
+    const opened = await invoke<Exported>("open_in_musescore");
+    showExported(`Opening ${baseName(opened.path)} in MuseScore…`, opened);
   } catch (e) {
     toast(String(e));
   }
@@ -1554,8 +1813,10 @@ async function openInMuseScore() {
 
 // ---- Wiring ----
 
-$("open").addEventListener("click", pickAndOpen);
-$("open-another").addEventListener("click", pickAndOpen);
+$("open").addEventListener("click", () => pickAndOpen(false));
+$("open-another").addEventListener("click", () => pickAndOpen(false));
+$("add-part").addEventListener("click", () => pickAndOpen(true));
+$("export-add-part").addEventListener("click", () => pickAndOpen(true));
 $("prev").addEventListener("click", () => {
   if (step === "bars") {
     const k = unsureBar(-1);
@@ -1625,8 +1886,32 @@ $("back-to-review").addEventListener("click", () => {
   if (!current && flagged.length) select(flagged[0]);
 });
 
+/// Files dropped on an open piece: more parts of it, or another one?
+let dropped: string[] = [];
+function dropFiles(paths: string[]) {
+  if (!doc) {
+    openFiles(paths);
+    return;
+  }
+  dropped = paths;
+  const what = paths.length === 1 ? baseName(paths[0]) : `these ${paths.length} files`;
+  $("drop-choice-text").textContent = `Add ${what} to “${project.title}”, or open on ${paths.length === 1 ? "its" : "their"} own?`;
+  const dialog = $<HTMLDialogElement>("drop-choice");
+  if (!dialog.open) dialog.showModal();
+}
+for (const [id, act] of [
+  ["drop-cancel", () => {}],
+  ["drop-new", () => openFiles(dropped)],
+  ["drop-add", () => openFiles(dropped, true)],
+] as const) {
+  $(id).addEventListener("click", () => {
+    $<HTMLDialogElement>("drop-choice").close();
+    act();
+  });
+}
+
 document.addEventListener("keydown", (e) => {
-  if ($("review").hidden || e.altKey) return;
+  if ($("review").hidden || e.altKey || $<HTMLDialogElement>("drop-choice").open) return;
   // ⌘↑↓ moves a note an octave while writing a bar; other shortcuts
   // with ⌘ or Ctrl are the system's.
   if ((e.metaKey || e.ctrlKey) && !(draft && /^Arrow(Up|Down)$/.test(e.key))) return;
@@ -1677,7 +1962,7 @@ tauri.webview.getCurrentWebview().onDragDropEvent((e) => {
       break;
     case "drop":
       hint.hidden = true;
-      if ($("loading").hidden && e.payload.paths?.length) openFiles(e.payload.paths);
+      if ($("loading").hidden && e.payload.paths?.length) dropFiles(e.payload.paths);
       break;
     default:
       hint.hidden = true;

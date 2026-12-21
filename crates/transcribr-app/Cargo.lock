@@ -5275,6 +5275,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "transcribr-musicxml",
  "transcribr-omr",
  "transcribr-pipeline",
  "transcribr-sanitize",
@@ -5333,6 +5334,8 @@ name = "transcribr-pipeline"
 version = "0.1.0"
 dependencies = [
  "image",
+ "serde",
+ "serde_json",
  "transcribr-detector",
  "transcribr-input",
  "transcribr-ir",

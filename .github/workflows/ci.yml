@@ -105,6 +105,12 @@ jobs:
         run: |
           cargo run -q -p transcribr-musicxml --example samples -- samples 200
           cargo run -q -p transcribr-cli -- --empty 3x16 -o samples/skeleton.musicxml
+          # Scores that have nothing to do with each other: the worst case
+          # for lining up bars, time signatures and repeats.
+          for i in 0 1 2 3; do
+            cargo run -q -p transcribr-cli -- --merge samples/sample-0${i}[0-2].musicxml \
+              -o samples/merged-$i.musicxml
+          done
 
       - name: Validate against the MusicXML 4.0 XSD
         run: ./scripts/validate-xsd.sh samples/*.musicxml
@@ -130,6 +136,6 @@ jobs:
         env:
           MSCORE_BIN: /home/runner/musescore/squashfs-root/AppRun
         run: |
-          for f in samples/skeleton.musicxml $(ls samples/sample-*.musicxml | head -20); do
+          for f in samples/skeleton.musicxml samples/merged-*.musicxml $(ls samples/sample-*.musicxml | head -20); do
             xvfb-run -a ./scripts/mscore-smoke-test.sh "$f"
           done
