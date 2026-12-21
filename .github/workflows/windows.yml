@@ -8,6 +8,13 @@ name: Windows build
 
 on:
   workflow_dispatch:
+  # On main, for the build cache: pull requests can only reuse main's.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/windows.yml
+      - Cargo.lock
+      - crates/transcribr-app/Cargo.lock
   pull_request:
     paths:
       - .github/workflows/windows.yml
@@ -30,6 +37,8 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       # xtask is a development tool that needs Unix.
       - name: Test the library crates
@@ -48,6 +57,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/transcribr-app -> ../../target
+          cache-on-failure: true
 
       - uses: actions/setup-node@v4
         with:

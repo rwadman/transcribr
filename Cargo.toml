@@ -27,7 +27,8 @@ thiserror = "1"
 clap = { version = "4", features = ["derive"] }
 proptest = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "bmp"] }
-imageproc = "0.27"
+# Without the default features: they pull in every image format, fonts and FFTs.
+imageproc = { version = "0.27", default-features = false, features = ["rayon"] }
 lopdf = { version = "0.45", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
