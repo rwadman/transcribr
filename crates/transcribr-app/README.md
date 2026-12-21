@@ -86,27 +86,30 @@ The installer isn't signed, so SmartScreen warns when it's started: "More
 info", then "Run anyway". It installs for the current user, and fetches
 WebView2 if Windows lacks it.
 
-## The detector's model
+## The models
 
-Installers bring the learned detector along. The model isn't in git: each
-model is a GitHub release of its own holding only `detector.onnx` and its
-checksum, and `models/detector.toml` names the release this commit goes
-with and the model's hash. A `detector.onnx` in the user's data folder
-(`%APPDATA%\transcribr\`, on macOS `~/Library/Application Support/transcribr/`)
-takes precedence over the bundled one.
+Installers bring the learned detector and the text reader along. The models
+aren't in git: each model is a GitHub release of its own holding only
+`detector.onnx` (or `text.onnx`) and its checksum, and `models/detector.toml`
+and `models/text.toml` name the releases this commit goes with and the models'
+hashes. A model in the user's data folder (`%APPDATA%\transcribr\`, on macOS
+`~/Library/Application Support/transcribr/`) takes precedence over the bundled
+one.
 
 ```bash
-cargo xtask model fetch                            # downloads it to models/ and checks the hash
-cargo tauri dev --config tauri.model.json          # run the app with it
+cargo xtask model fetch                            # downloads them to models/ and checks the hashes
+cargo tauri dev --config tauri.model.json          # run the app with them
 cargo tauri build --bundles app --config tauri.model.json
 ```
 
-`tauri.model.json` adds `models/detector.onnx` to the bundle; the Windows
-workflow fetches the model the same way. For the command-line tool, point
-`TRANSCRIBR_DETECTOR` at `models/detector.onnx`.
+`tauri.model.json` adds `models/detector.onnx` and `models/text.onnx` to the
+bundle; the Windows workflow fetches the models the same way. For the
+command-line tool, point `TRANSCRIBR_DETECTOR` at `models/detector.onnx` and
+`TRANSCRIBR_TEXT` at `models/text.onnx`.
 
 To ship a new model, `cargo xtask model release path/to/detector.onnx --tag
-detector-2` publishes it and updates `models/detector.toml`; commit that.
+detector-2` (or `release path/to/text.onnx --kind text --tag text-2`)
+publishes it and updates its `.toml`; commit that.
 
 ## Checks
 

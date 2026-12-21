@@ -443,6 +443,7 @@ mod tests {
             y0: y.0,
             x1: x.1,
             y1: y.1,
+            text: None,
         }
     }
 

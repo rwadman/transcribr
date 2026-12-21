@@ -692,10 +692,11 @@ fn main() {
             ..AppState::default()
         })
         .setup(|app| {
-            // Release builds bring the detector's model along (see
-            // tauri.model.json); a model in the user's data folder wins.
+            // Release builds bring the detector's and the text reader's
+            // models along (see tauri.model.json); a model in the user's
+            // data folder wins.
             if let Ok(resources) = app.path().resource_dir() {
-                transcribr_pipeline::set_bundled_detector(resources.join("detector.onnx"));
+                transcribr_pipeline::set_bundled_models(resources);
             }
             #[cfg(target_os = "macos")]
             quit::install(app.handle());

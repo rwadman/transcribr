@@ -10,6 +10,9 @@
 
 use std::path::Path;
 
+mod text;
+pub use text::{line_end, TextReader};
+
 use image::imageops::FilterType;
 use image::GrayImage;
 use ort::session::builder::AutoDevicePolicy;
@@ -46,6 +49,18 @@ impl Detection {
     }
 }
 
+/// ONNX Runtime's environment, which a process may make only once: the
+/// detector's and the text reader's sessions share it.
+pub(crate) fn environment() -> Result<ort::environment::Environment, Error> {
+    static ENV: std::sync::Mutex<Option<ort::environment::Environment>> =
+        std::sync::Mutex::new(None);
+    let mut env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    if env.is_none() {
+        *env = Some(ort::environment::init().with_name("transcribr").build()?);
+    }
+    Ok(env.clone().expect("made above"))
+}
+
 pub struct Detector {
     session: Session,
     classes: Vec<String>,
@@ -56,7 +71,7 @@ pub struct Detector {
 impl Detector {
     /// Loads a model written by `ml/export.py`.
     pub fn load(path: &Path) -> Result<Self, Error> {
-        let env = ort::environment::init().with_name("transcribr").build()?;
+        let env = environment()?;
         // On the CPU: ONNX Runtime's default picks the most efficient
         // device, Core ML on a Mac, which compiles the model into the temp
         // folder on every load and leaves it there (about 20 MB a run).

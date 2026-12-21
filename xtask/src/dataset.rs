@@ -246,6 +246,10 @@ struct Example {
     staff_space: f32,
     /// `[class, x0, y0, x1, y1]` in image pixels.
     boxes: Vec<(u16, f32, f32, f32, f32)>,
+    /// What the text boxes on one line say: `[class, x0, y0, x1, y1]`
+    /// and the text, for the text reader.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    texts: Vec<(u16, f32, f32, f32, f32, String)>,
 }
 
 pub fn run(args: Args) -> Result<()> {
@@ -479,8 +483,12 @@ fn examples(root: &Path, dir: &Path) -> Result<Split> {
                 }
             }
         }
+        let mut said = Vec::new();
         for (c, b) in merge_words(texts) {
             boxes.push((c, b[0], b[1], b[2], b[3]));
+            if let Some(text) = text_in(page, b, k) {
+                said.push((c, b, text));
+            }
         }
         let round = |v: f32| (v * 10.0).round() / 10.0;
         let rounded = |boxes: &[(u16, f32, f32, f32, f32)]| {
@@ -502,6 +510,13 @@ fn examples(root: &Path, dir: &Path) -> Result<Split> {
                         (c, a, b, d, e)
                     })
                     .collect();
+                let texts = said
+                    .iter()
+                    .map(|(c, b, text)| {
+                        let [a, b, d, e] = degrade_box(*b, (width, height), (w, h), p);
+                        (*c, round(a), round(b), round(d), round(e), text.clone())
+                    })
+                    .collect();
                 out.push(Example {
                     image: rel(&jpg),
                     width: w,
@@ -511,6 +526,7 @@ fn examples(root: &Path, dir: &Path) -> Result<Split> {
                     degraded: true,
                     staff_space: staff_space * w as f32 / width as f32,
                     boxes: rounded(&moved),
+                    texts,
                 });
             }
         }
@@ -523,9 +539,85 @@ fn examples(root: &Path, dir: &Path) -> Result<Split> {
             degraded: false,
             staff_space,
             boxes: rounded(&boxes),
+            texts: said
+                .into_iter()
+                .map(|(c, b, text)| (c, round(b[0]), round(b[1]), round(b[2]), round(b[3]), text))
+                .collect(),
         });
     }
     Ok((split, out))
+}
+
+/// What the text box `b` (image pixels; `k` from PDF points) says, from
+/// the PDF's glyphs in it, with music-font signs as the characters they
+/// stand for. `None` if it isn't one line, or has a sign with none.
+fn text_in(page: &transcribr_vector::VectorPage, b: [f32; 4], k: f64) -> Option<String> {
+    let [x0, y0, x1, y1] = b.map(|v| v as f64 / k);
+    let mut glyphs: Vec<&transcribr_vector::Glyph> = page
+        .glyphs
+        .iter()
+        .filter(|g| {
+            let middle = g.x + g.width.unwrap_or(0.5 * g.size) / 2.0;
+            let height = g.bounds.map_or(g.y - 0.3 * g.size, |r| (r.y0 + r.y1) / 2.0);
+            (x0..=x1).contains(&middle) && (y0..=y1).contains(&height)
+        })
+        .collect();
+    glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
+    // Drawn twice for boldness.
+    glyphs.dedup_by(|a, b| a.ch == b.ch && (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5);
+    let ink: Vec<_> = glyphs.iter().filter(|g| !g.ch.is_whitespace()).collect();
+    let size = ink.iter().map(|g| g.size).fold(0.0, f64::max);
+    let low = ink.iter().map(|g| g.y).fold(f64::NEG_INFINITY, f64::max);
+    let high = ink.iter().map(|g| g.y).fold(f64::INFINITY, f64::min);
+    // A chord symbol's raised parts are on its line; a second line isn't.
+    if ink.is_empty() || low - high > 0.8 * size {
+        return None;
+    }
+    let mut text = String::new();
+    let mut end = f64::NEG_INFINITY;
+    for g in glyphs {
+        let gap = g.x - end > 0.25 * g.size;
+        if (g.ch.is_whitespace() || gap) && !text.is_empty() && !text.ends_with(' ') {
+            text.push(' ');
+        }
+        if !g.ch.is_whitespace() {
+            text.push(sign(g.ch)?);
+            end = g.x + g.width.unwrap_or(0.5 * g.size);
+        }
+    }
+    Some(text.trim_end().to_string())
+}
+
+/// The character a glyph stands for: itself, or for a music-font sign in
+/// text (a chord symbol's accidentals, a tempo mark's note) a Unicode one.
+fn sign(ch: char) -> Option<char> {
+    if !('\u{E000}'..='\u{F8FF}').contains(&ch) {
+        return Some(ch);
+    }
+    Some(match ch as u32 {
+        0xE260 | 0xED60 => '♭',
+        0xE261 | 0xED61 => '♮',
+        0xE262 | 0xED62 => '♯',
+        0xE263 => '𝄪',
+        0xE264 => '𝄫',
+        0xE870 => '°',
+        0xE871 => 'ø',
+        0xE872 => '+',
+        0xE873 => '△',
+        0xE874 => '-',
+        0xE875 | 0xE879 => '(',
+        0xE876 | 0xE87A => ')',
+        0xE877 | 0xE87B => '[',
+        0xE878 | 0xE87C => ']',
+        0xE87D | 0xE87E => '/',
+        0xECA2 | 0xE1D2 => '𝅝',
+        0xECA3 | 0xECA4 | 0xE1D3 | 0xE1D4 => '𝅗',
+        0xECA5 | 0xECA6 | 0xE1D5 | 0xE1D6 => '♩',
+        0xECA7 | 0xECA8 | 0xE1D7 | 0xE1D8 => '♪',
+        0xECA9 | 0xECAA | 0xE1D9 | 0xE1DA => '𝅘',
+        0xECB7 | 0xE1E7 => '.',
+        _ => return None,
+    })
 }
 
 /// Text comes in pieces (a chord symbol's root, its quality, its

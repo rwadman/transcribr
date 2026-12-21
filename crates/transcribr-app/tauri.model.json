@@ -1,7 +1,8 @@
 {
   "bundle": {
     "resources": {
-      "models/detector.onnx": "detector.onnx"
+      "models/detector.onnx": "detector.onnx",
+      "models/text.onnx": "text.onnx"
     }
   }
 }

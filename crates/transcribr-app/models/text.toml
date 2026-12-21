@@ -1,0 +1,5 @@
+# The text reader's model that goes with this commit: a GitHub release
+# holding only text.onnx and its checksum. `cargo xtask model fetch`
+# downloads it; `cargo xtask model release` publishes a new one.
+release = "text-1"
+sha256 = "660d38a19352581c6f6a193b85f668b95a19b95e21124de20dbf8b40dcab38d3"

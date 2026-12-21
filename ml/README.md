@@ -1,4 +1,4 @@
-# The learned symbol detector
+# The learned symbol detector and text reader
 
 PLAN.md M6. The classical detectors in `transcribr-omr` are tuned on clean
 renders and fall apart on scans and photos. This trains a small CenterNet
@@ -93,4 +93,47 @@ End to end, on titles the detector wasn't trained on:
 ```bash
 cargo xtask eval --kind part --detector-split val --inputs clean,degraded
 TRANSCRIBR_DETECTOR= cargo xtask eval --kind part --detector-split val --inputs clean,degraded
+```
+
+## The text reader
+
+The detector finds text but can't read it. A second small model reads what
+each box says: chord symbols, rehearsal marks, tempo marks and other words.
+It's a CRNN (convolutions down to one column per 4 pixels, then two
+bidirectional LSTM layers) trained with CTC (`text/model.py`). The pipeline
+turns what it reads into chord symbols, rehearsal marks, tempo marks and
+words, using the same rules as the vector PDF reader (`transcribr-omr`'s
+`text.rs`).
+
+`cargo xtask dataset` writes what each text box says, taken from the vector
+PDF's glyphs (`texts` in the jsonl), with music-font accidentals, chord
+signs and metronome notes as ♭, ♯, △, ø, ♩ and so on. Training cuts the
+lines from the page images once (`runs/text/lines-*`, about 2 GB),
+then moves the boxes about and degrades them as for the detector. Rerun
+`cargo xtask dataset` first if your dataset predates the `texts`.
+
+```bash
+uv run python train_text.py --steps 24000      # about an hour on an M1 (MPS)
+uv run python export_text.py runs/text/best.pt # installs it beside the detector
+```
+
+It's installed as `text.onnx` beside `detector.onnx`. `TRANSCRIBR_TEXT`
+points at another model, or turns the reader off when empty. The app's
+installers bring along the model `crates/transcribr-app/models/text.toml`
+names; `cargo xtask model release text.onnx --kind text --tag text-2`
+publishes a new one. Lines of
+held-out titles read exactly: 96.5% (chord symbols 99.9%, other text 93.8%,
+on clean and degraded pages alike).
+
+End to end, on the 98 held-out parts (clean / degraded scans; without the
+reader all of these are 0):
+
+| | F1 |
+|---|---|
+| chord symbols | 83.2 / 76.3 |
+| rehearsal, tempo marks | 57.6 / 52.6 |
+| other text | 42.6 / 40.1 |
+
+```bash
+TRANSCRIBR_TEXT= cargo xtask eval --kind part --detector-split val --inputs clean,degraded
 ```

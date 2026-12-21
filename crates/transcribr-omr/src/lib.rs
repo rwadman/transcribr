@@ -14,6 +14,7 @@ mod notes;
 mod rests;
 mod signatures;
 mod staff;
+mod text;
 mod ties;
 
 pub use debug::draw_layout_overlay;
@@ -32,3 +33,4 @@ pub use signatures::{
     SignatureTemplates, Symbol,
 };
 pub use staff::{detect_staves, Staff};
+pub use text::{chord_sequence, is_music, metronome_note, text_markings, TextLine};

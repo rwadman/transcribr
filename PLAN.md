@@ -99,7 +99,7 @@ can see where to look in MuseScore, and delete the markers once fixed.
      ▼
  [6] Symbol detection ─── noteheads (filled/hollow), stems, beams, flags,
      │                    rests, accidentals, clefs, key/time signatures,
-     │                    dots, ties/slurs, dynamics, hairpins (later: text)
+     │                    dots, ties/slurs, dynamics, hairpins, text
      ▼
  [7] Assembly ─────────── notehead + stem + beams/flags → durations;
      │                    vertical position + clef + key + accidentals →

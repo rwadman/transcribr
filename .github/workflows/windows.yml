@@ -67,20 +67,22 @@ jobs:
           cache: npm
           cache-dependency-path: crates/transcribr-app/package-lock.json
 
-      # The release and hash models/detector.toml names, as `cargo xtask
-      # model fetch` does (xtask needs Unix).
-      - name: Fetch the detector's model
+      # The releases and hashes models/detector.toml and text.toml name, as
+      # `cargo xtask model fetch` does (xtask needs Unix).
+      - name: Fetch the detector's and the text reader's models
         working-directory: crates/transcribr-app
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $pin = Get-Content -Raw models\detector.toml
-          $release = [regex]::Match($pin, '(?m)^release = "(.+)"').Groups[1].Value
-          $want = [regex]::Match($pin, '(?m)^sha256 = "(.+)"').Groups[1].Value
-          gh release download $release --pattern detector.onnx --dir models
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $got = (Get-FileHash models\detector.onnx -Algorithm SHA256).Hash.ToLower()
-          if ($got -ne $want) { throw "detector.onnx has hash $got, not $want" }
+          foreach ($name in 'detector', 'text') {
+            $pin = Get-Content -Raw "models\$name.toml"
+            $release = [regex]::Match($pin, '(?m)^release = "(.+)"').Groups[1].Value
+            $want = [regex]::Match($pin, '(?m)^sha256 = "(.+)"').Groups[1].Value
+            gh release download $release --pattern "$name.onnx" --dir models
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $got = (Get-FileHash "models\$name.onnx" -Algorithm SHA256).Hash.ToLower()
+            if ($got -ne $want) { throw "$name.onnx has hash $got, not $want" }
+          }
 
       - name: Build the installer
         working-directory: crates/transcribr-app
@@ -102,6 +104,7 @@ jobs:
           if ($install.ExitCode) { throw "the installer failed: $($install.ExitCode)" }
           $folder = "$env:LOCALAPPDATA\transcribr"
           if (-not (Test-Path "$folder\detector.onnx")) { throw 'the installer left out the detector' }
+          if (-not (Test-Path "$folder\text.onnx")) { throw 'the installer left out the text reader' }
           $app = Start-Process "$folder\transcribr-app.exe" -PassThru
           $deadline = (Get-Date).AddSeconds(60)
           do {

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use image::GrayImage;
-use transcribr_detector::Detector;
+use transcribr_detector::{Detector, TextReader};
 use transcribr_ir::Score;
 use transcribr_omr::learned::Found;
 use transcribr_omr::PageLayout;
@@ -62,27 +62,45 @@ fn vector_layouts(input: &Path) -> Vec<Option<PageLayout>> {
 /// classical detectors), else `detector.onnx` in transcribr's folder of
 /// the user's application data (on macOS
 /// `~/Library/Application Support/transcribr`), else the model the app
-/// brings along ([`set_bundled_detector`]).
+/// brings along ([`set_bundled_models`]).
 pub fn detector_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("TRANSCRIBR_DETECTOR") {
+    model_path("TRANSCRIBR_DETECTOR", "detector.onnx")
+}
+
+/// Where the text reader's model is looked for, as for
+/// [`detector_path`]: `TRANSCRIBR_TEXT` if set (empty for none), else
+/// `text.onnx` in the user's data folder, else the app's own.
+pub fn text_reader_path() -> Option<PathBuf> {
+    model_path("TRANSCRIBR_TEXT", "text.onnx")
+}
+
+fn model_path(variable: &str, file: &str) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os(variable) {
         return (!path.is_empty()).then(|| path.into());
     }
-    user_detector_path().or_else(|| BUNDLED_DETECTOR.get().filter(|path| path.exists()).cloned())
+    let bundled = || {
+        BUNDLED_MODELS
+            .get()
+            .map(|dir| dir.join(file))
+            .filter(|path| path.exists())
+    };
+    user_model_path(file).or_else(bundled)
 }
 
-/// The model an app installs alongside itself.
-static BUNDLED_DETECTOR: OnceLock<PathBuf> = OnceLock::new();
+/// The folder where an app installs its models alongside itself.
+static BUNDLED_MODELS: OnceLock<PathBuf> = OnceLock::new();
 
-/// Tells transcribr where the app installed its own copy of the detector's
-/// model: used when the user hasn't put one in their data folder. Set it
-/// before the first page is read; only the first call counts.
-pub fn set_bundled_detector(path: PathBuf) {
-    let _ = BUNDLED_DETECTOR.set(path);
+/// Tells transcribr the folder where the app installed its own copies of
+/// the models (`detector.onnx`, `text.onnx`): used for those the user hasn't
+/// put in their data folder. Set it before the first page is read; only the
+/// first call counts.
+pub fn set_bundled_models(dir: PathBuf) {
+    let _ = BUNDLED_MODELS.set(dir);
 }
 
-/// `detector.onnx` in transcribr's folder of the user's application data,
-/// if it's there.
-fn user_detector_path() -> Option<PathBuf> {
+/// `file` in transcribr's folder of the user's application data, if it's
+/// there.
+fn user_model_path(file: &str) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let data = if cfg!(target_os = "macos") {
         home.map(|h| h.join("Library/Application Support"))
@@ -93,7 +111,7 @@ fn user_detector_path() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| home.map(|h| h.join(".local/share")))
     };
-    let path = data?.join("transcribr").join("detector.onnx");
+    let path = data?.join("transcribr").join(file);
     path.exists().then_some(path)
 }
 
@@ -116,22 +134,65 @@ fn detector() -> Option<&'static Mutex<Detector>> {
         .as_ref()
 }
 
+/// The text reader, loaded once from [`text_reader_path`]. Without one
+/// text on scans isn't read.
+fn text_reader() -> Option<&'static Mutex<TextReader>> {
+    static READER: OnceLock<Option<Mutex<TextReader>>> = OnceLock::new();
+    READER
+        .get_or_init(|| {
+            let path = text_reader_path()?;
+            match TextReader::load(&path) {
+                Ok(r) => Some(Mutex::new(r)),
+                Err(e) => {
+                    eprintln!("transcribr: can't load the text reader {path:?}: {e}");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+/// Text the reader keeps: what it is less sure of than this is dropped.
+const TEXT_SURE: f32 = 0.5;
+
 /// The symbols the learned detector finds on `page` (dark ink on light
-/// paper), or `None` without a detector.
+/// paper), or `None` without a detector; with what the text reader reads
+/// in the boxes of text, where it is there.
 fn learned_symbols(page: &GrayImage) -> Option<Vec<Found>> {
     let mut detector = detector()?.lock().ok()?;
     let staff_space = transcribr_detector::staff_space(page)?;
     let found = detector.detect(page, staff_space, 0.3).ok()?;
+    let mut reader = text_reader().and_then(|r| r.lock().ok());
     Some(
         found
             .into_iter()
-            .map(|d| Found {
-                class: detector.classes()[d.class].clone(),
-                score: d.score,
-                x0: d.x0 as f64,
-                y0: d.y0 as f64,
-                x1: d.x1 as f64,
-                y1: d.y1 as f64,
+            .map(|d| {
+                let class = detector.classes()[d.class].clone();
+                let is_text = matches!(
+                    class.as_str(),
+                    "chordText" | "rehearsalText" | "text" | "metNote"
+                );
+                // A line of words is read to where its ink ends.
+                let x1 = if class == "text" && reader.is_some() {
+                    transcribr_detector::line_end(page, (d.x0, d.y0, d.x1, d.y1))
+                } else {
+                    d.x1
+                };
+                let text = reader
+                    .as_mut()
+                    .filter(|_| is_text && d.score >= 0.4)
+                    .and_then(|r| r.read(page, (d.x0, d.y0, x1, d.y1)).ok())
+                    .filter(|(text, sure)| !text.is_empty() && *sure >= TEXT_SURE)
+                    .map(|(text, _)| text);
+                Found {
+                    class,
+                    score: d.score,
+                    x0: d.x0 as f64,
+                    y0: d.y0 as f64,
+                    x1: x1 as f64,
+                    y1: d.y1 as f64,
+                    text,
+                }
             })
             .collect(),
     )

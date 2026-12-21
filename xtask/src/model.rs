@@ -1,11 +1,13 @@
-//! `cargo xtask model`: the learned detector's model, which isn't kept in
-//! git. Each model is published as a GitHub release of its own, holding
-//! only `detector.onnx` and its checksum; `crates/transcribr-app/models/detector.toml`
-//! names the release the code at this commit goes with, and its hash.
+//! `cargo xtask model`: the learned detector's and the text reader's
+//! models, which aren't kept in git. Each model is published as a GitHub
+//! release of its own, holding only the model (`detector.onnx` or
+//! `text.onnx`) and its checksum; `crates/transcribr-app/models/detector.toml`
+//! and `text.toml` name the releases the code at this commit goes with, and
+//! their hashes.
 //!
-//! - `fetch` downloads that model to `crates/transcribr-app/models/`, where
-//!   the app's builds pick it up (`--config tauri.model.json`).
-//! - `release` publishes a new model and points `detector.toml` at it.
+//! - `fetch` downloads those models to `crates/transcribr-app/models/`,
+//!   where the app's builds pick them up (`--config tauri.model.json`).
+//! - `release` publishes a new model and points its `.toml` at it.
 
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -15,8 +17,69 @@ use std::process::Command;
 
 use crate::util::sha256_hex;
 
-const PIN: &str = "crates/transcribr-app/models/detector.toml";
-const MODEL: &str = "crates/transcribr-app/models/detector.onnx";
+/// Where the models and their pins are.
+const MODELS: &str = "crates/transcribr-app/models";
+
+/// Which model.
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum Kind {
+    /// The learned symbol detector (`ml/export.py`).
+    Detector,
+    /// The text reader (`ml/export_text.py`).
+    Text,
+}
+
+impl Kind {
+    const ALL: [Kind; 2] = [Kind::Detector, Kind::Text];
+
+    /// The model's name: its file is `<name>.onnx`, its pin `<name>.toml`.
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Detector => "detector",
+            Kind::Text => "text",
+        }
+    }
+
+    fn file(self) -> String {
+        format!("{}.onnx", self.name())
+    }
+
+    /// The pin, relative to the repository.
+    fn pin(self) -> String {
+        format!("{MODELS}/{}.toml", self.name())
+    }
+
+    /// The model, relative to the repository.
+    fn model(self) -> String {
+        format!("{MODELS}/{}", self.file())
+    }
+
+    /// How the release calls it.
+    fn title(self) -> &'static str {
+        match self {
+            Kind::Detector => "Detector model",
+            Kind::Text => "Text reader model",
+        }
+    }
+
+    /// What the release says it is.
+    fn about(self) -> &'static str {
+        match self {
+            Kind::Detector => "The learned symbol detector",
+            Kind::Text => {
+                "The text reader (chord symbols, rehearsal and tempo marks, other text on scans)"
+            }
+        }
+    }
+
+    /// The variable that points the command-line tool at another model.
+    fn variable(self) -> &'static str {
+        match self {
+            Kind::Detector => "TRANSCRIBR_DETECTOR",
+            Kind::Text => "TRANSCRIBR_TEXT",
+        }
+    }
+}
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -26,15 +89,19 @@ pub struct Args {
 
 #[derive(clap::Subcommand)]
 enum Cmd {
-    /// Download the model detector.toml names, check its hash, and put it in
-    /// crates/transcribr-app/models/ (does nothing if it's already there).
+    /// Download the models detector.toml and text.toml name, check their
+    /// hashes, and put them in crates/transcribr-app/models/ (does nothing
+    /// for one that's already there).
     Fetch,
     /// Publish a model as a new GitHub release with only the model and its
-    /// checksum, and point detector.toml at it. Commit detector.toml after.
+    /// checksum, and point its .toml at it. Commit the .toml after.
     Release {
-        /// The exported model (`ml/export.py`).
+        /// The exported model (`ml/export.py` or `ml/export_text.py`).
         model: PathBuf,
-        /// The release's tag, such as `detector-2`.
+        /// Which model it is.
+        #[arg(long, value_enum, default_value = "detector")]
+        kind: Kind,
+        /// The release's tag, such as `detector-2` or `text-1`.
         #[arg(long)]
         tag: String,
     },
@@ -52,64 +119,59 @@ pub fn run(args: Args) -> Result<()> {
         .parent()
         .context("xtask has no parent folder")?;
     match args.cmd {
-        Cmd::Fetch => fetch(root),
-        Cmd::Release { model, tag } => release(root, &model, &tag),
+        Cmd::Fetch => Kind::ALL.into_iter().try_for_each(|kind| fetch(root, kind)),
+        Cmd::Release { model, kind, tag } => release(root, kind, &model, &tag),
     }
 }
 
-fn read_pin(root: &Path) -> Result<Pin> {
-    let path = root.join(PIN);
+fn read_pin(root: &Path, kind: Kind) -> Result<Pin> {
+    let path = root.join(kind.pin());
     let text = fs::read_to_string(&path).with_context(|| format!("reading {path:?}"))?;
     toml::from_str(&text).with_context(|| format!("reading {path:?}"))
 }
 
-fn fetch(root: &Path) -> Result<()> {
-    let pin = read_pin(root)?;
-    let model = root.join(MODEL);
+fn fetch(root: &Path, kind: Kind) -> Result<()> {
+    let pin = read_pin(root, kind)?;
+    let (name, file) = (kind.model(), kind.file());
+    let model = root.join(&name);
     if fs::read(&model).is_ok_and(|bytes| sha256_hex(&bytes) == pin.sha256) {
-        println!("{MODEL} is already release {}", pin.release);
+        println!("{name} is already release {}", pin.release);
         return Ok(());
     }
     let part = model.with_extension("onnx.part");
     let _ = fs::remove_file(&part);
-    download(root, &pin.release, &part)?;
+    download(root, &file, &pin.release, &part)?;
     let got = sha256_hex(&fs::read(&part)?);
     if got != pin.sha256 {
         let _ = fs::remove_file(&part);
         bail!(
-            "release {}'s detector.onnx has hash {got}, but {PIN} expects {}",
+            "release {}'s {file} has hash {got}, but {} expects {}",
             pin.release,
+            kind.pin(),
             pin.sha256
         );
     }
     fs::rename(&part, &model)?;
-    println!("fetched release {} to {MODEL}", pin.release);
+    println!("fetched release {} to {name}", pin.release);
     Ok(())
 }
 
-/// Downloads `detector.onnx` from release `tag` of this repository to `to`:
-/// with `gh` if it's installed (which also reaches a private repository),
-/// else from the release's public URL with curl.
-fn download(root: &Path, tag: &str, to: &Path) -> Result<()> {
+/// Downloads `file` from release `tag` of this repository to `to`: with
+/// `gh` if it's installed (which also reaches a private repository), else
+/// from the release's public URL with curl.
+fn download(root: &Path, file: &str, tag: &str, to: &Path) -> Result<()> {
     let gh = Command::new("gh")
         .current_dir(root)
-        .args([
-            "release",
-            "download",
-            tag,
-            "--pattern",
-            "detector.onnx",
-            "--output",
-        ])
+        .args(["release", "download", tag, "--pattern", file, "--output"])
         .arg(to)
         .status();
     match gh {
         Ok(status) if status.success() => return Ok(()),
-        Ok(_) => bail!("gh couldn't download detector.onnx from release {tag}"),
+        Ok(_) => bail!("gh couldn't download {file} from release {tag}"),
         Err(_) => {} // no gh
     }
     let url = format!(
-        "https://github.com/{}/releases/download/{tag}/detector.onnx",
+        "https://github.com/{}/releases/download/{tag}/{file}",
         github_repo(root)?
     );
     let status = Command::new("curl")
@@ -144,52 +206,65 @@ fn github_repo(root: &Path) -> Result<String> {
     Ok(repo.trim_end_matches(".git").to_string())
 }
 
-fn release(root: &Path, model: &Path, tag: &str) -> Result<()> {
+fn release(root: &Path, kind: Kind, model: &Path, tag: &str) -> Result<()> {
     let bytes = fs::read(model).with_context(|| format!("reading {model:?}"))?;
     let sha256 = sha256_hex(&bytes);
-    // The assets must be named detector.onnx whatever the file is called.
+    // The assets must be named detector.onnx (or text.onnx) whatever the
+    // file is called.
+    let file = kind.file();
     let dir = std::env::temp_dir().join(format!("transcribr-{tag}"));
     fs::create_dir_all(&dir)?;
-    fs::write(dir.join("detector.onnx"), &bytes)?;
-    fs::write(
-        dir.join("detector.onnx.sha256"),
-        format!("{sha256}  detector.onnx\n"),
-    )?;
+    fs::write(dir.join(&file), &bytes)?;
+    let checksum = format!("{file}.sha256");
+    fs::write(dir.join(&checksum), format!("{sha256}  {file}\n"))?;
     let notes = format!(
-        "The learned symbol detector for transcribr, licensed like transcribr \
+        "{} for transcribr, licensed like transcribr \
          itself (AGPL-3.0-or-later; see NOTICE.md).\n\n\
          The app's installers bring it along. To use it with the command-line \
-         tool, put `detector.onnx` in transcribr's data folder (on macOS \
+         tool, put `{file}` in transcribr's data folder (on macOS \
          `~/Library/Application Support/transcribr/`, on Windows \
-         `%APPDATA%\\transcribr\\`), or point `TRANSCRIBR_DETECTOR` at it.\n\n\
-         SHA-256: `{sha256}`"
+         `%APPDATA%\\transcribr\\`), or point `{}` at it.\n\n\
+         SHA-256: `{sha256}`",
+        kind.about(),
+        kind.variable(),
     );
     let status = Command::new("gh")
         .current_dir(root)
         .args(["release", "create", tag, "--title"])
-        .arg(format!("Detector model ({tag})"))
+        .arg(format!("{} ({tag})", kind.title()))
         .args(["--notes", &notes, "--latest=false"])
-        .arg(dir.join("detector.onnx"))
-        .arg(dir.join("detector.onnx.sha256"))
+        .arg(dir.join(&file))
+        .arg(dir.join(&checksum))
         .status()
         .context("running gh")?;
     let _ = fs::remove_dir_all(&dir);
     ensure!(status.success(), "gh couldn't create release {tag}");
     write_pin(
         root,
+        kind,
         &Pin {
             release: tag.to_string(),
             sha256,
         },
     )?;
-    println!("published {tag}; commit {PIN}");
+    println!("published {tag}; commit {}", kind.pin());
     Ok(())
 }
 
-fn write_pin(root: &Path, pin: &Pin) -> Result<()> {
-    let header = "# The detector's model that goes with this commit: a GitHub release\n\
-                  # holding only detector.onnx and its checksum. `cargo xtask model fetch`\n\
-                  # downloads it; `cargo xtask model release` publishes a new one.\n";
-    fs::write(root.join(PIN), format!("{header}{}", toml::to_string(pin)?))?;
+fn write_pin(root: &Path, kind: Kind, pin: &Pin) -> Result<()> {
+    let whose = match kind {
+        Kind::Detector => "The detector's model",
+        Kind::Text => "The text reader's model",
+    };
+    let header = format!(
+        "# {whose} that goes with this commit: a GitHub release\n\
+         # holding only {} and its checksum. `cargo xtask model fetch`\n\
+         # downloads it; `cargo xtask model release` publishes a new one.\n",
+        kind.file()
+    );
+    fs::write(
+        root.join(kind.pin()),
+        format!("{header}{}", toml::to_string(pin)?),
+    )?;
     Ok(())
 }

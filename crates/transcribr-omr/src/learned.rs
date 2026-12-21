@@ -25,6 +25,8 @@ pub struct Found {
     pub y0: f64,
     pub x1: f64,
     pub y1: f64,
+    /// For a box of text, what the text reader read in it.
+    pub text: Option<String>,
 }
 
 impl Found {
@@ -439,6 +441,7 @@ mod tests {
             y0: y - h / 2.0,
             x1: x + w / 2.0,
             y1: y + h / 2.0,
+            text: None,
         }
     }
 
