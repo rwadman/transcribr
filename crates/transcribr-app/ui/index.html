@@ -101,10 +101,10 @@
             <div id="choose">
               <h3>Which matches the page?</h3>
               <ol class="readings" id="readings"></ol>
-              <button id="edit-rhythm" class="link" title="Write the rhythm yourself (E)">None of them? Write the rhythm yourself <kbd>E</kbd></button>
+              <button id="edit-rhythm" class="link" title="Write the bar yourself (E)">None of them? Write it yourself <kbd>E</kbd></button>
             </div>
             <div class="editor" id="editor" hidden>
-              <h3>Your rhythm</h3>
+              <h3>Your bar</h3>
               <div class="voice-tabs" id="voice-tabs"></div>
               <div class="chips" id="chips"></div>
               <div class="tools" id="tools">
@@ -122,10 +122,13 @@
               </div>
               <p class="fit" id="fit" role="status"></p>
               <div class="notation draft" id="draft-notation"></div>
-              <p class="editor-note">Pitches stay as read; fix them in MuseScore.</p>
+              <p class="editor-note">
+                Pitch: <kbd>A</kbd>–<kbd>G</kbd> sets it and moves on, <kbd>⇧</kbd>+letter adds to the chord,
+                <kbd>↑</kbd><kbd>↓</kbd> a semitone, <kbd>⌘↑</kbd><kbd>⌘↓</kbd> an octave.
+              </p>
               <div class="editor-actions">
                 <button id="edit-cancel">Cancel <kbd>Esc</kbd></button>
-                <button id="edit-use" class="primary">Use this rhythm <kbd>↵</kbd></button>
+                <button id="edit-use" class="primary">Use this bar <kbd>↵</kbd></button>
               </div>
             </div>
           </div>

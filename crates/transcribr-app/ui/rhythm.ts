@@ -1,7 +1,7 @@
-// The rhythm editor's model: a reading as note values the person can
-// change (value, dots, triplet), and back to a reading for the Rust side
-// to check, draw and take. Pitches stay as recognized; a new note borrows
-// its neighbour's.
+// The bar editor's model: a reading as notes the person can change
+// (value, dots, triplet, pitch), and back to a reading for the Rust side
+// to check, draw and take. Pitches are typed as in MuseScore's note
+// input: a letter, in the key, nearest the note before.
 
 // ---- Readings, as transcribr_sanitize::Session sends them ----
 
@@ -154,20 +154,46 @@ export function middleLine(clef: Clef | null): Pitch {
   return { step: STEPS[((at % 7) + 7) % 7], alter: 0, octave: Math.floor(at / 7) };
 }
 
-/// A reading as note values, one voice selected and one note in it.
+const SEMITONES = [0, 2, 4, 5, 7, 9, 11];
+const SHARPS = ["C", "C", "D", "D", "E", "F", "F", "G", "G", "A", "A", "B"];
+const FLATS = ["C", "D", "D", "E", "E", "F", "G", "G", "A", "A", "B", "B"];
+
+/// Steps up from C0, ignoring accidentals.
+const diatonic = (p: Pitch) => p.octave * 7 + STEPS.indexOf(p.step);
+const midi = (p: Pitch) => p.octave * 12 + SEMITONES[STEPS.indexOf(p.step)] + p.alter;
+const samePitch = (a: Pitch, b: Pitch) => midi(a) === midi(b) && a.step === b.step;
+
+/// The alteration `key` (sharps positive, flats negative) gives `step`.
+function inKey(step: string, key: number): number {
+  if (key > 0) return "FCGDAEB".indexOf(step) < key ? 1 : 0;
+  if (key < 0) return "BEADGCF".indexOf(step) < -key ? -1 : 0;
+  return 0;
+}
+
+/// "C♯5", "B♭3".
+export function pitchName(p: Pitch): string {
+  const accidental = ["𝄫", "♭", "", "♯", "𝄪"][p.alter + 2] ?? "";
+  return `${p.step}${accidental}${p.octave}`;
+}
+
+/// A reading as notes, one voice selected and one note in it, or the
+/// end of the voice: where typing adds notes.
 export class Draft {
   voices: Note[][];
   tuplets = new Map<number, Ratio>();
   voice = 0;
   selected = 0;
+  /// The value of a note added at the end.
+  next = { value: 2, dots: 0 };
   private nextTuplet = 0;
 
-  /// `reading` as note values; a measure rest becomes rests filling
-  /// `length`. New notes with no neighbour get `pitch`.
+  /// `reading` as notes; a measure rest becomes rests filling `length`.
+  /// New notes with no neighbour get `pitch`; typed ones are in `key`.
   constructor(
     reading: Reading,
     private length: Fraction,
     private pitch: Pitch,
+    private key = 0,
   ) {
     this.voices = reading.voices.map((voice) => {
       const ids = voice.tuplets.map((t) => this.addTuplet({ actual: t.actual, normal: t.normal }));
@@ -192,8 +218,13 @@ export class Draft {
     return this.voices[this.voice];
   }
 
-  get note(): Note {
-    return this.notes[this.selected];
+  /// The selected note, or `null` at the end of the voice.
+  get note(): Note | null {
+    return this.notes[this.selected] ?? null;
+  }
+
+  get atEnd(): boolean {
+    return this.selected === this.notes.length;
   }
 
   ratio(note: Note): Ratio {
@@ -250,23 +281,32 @@ export class Draft {
     this.setVoice(Math.min(this.voice, this.voices.length - 1));
   }
 
+  /// A note, or the end; there, notes added take the last one's value.
   select(index: number) {
-    this.selected = Math.max(0, Math.min(this.notes.length - 1, index));
+    this.selected = Math.max(0, Math.min(this.notes.length, index));
+    const last = this.notes[this.notes.length - 1];
+    if (this.atEnd && last) this.next = { value: last.value, dots: last.dots };
   }
 
   setValue(value: number) {
-    this.note.value = value;
+    (this.note ?? this.next).value = value;
   }
 
   /// No dot → one dot → none (two dots are kept until changed).
   toggleDot() {
-    this.note.dots = this.note.dots === 0 ? 1 : 0;
+    const n = this.note ?? this.next;
+    n.dots = n.dots === 0 ? 1 : 0;
   }
 
   /// Note ↔ rest. A note borrows the pitch of the nearest note in the
-  /// voice, before it first.
+  /// voice, before it first. At the end, adds a rest.
   toggleRest() {
     const n = this.note;
+    if (!n) {
+      this.notes.push({ rest: true, ...this.next, pitches: [], tied: [], slash: false, tuplet: null });
+      this.selected = this.notes.length;
+      return;
+    }
     if (!n.rest) {
       Object.assign(n, { rest: true, tied: [] });
       return;
@@ -279,7 +319,7 @@ export class Draft {
 
   toggleTie() {
     const n = this.note;
-    if (!n.rest) n.tied = n.tied.length ? [] : [...n.pitches];
+    if (n && !n.rest) n.tied = n.tied.length ? [] : [...n.pitches];
   }
 
   /// Splits the note into a triplet of three of the next shorter value,
@@ -287,6 +327,7 @@ export class Draft {
   toggleTriplet() {
     const n = this.note;
     const notes = this.notes;
+    if (!n) return;
     if (n.tuplet !== null) {
       const first = notes.findIndex((m) => m.tuplet === n.tuplet);
       let last = first;
@@ -311,19 +352,104 @@ export class Draft {
     notes.splice(this.selected, 1, third([]), third([]), third(n.tied));
   }
 
-  /// A copy of the note after it, which takes over its tie.
+  /// A copy of the note after it, which takes over its tie. At the end,
+  /// a note of the next value, at the pitch of the note before.
   add() {
     const n = this.note;
+    if (!n) {
+      const pitches = [...(this.pitchedBefore(this.selected)?.pitches ?? [this.pitch])];
+      this.notes.push({ rest: false, ...this.next, pitches, tied: [], slash: false, tuplet: null });
+      this.selected = this.notes.length;
+      return;
+    }
     this.notes.splice(this.selected + 1, 0, { ...n, pitches: [...n.pitches], tied: n.tied });
     n.tied = [];
     this.selected++;
   }
 
-  /// Removes the note, unless it's the voice's only one.
+  /// Removes the note, unless it's the voice's only one. At the end,
+  /// the last note.
   remove() {
     if (this.notes.length === 1) return;
+    if (this.atEnd) {
+      this.notes.pop();
+      this.selected = this.notes.length;
+      return;
+    }
     this.notes.splice(this.selected, 1);
-    this.select(this.selected);
+    this.select(Math.min(this.selected, this.notes.length - 1));
+  }
+
+  // ---- Pitches ----
+
+  /// The selected note becomes `step` (A–G), in the key and nearest the
+  /// note before, and the next one is selected. At the end, adds a note.
+  write(step: string) {
+    const n = this.note;
+    const from = this.pitchedBefore(this.selected)?.pitches[0] ?? (n && !n.rest ? n.pitches[0] : undefined) ?? this.pitch;
+    const pitch = this.typed(step, from, false);
+    if (!n) {
+      this.notes.push({ rest: false, ...this.next, pitches: [pitch], tied: [], slash: false, tuplet: null });
+      this.selected = this.notes.length;
+      return;
+    }
+    Object.assign(n, { rest: false, slash: false });
+    this.repitch(n, [pitch]);
+    this.select(this.selected + 1);
+  }
+
+  /// Adds `step` above the selected chord's top note (at the end, the
+  /// last note's), as Shift+letter in MuseScore.
+  addToChord(step: string) {
+    const n = this.note ?? this.notes[this.notes.length - 1];
+    if (!n || n.rest) {
+      this.write(step);
+      return;
+    }
+    const top = n.pitches.reduce((a, b) => (diatonic(b) > diatonic(a) ? b : a));
+    const pitch = this.typed(step, top, true);
+    if (n.pitches.some((p) => samePitch(p, pitch))) return;
+    this.repitch(n, [...n.pitches, pitch].sort((a, b) => midi(a) - midi(b)));
+  }
+
+  /// Moves the selected note's pitches by `semitones`: up spelled with
+  /// sharps, down with flats.
+  transpose(semitones: number) {
+    const n = this.note;
+    if (!n || n.rest) return;
+    const names = semitones > 0 ? SHARPS : FLATS;
+    this.repitch(
+      n,
+      n.pitches.map((p) => {
+        const m = midi(p) + semitones;
+        const pc = ((m % 12) + 12) % 12;
+        const step = names[pc];
+        return { step, alter: pc - SEMITONES[STEPS.indexOf(step)], octave: Math.floor(m / 12) };
+      }),
+    );
+  }
+
+  /// `step` in the key, in the octave nearest `from`, or the nearest
+  /// above it.
+  private typed(step: string, from: Pitch, above: boolean): Pitch {
+    const s = STEPS.indexOf(step);
+    const f = diatonic(from);
+    const octave = above ? Math.floor((f - s) / 7) + 1 : Math.round((f - s) / 7);
+    return { step, alter: inKey(step, this.key), octave };
+  }
+
+  /// The nearest note before `index` with pitches.
+  private pitchedBefore(index: number): Note | undefined {
+    return this.notes.slice(0, index).reverse().find((m) => !m.rest && m.pitches.length > 0);
+  }
+
+  /// New pitches for a note; ties into and out of it follow where they
+  /// can.
+  private repitch(n: Note, pitches: Pitch[]) {
+    const prev = this.notes[this.notes.indexOf(n) - 1];
+    if (prev?.tied.length) prev.tied = prev.tied.filter((p) => pitches.some((q) => samePitch(p, q)));
+    n.pitches = pitches;
+    if (n.tied.length) n.tied = [...pitches];
   }
 
   private addTuplet(ratio: Ratio): number {
