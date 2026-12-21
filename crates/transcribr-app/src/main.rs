@@ -250,6 +250,16 @@ fn join_part(state: State<'_, AppState>, index: usize) -> Result<Opened, String>
     })
 }
 
+/// Makes the pages of a part from `page` on a part of their own, which is
+/// then selected.
+#[tauri::command]
+fn split_part(state: State<'_, AppState>, index: usize, page: usize) -> Result<Opened, String> {
+    state.with_project(|project| {
+        project.split(index, page)?;
+        Ok(project.current().opened())
+    })
+}
+
 /// Where the selected part differs from what the other parts say.
 #[tauri::command]
 fn disagreements(state: State<'_, AppState>) -> Result<Vec<Disagreement>, String> {
@@ -697,6 +707,7 @@ fn main() {
             move_part,
             remove_part,
             join_part,
+            split_part,
             disagreements,
             page_image,
             choose,

@@ -12,11 +12,19 @@ transcribr isn't sure of, and export MusicXML or open it in MuseScore 4.
   wasm inlined), which draws each reading from a one-measure MusicXML
   snippet.
 
-A bar's time and key signatures can be set in both steps: among its
+A bar's clef, time and key signatures can be set in both steps: among its
 fields when checking the bars, and under the picture of the bar when
 checking the notes. A change holds until the next one; the notes are read
 again with it. After a new key, the bars already checked stay checked, in
 that key. After a new time, those it applies to have to be checked again.
+A clef set on the first bar holds for the whole part, even where the page
+was read as showing another.
+
+A PDF can hold several parts one after another (tenor sax on pages 1–3,
+baritone on 4–6). "New part from here", over each page but the first,
+makes that page and those after it a part of their own, keeping their bars
+and what was checked in them. It is named by its pages until its
+instrument is set, then by that; "Join with above" undoes it.
 
 On the page, a bar's fill says how far it is (orange to check, green
 checked) and its blue outline what it has to do with the selected bar:

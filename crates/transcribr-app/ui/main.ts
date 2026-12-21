@@ -53,6 +53,9 @@ import {
   barCount,
   barOn,
   barNumbers as numberBars,
+  CLEFS,
+  ClefName,
+  clefName,
   inForce,
   join,
   keyName,
@@ -61,6 +64,7 @@ import {
   margin,
   parseTime,
   setBarlineAfter,
+  setClef,
   signatures,
   span,
   split,
@@ -470,6 +474,15 @@ const joinPart = (index: number) =>
     await load(opened);
   });
 
+const splitPart = (page: number) =>
+  changeParts("make it a part", async () => {
+    const index = project.parts.findIndex((p) => p.current);
+    const opened = await invoke<Opened>("split_part", { index, page });
+    markChanged();
+    await load(opened);
+    toast("These pages are a part of their own now. Set what it's played on in the list of parts; “Join with above” undoes it.");
+  });
+
 const removePart = (index: number) =>
   changeParts("remove it", async () => {
     const view = await invoke<ProjectView>("remove_part", { index });
@@ -616,6 +629,12 @@ function renderPages() {
     page.dataset.page = String(i);
     const img = el("img", { src: pageImages[i].src, alt: `Page ${i + 1}`, draggable: false });
     page.append(img, el("span", { className: "page-number" }, `Page ${i + 1}`));
+    if (i > 0) {
+      const title = "The file holds several parts: the one on this page and after is a part of its own";
+      const split = el("button", { className: "page-split", title }, "New part from here");
+      split.addEventListener("click", () => splitPart(i));
+      page.append(split);
+    }
     pages.append(page);
   });
   renderOverlay();
@@ -1205,9 +1224,9 @@ function option(value: string, label: string, selected: boolean) {
   return el("option", { value, selected }, label);
 }
 
-/// Fields for a bar's time signature and the keys of `staves`; `change`
-/// is given what to do to the bar. "No change" shows what's in force from
-/// before; the piece's first bar must state both.
+/// Fields for a bar's time signature and the clefs and keys of `staves`;
+/// `change` is given what to do to the bar. "No change" shows what's in
+/// force from before; the piece's first bar must state time and key.
 function signatureFields(key: BarKey, staves: number[], change: (f: (bar: Bar) => void) => void): HTMLElement[] {
   const all = allBars(bars);
   const previous = all[all.findIndex((k) => sameBar(k, key)) - 1];
@@ -1272,8 +1291,26 @@ function signatureFields(key: BarKey, staves: number[], change: (f: (bar: Bar) =
     );
     return field(staves.length > 1 ? `Key signature, staff ${staff + 1}` : "Key signature", select);
   });
+  const clefFields = staves.map((staff) => {
+    const set = bar.clefs?.[staff] ?? null;
+    const earlier = before?.clefs[staff];
+    // Nothing set on the first bar: no clef was read anywhere.
+    const unset = before
+      ? `No change (${earlier ? clefName(earlier) : "treble, not read"})`
+      : "Not read (treble assumed)";
+    const select = el(
+      "select",
+      { className: "clef" },
+      option("", unset, set === null),
+      ...CLEFS.map(([c, name]) => option(c, name, set === c)),
+    );
+    select.addEventListener("change", () =>
+      change((b) => setClef(b, staff, select.value === "" ? null : (select.value as ClefName))),
+    );
+    return field(staves.length > 1 ? `Clef, staff ${staff + 1}` : "Clef", select);
+  });
   const note = el("p", { className: "signature-note" }, "A change holds from this bar to the next change.");
-  return [field("Time signature", time, other), ...keyFields, note];
+  return [...clefFields, field("Time signature", time, other), ...keyFields, note];
 }
 
 function showBar(key: BarKey | null) {

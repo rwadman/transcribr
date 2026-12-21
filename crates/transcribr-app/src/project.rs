@@ -183,6 +183,17 @@ impl Project {
         Ok(())
     }
 
+    /// Makes the pages of part `index` from `page` on (counting from 0) a
+    /// part of their own, after it, and selects that: a file can hold
+    /// several parts, one after the other.
+    pub fn split(&mut self, index: usize, page: usize) -> Result<(), String> {
+        let rest = self.part(index)?.split_off(page)?;
+        self.docs.insert(index + 1, rest);
+        self.current = index + 1;
+        self.changed();
+        Ok(())
+    }
+
     /// The score isn't as it was saved any more.
     pub fn changed(&mut self) {
         self.saved = None;
@@ -210,7 +221,16 @@ impl Project {
 
     /// Each part's file name, and how much of the start is the same.
     fn titles(&self) -> (Vec<String>, usize) {
-        let titles: Vec<String> = self.docs.iter().map(Doc::title).collect();
+        let mut titles: Vec<String> = self.docs.iter().map(Doc::title).collect();
+        // Two parts for the same instrument in one file: numbered.
+        let named = titles.clone();
+        for (i, title) in titles.iter_mut().enumerate() {
+            let alike = |t: &&String| *t == &named[i];
+            if named.iter().filter(alike).count() > 1 {
+                let number = named[..i].iter().filter(alike).count() + 1;
+                *title = format!("{title} {number}");
+            }
+        }
         let common = common_prefix(&titles.iter().map(String::as_str).collect::<Vec<_>>());
         (titles, common)
     }
@@ -351,6 +371,7 @@ mod tests {
                         x1: i * 20 + 19,
                         time: (i == 0).then_some((4, 4)),
                         keys: vec![(i == 0).then_some(key)],
+                        clefs: Vec::new(),
                         multi_rest: None,
                         structure: Default::default(),
                         flags: Vec::new(),
@@ -460,6 +481,50 @@ mod tests {
         assert_eq!(pages, [0, 1]);
         assert_eq!(opened.session.parts[0].measures.len(), 8);
         assert!(p.join(0).is_err());
+    }
+
+    #[test]
+    fn a_file_of_several_parts_is_split_into_them() {
+        let pages: Vec<_> = (0..3).map(|_| blank_page()).collect();
+        let mut p = Project::default();
+        p.add(vec![Doc::new(vec![PathBuf::from("/x/Song.pdf")], &pages)]);
+        // A line of four bars on the first and the last page, in 2 sharps.
+        let mut lines = bars(4, 2);
+        let mut last = lines.systems[0].clone();
+        last.page = 2;
+        last.bars[0].keys = vec![None];
+        last.bars[0].time = None;
+        lines.systems.push(last);
+        p.current().keep_bars(lines);
+
+        assert!(p.split(0, 0).is_err() && p.split(0, 3).is_err());
+        p.split(0, 1).unwrap();
+        assert_eq!(labels(&p), ["page 1", "pages 2–3"]);
+        assert_eq!(p.title(), "Song");
+        assert!(p.parts()[1].current);
+        let second = p.current().opened();
+        assert_eq!(second.pages.len(), 2);
+        let line = &second.structure.systems[0];
+        assert_eq!(line.page, 1);
+        // It states the time and key it starts in: those before it.
+        assert_eq!(
+            (line.bars[0].time, line.bars[0].keys.clone()),
+            (Some((4, 4)), vec![Some(2)])
+        );
+        assert_eq!(second.session.parts[0].measures.len(), 4);
+        assert_eq!(
+            p.part(0).unwrap().opened().session.parts[0].measures.len(),
+            4
+        );
+
+        // Named by what they're played on, once that is set.
+        p.part(0).unwrap().set_instrument(Some("alto sax")).unwrap();
+        p.part(1).unwrap().set_instrument(Some("alto sax")).unwrap();
+        assert_eq!(labels(&p), ["Alto Saxophone 1", "Alto Saxophone 2"]);
+        let output = p.write().unwrap();
+        assert!(output
+            .musicxml
+            .contains("<part-name>Alto Saxophone 2</part-name>"));
     }
 
     #[test]

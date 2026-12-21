@@ -36,10 +36,35 @@ export interface Bar {
   time: [number, number] | null;
   /// Each staff's key (sharps positive, flats negative), where it changes.
   keys: (number | null)[];
+  /// Each staff's clef, where it changes; on the piece's first bar, the
+  /// one it starts in (`null` there: none was read). Missing or empty in
+  /// bars saved before clefs could be set.
+  clefs?: (ClefName | null)[];
   multi_rest: number | null;
   structure: BarForm;
   /// Why recognition was unsure of it; cleared once it's been edited.
   flags: string[];
+}
+
+/// A clef as recognition names it (transcribr_sanitize::RawClef).
+export type ClefName = "treble" | "treble8vb" | "bass" | "bass8vb" | "percussion";
+
+export const CLEFS: [ClefName, string][] = [
+  ["treble", "Treble"],
+  ["treble8vb", "Treble, octave lower"],
+  ["bass", "Bass"],
+  ["bass8vb", "Bass, octave lower"],
+  ["percussion", "Percussion"],
+];
+
+export const clefName = (clef: ClefName) => CLEFS.find(([c]) => c === clef)?.[1] ?? clef;
+
+/// Sets staff `staff`'s clef at a bar (`null`: no change there).
+export function setClef(bar: Bar, staff: number, clef: ClefName | null) {
+  const clefs = bar.clefs ?? [];
+  while (clefs.length < Math.max(bar.keys.length, staff + 1)) clefs.push(null);
+  clefs[staff] = clef;
+  bar.clefs = clefs;
 }
 
 export interface SystemBars {
@@ -154,8 +179,12 @@ export function barOn(s: Structure, page: number, staff: number, x0: number, y0:
 /// that differ between staves are all given, once each.
 export function signatures(bar: Bar): string {
   const changes = [...new Set(bar.keys.filter((k): k is number => k !== null))];
-  return [bar.time ? timeName(bar.time) : "", ...changes.map(keySign)].filter(Boolean).join(" ");
+  const clefs = [...new Set((bar.clefs ?? []).filter((c): c is ClefName => c !== null))];
+  return [...clefs.map(clefSign), bar.time ? timeName(bar.time) : "", ...changes.map(keySign)].filter(Boolean).join(" ");
 }
+
+const clefSign = (clef: ClefName) =>
+  ({ treble: "𝄞", treble8vb: "𝄞₈", bass: "𝄢", bass8vb: "𝄢₈", percussion: "𝄥" })[clef];
 
 /// How many bars a bar stands for: a multi-bar rest's count, else one.
 export const span = (bar: Bar) => (bar.multi_rest !== null && bar.multi_rest >= 2 ? bar.multi_rest : 1);
@@ -183,21 +212,25 @@ export function keys(s: Structure): BarKey[] {
 
 export const barAt = (s: Structure, [i, j]: BarKey): Bar => s.systems[i].bars[j];
 
-/// The time and each staff's key in force at a bar, and where they last
-/// changed.
+/// The time and each staff's key and clef in force at a bar (a clef
+/// missing: none was read or set).
 export function inForce(s: Structure, [i, j]: BarKey) {
   let time: [number, number] = [4, 4];
   const keys: number[] = [];
+  const clefs: (ClefName | undefined)[] = [];
   for (const [si, system] of s.systems.entries()) {
     for (const [bi, bar] of system.bars.entries()) {
-      if (si > i || (si === i && bi > j)) return { time, keys };
+      if (si > i || (si === i && bi > j)) return { time, keys, clefs };
       if (bar.time) time = bar.time;
       bar.keys.forEach((k, staff) => {
         if (k !== null) keys[staff] = k;
       });
+      (bar.clefs ?? []).forEach((c, staff) => {
+        if (c !== null) clefs[staff] = c;
+      });
     }
   }
-  return { time, keys };
+  return { time, keys, clefs };
 }
 
 /// Splits a bar in two at column `x`: the first half keeps what starts
@@ -210,6 +243,7 @@ export function split(s: Structure, [i, j]: BarKey, x: number): BarKey | null {
     x1: bar.x1,
     time: null,
     keys: bar.keys.map(() => null),
+    clefs: bar.clefs?.map(() => null),
     multi_rest: null,
     structure: formPart(bar.structure, false),
     flags: [],
@@ -268,6 +302,7 @@ export function addLine(s: Structure, page: number, x0: number, x1: number, y0: 
         x1,
         time: null,
         keys: staves.map(() => null),
+        clefs: staves.map(() => null),
         multi_rest: null,
         structure: {},
         flags: [],

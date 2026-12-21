@@ -33,6 +33,9 @@ pub struct Doc {
     pub place: Option<Place>,
     /// The bars have been changed since the session was built from them.
     pub stale: bool,
+    /// Its file holds other parts too: this one starts on this page of it
+    /// (counting from 0).
+    pub first_page: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -84,6 +87,7 @@ impl Doc {
             instrument_picked: false,
             place: None,
             stale: false,
+            first_page: None,
         }
     }
 
@@ -104,13 +108,28 @@ impl Doc {
         }
     }
 
-    /// The first input's file name, without its extension.
+    /// The first input's file name, without its extension, and if the
+    /// file holds other parts too, which this is: its instrument, or
+    /// else its pages.
     pub fn title(&self) -> String {
-        self.inputs
+        let file = self
+            .inputs
             .first()
             .and_then(|p| p.file_stem())
             .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "score".to_string())
+            .unwrap_or_else(|| "score".to_string());
+        match (self.first_page, &self.session.instrument) {
+            (None, _) => file,
+            (Some(_), Some(instrument)) => format!("{file} - {instrument}"),
+            (Some(first), None) => {
+                let last = first + self.pages.len();
+                if last == first + 1 {
+                    format!("{file} - page {last}")
+                } else {
+                    format!("{file} - pages {}–{last}", first + 1)
+                }
+            }
+        }
     }
 
     pub fn choose(
@@ -217,6 +236,94 @@ impl Doc {
         }
         self.structure.systems.extend(added.systems);
         self.refresh_from_bars();
+    }
+
+    /// Takes the pages from `page` on (counting from 0) out of this
+    /// document, as a part of their own. Both keep their bars, and what
+    /// was checked in them.
+    pub fn split_off(&mut self, page: usize) -> Result<Doc, String> {
+        if page == 0 || page >= self.raw.len() {
+            return Err("a part has to keep at least one page".into());
+        }
+        let raw = self.raw.split_off(page);
+        let pages = self.pages.split_off(page);
+        let sizes = self.sizes.split_off(page);
+        let (mut systems, own): (Vec<_>, Vec<_>) = std::mem::take(&mut self.structure.systems)
+            .into_iter()
+            .partition(|s| s.page >= page);
+        self.structure.systems = own;
+        for system in &mut systems {
+            system.page -= page;
+        }
+        let mut structure = Structure { systems };
+        // Its first bar states the time, key and clef: as read for it on
+        // its own where it didn't change before, else as they were.
+        let (mut time, mut keys, mut clefs) = (None, Vec::new(), Vec::new());
+        for bar in self.structure.systems.iter().flat_map(|s| &s.bars) {
+            time = bar.time.or(time);
+            keys.resize(keys.len().max(bar.keys.len()), None);
+            for (k, key) in bar.keys.iter().enumerate() {
+                keys[k] = key.or(keys[k]);
+            }
+            clefs.resize(clefs.len().max(bar.clefs.len()), None);
+            for (k, clef) in bar.clefs.iter().enumerate() {
+                clefs[k] = clef.or(clefs[k]);
+            }
+        }
+        let read = Structure::of(&raw);
+        if let Some(read) = read.systems.first().and_then(|s| s.bars.first()) {
+            time = read.time.or(time);
+            for (k, key) in read.keys.iter().enumerate() {
+                keys.resize(keys.len().max(k + 1), None);
+                keys[k] = key.or(keys[k]);
+            }
+            for (k, clef) in read.clefs.iter().enumerate() {
+                clefs.resize(clefs.len().max(k + 1), None);
+                clefs[k] = clef.or(clefs[k]);
+            }
+        }
+        if let Some(bar) = first_bar(&mut structure) {
+            bar.time = bar.time.or(time).or(Some((4, 4)));
+            let staves = bar.keys.len().max(keys.len());
+            bar.keys.resize(staves, None);
+            for (k, key) in bar.keys.iter_mut().enumerate() {
+                *key = key.or(keys.get(k).copied().flatten()).or(Some(0));
+            }
+            if !bar.clefs.is_empty() || !clefs.is_empty() {
+                bar.clefs.resize(bar.clefs.len().max(clefs.len()), None);
+                for (k, clef) in bar.clefs.iter_mut().enumerate() {
+                    *clef = clef.or(clefs.get(k).copied().flatten());
+                }
+            }
+        }
+        // The choices made: as if they were made in its own pages.
+        let mut before = self.session.clone();
+        for measure in before.parts.iter_mut().flat_map(|p| &mut p.measures) {
+            measure.location = measure.location.and_then(|mut at| {
+                at.page = at.page.checked_sub(page)?;
+                Some(at)
+            });
+        }
+        let mut rest = Doc {
+            inputs: self.inputs.clone(),
+            raw,
+            structure,
+            bars_checked: self.bars_checked,
+            session: before,
+            pages,
+            sizes,
+            instrument_picked: false,
+            place: None,
+            stale: true,
+            first_page: Some(self.first_page.unwrap_or(0) + page),
+        };
+        rest.refresh();
+        // Played on something else, most likely.
+        rest.session.instrument = None;
+        self.first_page = self.first_page.or(Some(0));
+        self.stale = true;
+        self.refresh();
+        Ok(rest)
     }
 
     fn refresh_from_bars(&mut self) {

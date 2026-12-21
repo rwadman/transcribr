@@ -1426,3 +1426,29 @@ dialog p {
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* Where a part of its own starts, in a file of several parts. */
+.page-split {
+  position: absolute;
+  top: 4px;
+  left: 8px;
+  padding: 3px 8px;
+  font-size: 12px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.page:hover .page-split,
+.page-split:focus-visible {
+  opacity: 1;
+}
+
+.page-split:hover {
+  color: var(--accent);
+  border-color: currentColor;
+}
