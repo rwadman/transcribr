@@ -249,12 +249,13 @@ pub fn reading_musicxml(
 ) -> Option<String> {
     let m = session.parts.get(part)?.measures.get(measure)?;
     let reading = m.readings.get(reading)?.clone();
-    Some(snippet(session, part, measure, reading).musicxml)
+    Some(snippet(session, part, measure, reading, false).musicxml)
 }
 
 /// [`reading_musicxml`] for a reading written by hand, which isn't in
 /// the session yet: an error if it doesn't fit the measure or can't be
-/// written.
+/// written. A tie into it from the measure before is shown by writing
+/// that measure first.
 pub fn draft_musicxml(
     session: &Session,
     part: usize,
@@ -274,7 +275,7 @@ pub fn draft_musicxml(
         error,
     };
     m.check(reading).map_err(invalid)?;
-    let written = snippet(session, part, measure, reading.clone());
+    let written = snippet(session, part, measure, reading.clone(), true);
     if written.fell_back_to_skeleton {
         return Err(invalid(ReadingError::Unwritable));
     }
@@ -294,38 +295,75 @@ pub fn edit(
 }
 
 /// `part`'s measure `measure` (which must exist) alone, as `reading`
-/// would write it.
+/// would write it. With `tied_in`, a tie from the measure before that
+/// lands in it is shown too, by writing that measure first.
 fn snippet(
     session: &Session,
     part: usize,
     measure: usize,
     reading: Reading,
+    tied_in: bool,
 ) -> transcribr_musicxml::Verified {
     let source = &session.parts[part];
-    let mut in_force = Attributes::default();
-    for earlier in &source.measures[..=measure] {
-        let a = earlier.attributes;
-        in_force.clef = a.clef.or(in_force.clef);
-        in_force.key = a.key.or(in_force.key);
-        in_force.time = a.time.or(in_force.time);
-    }
-    let mut one = source.measures[measure].clone();
-    one.attributes = in_force;
-    one.new_system = false;
-    one.count = 1;
-    one.multi_rest = false;
-    one.readings = vec![reading];
-    one.chosen = 0;
-    // Shown as a candidate, not as something to review.
-    one.reviewed = true;
-    let snippet = Session {
-        parts: vec![transcribr_sanitize::SessionPart {
-            name: String::new(),
-            measures: vec![one],
-        }],
-        instrument: None,
+    let in_force = |at: usize| {
+        let mut a = Attributes::default();
+        for earlier in &source.measures[..=at] {
+            let e = earlier.attributes;
+            a.clef = e.clef.or(a.clef);
+            a.key = e.key.or(a.key);
+            a.time = e.time.or(a.time);
+        }
+        a
     };
-    transcribr_musicxml::write_verified(&snippet.score())
+    let alone = |at: usize, reading: Reading, attributes: Attributes| {
+        let mut one = source.measures[at].clone();
+        one.attributes = attributes;
+        one.new_system = false;
+        one.count = 1;
+        one.multi_rest = false;
+        one.readings = vec![reading];
+        one.chosen = 0;
+        one.same_as = None;
+        // Shown as a candidate, not as something to review.
+        one.reviewed = true;
+        one
+    };
+    let score = |measures| {
+        Session {
+            parts: vec![transcribr_sanitize::SessionPart {
+                name: String::new(),
+                measures,
+            }],
+            instrument: None,
+        }
+        .score()
+    };
+    if tied_in && measure > 0 {
+        let before = alone(
+            measure - 1,
+            source.reading(measure - 1).clone(),
+            in_force(measure - 1),
+        );
+        let this = alone(
+            measure,
+            reading.clone(),
+            source.measures[measure].attributes,
+        );
+        let both = score(vec![before, this]);
+        let lands = both.parts()[0].measures()[1].voices().iter().any(|v| {
+            v.events().first().is_some_and(|e| match e {
+                transcribr_ir::Event::Chord { notes, .. } => {
+                    notes.iter().any(|h| h.tie_stop.is_some())
+                }
+                transcribr_ir::Event::Rest { .. } => false,
+            })
+        });
+        let written = transcribr_musicxml::write_verified(&both);
+        if lands && !written.fell_back_to_skeleton {
+            return written;
+        }
+    }
+    transcribr_musicxml::write_verified(&score(vec![alone(measure, reading, in_force(measure))]))
 }
 
 #[cfg(test)]
@@ -478,6 +516,36 @@ mod tests {
         let index = edit(&mut session, 0, 0, reading).unwrap();
         let xml = reading_musicxml(&session, 0, 0, index).unwrap();
         assert!(!xml.contains("<voice>2</voice>"), "{xml}");
+    }
+
+    #[test]
+    fn a_draft_shows_a_tie_into_it_with_the_measure_before() {
+        use transcribr_sanitize::{Fraction, ReadingEvent};
+        let session = Session::from_pages(&[page()]);
+        let Some(ReadingEvent::Notes { pitches, tied, .. }) =
+            session.parts[0].reading(0).voices[0].events.last().cloned()
+        else {
+            panic!("the first measure ends with a note");
+        };
+        assert!(!tied.is_empty());
+        let half = |pitches| ReadingEvent::Notes {
+            duration: Fraction { num: 1, den: 2 },
+            pitches,
+            tied: Vec::new(),
+            slash: false,
+            cross: false,
+        };
+        let mut reading = session.parts[0].measures[1].readings[0].clone();
+        reading.voices[0].events = vec![half(pitches.clone()), half(pitches)];
+        reading.voices[0].tuplets.clear();
+        let xml = draft_musicxml(&session, 0, 1, &reading).unwrap();
+        assert_eq!(xml.matches("<measure ").count(), 2, "{xml}");
+        assert!(xml.contains(r#"<tied type="stop"/>"#), "{xml}");
+
+        // Where nothing is tied in, the measure alone.
+        let reading = session.parts[0].measures[2].readings[0].clone();
+        let xml = draft_musicxml(&session, 0, 2, &reading).unwrap();
+        assert_eq!(xml.matches("<measure ").count(), 1, "{xml}");
     }
 
     #[test]

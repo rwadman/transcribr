@@ -162,6 +162,8 @@ const FLATS = ["C", "D", "D", "E", "E", "F", "G", "G", "A", "A", "B", "B"];
 const diatonic = (p: Pitch) => p.octave * 7 + STEPS.indexOf(p.step);
 const midi = (p: Pitch) => p.octave * 12 + SEMITONES[STEPS.indexOf(p.step)] + p.alter;
 const samePitch = (a: Pitch, b: Pitch) => midi(a) === midi(b) && a.step === b.step;
+/// On the same staff line, whatever the accidental.
+const sameLine = (a: Pitch, b: Pitch) => a.step === b.step && a.octave === b.octave;
 
 /// The alteration `key` (sharps positive, flats negative) gives `step`.
 function inKey(step: string, key: number): number {
@@ -189,11 +191,14 @@ export class Draft {
 
   /// `reading` as notes; a measure rest becomes rests filling `length`.
   /// New notes with no neighbour get `pitch`; typed ones are in `key`.
+  /// `tiedFrom` is what each voice of the measure before ties on into
+  /// this one.
   constructor(
     reading: Reading,
     private length: Fraction,
     private pitch: Pitch,
     private key = 0,
+    private tiedFrom: Pitch[][] = [],
   ) {
     this.voices = reading.voices.map((voice) => {
       const ids = voice.tuplets.map((t) => this.addTuplet({ actual: t.actual, normal: t.normal }));
@@ -225,6 +230,18 @@ export class Draft {
 
   get atEnd(): boolean {
     return this.selected === this.notes.length;
+  }
+
+  /// The pitches of the voice's first note tied in from the measure
+  /// before: as on the Rust side, a voice ties into the same voice, or
+  /// the first if there are fewer here, on the same line and octave.
+  tiedIn(): Pitch[] {
+    const first = this.notes[0];
+    if (!first || first.rest) return [];
+    return this.tiedFrom
+      .filter((_, v) => (v < this.voices.length ? v : 0) === this.voice)
+      .flat()
+      .filter((p) => first.pitches.some((q) => sameLine(p, q)));
   }
 
   ratio(note: Note): Ratio {
@@ -387,7 +404,7 @@ export class Draft {
   write(step: string) {
     const n = this.note;
     const from = this.pitchedBefore(this.selected)?.pitches[0] ?? (n && !n.rest ? n.pitches[0] : undefined) ?? this.pitch;
-    const pitch = this.typed(step, from, false);
+    const pitch = this.carried(this.typed(step, from, false), this.selected);
     if (!n) {
       this.notes.push({ rest: false, ...this.next, pitches: [pitch], tied: [], slash: false, tuplet: null });
       this.selected = this.notes.length;
@@ -407,7 +424,7 @@ export class Draft {
       return;
     }
     const top = n.pitches.reduce((a, b) => (diatonic(b) > diatonic(a) ? b : a));
-    const pitch = this.typed(step, top, true);
+    const pitch = this.carried(this.typed(step, top, true), this.notes.indexOf(n));
     if (n.pitches.some((p) => samePitch(p, pitch))) return;
     this.repitch(n, [...n.pitches, pitch].sort((a, b) => midi(a) - midi(b)));
   }
@@ -436,6 +453,16 @@ export class Draft {
     const f = diatonic(from);
     const octave = above ? Math.floor((f - s) / 7) + 1 : Math.round((f - s) / 7);
     return { step, alter: inKey(step, this.key), octave };
+  }
+
+  /// `pitch`, or for the voice's first note, the pitch on its line tied
+  /// in from the measure before: a tie carries its accidental over the
+  /// barline.
+  private carried(pitch: Pitch, index: number): Pitch {
+    if (index !== 0) return pitch;
+    const into = this.tiedFrom.filter((_, v) => (v < this.voices.length ? v : 0) === this.voice).flat();
+    const tied = into.find((p) => sameLine(p, pitch));
+    return tied ? { ...pitch, alter: tied.alter } : pitch;
   }
 
   /// The nearest note before `index` with pitches.

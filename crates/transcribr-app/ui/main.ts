@@ -12,6 +12,7 @@ import {
   glyph,
   MAX_VOICES,
   middleLine,
+  Pitch,
   pitchName,
   Reading,
   ReadingError,
@@ -1186,7 +1187,17 @@ function openEditor() {
     clef = earlier.attributes.clef ?? clef;
     key = earlier.attributes.key ?? key;
   }
-  draft = new Draft(structuredClone(m.readings[m.chosen]), m.length, middleLine(clef), key);
+  // What the measure before ties on into this one, voice by voice.
+  let tiedFrom: Pitch[][] = [];
+  if (i > 0) {
+    const before = doc!.session.parts[p].measures[sourceOf([p, i - 1])];
+    const reading = before.readings[before.chosen] ?? before.readings[0];
+    tiedFrom = (reading?.voices ?? []).map((v) => {
+      const last = v.events[v.events.length - 1];
+      return last?.kind === "notes" ? last.tied : [];
+    });
+  }
+  draft = new Draft(structuredClone(m.readings[m.chosen]), m.length, middleLine(clef), key, tiedFrom);
   $("choose").hidden = true;
   $("editor").hidden = false;
   $("draft-notation").replaceChildren();
@@ -1227,7 +1238,10 @@ function renderEditor() {
       className: `chip${i === d.selected ? " selected" : ""}${n.rest ? " rest" : ""}`,
       title: `${n.dots ? ["", "dotted ", "double-dotted "][n.dots] : ""}${VALUES[n.value]}${n.rest ? " rest" : ""}`,
     });
-    chip.innerHTML = glyph(n.rest, n.value, n.dots) + (n.tied.length ? `<span class="tie">‿</span>` : "");
+    chip.innerHTML =
+      (i === 0 && d.tiedIn().length ? `<span class="tie in" title="Tied from the bar before">‿</span>` : "") +
+      glyph(n.rest, n.value, n.dots) +
+      (n.tied.length ? `<span class="tie">‿</span>` : "");
     if (!n.rest && !n.slash) chip.append(el("span", { className: "pitch" }, n.pitches.map(pitchName).join(" ")));
     chip.addEventListener("click", () => edit(() => d.select(i)));
     if (n.tuplet === null) {
@@ -1281,6 +1295,9 @@ async function checkDraft() {
     fit.textContent = "Adds up ✓";
     fit.className = "fit ok";
     music.innerHTML = svg;
+    // A tie into the measure is drawn from the one before, which is
+    // there only for that.
+    if (xml.split("<measure ").length > 2) music.querySelector("g.measure")?.classList.add("before");
     music.classList.remove("stale");
     use.disabled = false;
   } catch (e) {

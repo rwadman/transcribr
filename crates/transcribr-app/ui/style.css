@@ -900,6 +900,10 @@ main {
   align-self: flex-end;
 }
 
+.chip .tie.in {
+  margin: 0 1px 0 0;
+}
+
 /* A tuplet: its notes under a bracket with its number. */
 .tuplet {
   position: relative;
@@ -966,6 +970,12 @@ main {
 }
 
 .notation.stale {
+  opacity: 0.35;
+}
+
+/* The measure before, shown for the tie into this one: faded, all but
+   the tie. */
+.notation .before > :not(.tie) {
   opacity: 0.35;
 }
 
