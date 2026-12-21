@@ -189,8 +189,9 @@ folder.
 
 ## Using it
 
-Open the app and drop in a PDF or an image. "Save progress" keeps unfinished
-work in a `.transcribr` file, which you can open later to go on. From the
+Open the app and drop in a PDF or an image, or a PDF for each part of a piece
+to make one score of them. "Save progress" keeps unfinished work in a
+`.transcribr` file, which you can open later to go on. From the
 command line:
 
 ```bash

@@ -1,0 +1,473 @@
+//! Work in progress as a file (`.transcribr`), to go on with later: a
+//! zip of `work.json` and the page images. It holds everything the open
+//! score does, so the sheets it came from aren't needed again, and
+//! nothing is recognized anew.
+//!
+//! Work on one part is written as before there could be several, so that
+//! older versions of the app can still open it.
+
+use std::fs::File;
+use std::io::{Read, Seek, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use transcribr_sanitize::{RawPage, Session, Structure};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
+
+use crate::doc::{Doc, PageSize};
+use crate::project::Project;
+
+pub const EXTENSION: &str = "transcribr";
+
+/// The version of a file with one part, and with several. Raised when an
+/// older app could no longer make sense of the file.
+const ONE_PART: u32 = 1;
+const PARTS: u32 = 2;
+
+/// The review step someone was at, and what they had selected there:
+/// (line, bar) in the bars step, (part, measure) in the notes step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    pub step: Step,
+    pub selected: Option<(usize, usize)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    Bars,
+    Notes,
+}
+
+/// One part: all of `work.json`, but for the version, if it is the only
+/// one.
+#[derive(Serialize, Deserialize)]
+struct Part {
+    inputs: Vec<PathBuf>,
+    pages: Vec<PageSize>,
+    raw: Vec<RawPage>,
+    structure: Structure,
+    bars_checked: bool,
+    session: Session,
+    instrument_picked: bool,
+    place: Option<Place>,
+    /// Whether the bars have changed since the session was built from
+    /// them. Older versions of the app don't say.
+    #[serde(default)]
+    stale: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct OnePart {
+    version: u32,
+    #[serde(flatten)]
+    part: Part,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Parts {
+    version: u32,
+    /// The part being worked on.
+    current: usize,
+    parts: Vec<Part>,
+}
+
+/// Read before the rest, which another version may have changed.
+#[derive(Deserialize)]
+struct Version {
+    version: u32,
+}
+
+/// Whether `path` is saved work rather than a sheet, by its name or, if
+/// it was given another, by being a zip file.
+pub fn is_work(path: &Path) -> bool {
+    let mut magic = [0; 4];
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
+        || File::open(path).is_ok_and(|mut f| f.read_exact(&mut magic).is_ok())
+            && magic == *b"PK\x03\x04"
+}
+
+/// Saves `project` to `path`. An earlier save there stays whole until the
+/// new one is.
+pub fn save(project: &Project, path: &Path) -> Result<(), String> {
+    let error = |e: String| format!("couldn't save {}: {e}", path.display());
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".part");
+    let part = path.with_file_name(name);
+    let written = File::create(&part)
+        .map_err(|e| e.to_string())
+        .and_then(|file| write(project, file))
+        .and_then(|file| file.sync_all().map_err(|e| e.to_string()))
+        .and_then(|()| std::fs::rename(&part, path).map_err(|e| e.to_string()));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written.map_err(error)
+}
+
+fn write<W: Write + Seek>(project: &Project, to: W) -> Result<W, String> {
+    let mut parts: Vec<Part> = project.docs().iter().map(Part::of).collect();
+    let several = parts.len() > 1;
+    let json = if several {
+        serde_json::to_vec(&Parts {
+            version: PARTS,
+            current: project.current_index(),
+            parts,
+        })
+    } else {
+        let part = parts.pop().ok_or("there is nothing to save")?;
+        serde_json::to_vec(&OnePart {
+            version: ONE_PART,
+            part,
+        })
+    }
+    .map_err(|e| e.to_string())?;
+    let mut zip = ZipWriter::new(to);
+    let options = SimpleFileOptions::default();
+    let deflated = options.compression_method(CompressionMethod::Deflated);
+    zip.start_file("work.json", deflated)
+        .map_err(|e| e.to_string())?;
+    zip.write_all(&json).map_err(|e| e.to_string())?;
+    // A PNG is compressed already.
+    let stored = options.compression_method(CompressionMethod::Stored);
+    for (p, doc) in project.docs().iter().enumerate() {
+        for (i, png) in doc.pages.iter().enumerate() {
+            zip.start_file(page_name(several.then_some(p), i), stored)
+                .map_err(|e| e.to_string())?;
+            zip.write_all(png).map_err(|e| e.to_string())?;
+        }
+    }
+    zip.finish().map_err(|e| e.to_string())
+}
+
+/// Opens work saved at `path`.
+pub fn load(path: &Path) -> Result<Project, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let mut project = read(file)?;
+    project.file = Some(path.to_path_buf());
+    Ok(project)
+}
+
+fn read<R: Read + Seek>(from: R) -> Result<Project, String> {
+    let mut zip = ZipArchive::new(from).map_err(|e| damaged(e.to_string()))?;
+    let mut entry = |name: &str| -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::new();
+        zip.by_name(name)
+            .map_err(|e| damaged(format!("{name}: {e}")))?
+            .read_to_end(&mut bytes)
+            .map_err(|e| damaged(format!("{name}: {e}")))?;
+        Ok(bytes)
+    };
+    let json = entry("work.json")?;
+    let Version { version } = serde_json::from_slice(&json).map_err(|e| damaged(e.to_string()))?;
+    if version > PARTS {
+        return Err("it was saved by a newer version of transcribr".into());
+    }
+    if version < PARTS {
+        let part: Part = serde_json::from_slice(&json).map_err(|e| damaged(e.to_string()))?;
+        let doc = part.into_doc(|i| entry(&page_name(None, i)))?;
+        return Ok(Project::new(vec![doc], 0));
+    }
+    let work: Parts = serde_json::from_slice(&json).map_err(|e| damaged(e.to_string()))?;
+    if work.parts.is_empty() {
+        return Err(damaged("it has no parts".into()));
+    }
+    let docs = work
+        .parts
+        .into_iter()
+        .enumerate()
+        .map(|(p, part)| part.into_doc(|i| entry(&page_name(Some(p), i))))
+        .collect::<Result<_, _>>()?;
+    Ok(Project::new(docs, work.current))
+}
+
+fn damaged(e: String) -> String {
+    format!("it isn't work saved by transcribr, or is damaged ({e})")
+}
+
+impl Part {
+    fn of(doc: &Doc) -> Part {
+        Part {
+            inputs: doc.inputs.clone(),
+            pages: doc.sizes.clone(),
+            raw: doc.raw.clone(),
+            structure: doc.structure.clone(),
+            bars_checked: doc.bars_checked,
+            session: doc.session.clone(),
+            instrument_picked: doc.instrument_picked,
+            place: doc.place,
+            stale: Some(doc.stale),
+        }
+    }
+
+    /// The part again, with each of its pages from `page`.
+    fn into_doc(self, page: impl FnMut(usize) -> Result<Vec<u8>, String>) -> Result<Doc, String> {
+        let count = self.pages.len();
+        let measures = self.session.parts.iter().flat_map(|p| &p.measures);
+        if count == 0
+            || self.raw.len() != count
+            || self.structure.systems.iter().any(|s| s.page >= count)
+            || measures.flat_map(|m| m.location).any(|l| l.page >= count)
+        {
+            return Err(damaged("its pages don't match its music".into()));
+        }
+        // Saved in the bars step, they may have been half checked.
+        let in_bars = self.place.is_some_and(|p| p.step == Step::Bars);
+        Ok(Doc {
+            inputs: self.inputs,
+            raw: self.raw,
+            structure: self.structure,
+            bars_checked: self.bars_checked,
+            session: self.session,
+            pages: (0..count).map(page).collect::<Result<_, _>>()?,
+            sizes: self.pages,
+            instrument_picked: self.instrument_picked,
+            place: self.place,
+            stale: self.stale.unwrap_or(in_bars),
+        })
+    }
+}
+
+/// Where page `index` is, of part `part` if there are several.
+fn page_name(part: Option<usize>, index: usize) -> String {
+    let page = format!("pages/{}.png", index + 1);
+    match part {
+        Some(part) => format!("parts/{}/{page}", part + 1),
+        None => page,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use transcribr_sanitize::{
+        Fraction, Marking, MarkingKind, RawEvent, RawEventKind, RawHead, RawMeasure, RawStaff,
+        RawSystem,
+    };
+
+    /// Two bars of four quarters, with costs that aren't round numbers,
+    /// placed on one page.
+    fn doc() -> Doc {
+        let bar = |i: u32| RawMeasure {
+            bounds: Some(transcribr_sanitize::Bounds {
+                x0: 100 * i,
+                y0: 20,
+                x1: 100 * i + 99,
+                y1: 60,
+            }),
+            uncertain: true,
+            events: (0..4)
+                .map(|n| RawEvent {
+                    kind: RawEventKind::Notes(vec![RawHead::plain(n + i as i32)]),
+                    durations: vec![
+                        (transcribr_ir::Rational::new(1, 4), 0.1 + 0.2 / 3.0),
+                        (transcribr_ir::Rational::new(1, 8), 1.0 / 3.0),
+                    ],
+                    tuplet: None,
+                    voice: None,
+                    x: 100 * i + 10 + 20 * n as u32,
+                })
+                .collect(),
+            ..RawMeasure::default()
+        };
+        let raw = vec![RawPage {
+            systems: vec![RawSystem {
+                staves: vec![RawStaff {
+                    measures: vec![bar(0), bar(1)],
+                }],
+            }],
+        }];
+        Doc {
+            inputs: vec![PathBuf::from("/x/All of Me - Tenor Saxophone.pdf")],
+            structure: Structure::of(&raw),
+            bars_checked: false,
+            session: Session::from_pages(&raw),
+            raw,
+            pages: vec![b"\x89PNG page".to_vec()],
+            sizes: vec![PageSize {
+                width: 200,
+                height: 100,
+            }],
+            instrument_picked: false,
+            place: None,
+            stale: false,
+        }
+    }
+
+    /// An "f" set by hand at the start of a bar.
+    fn forte() -> Marking {
+        Marking {
+            offset: Fraction { num: 0, den: 1 },
+            below: true,
+            kind: MarkingKind::Dynamic { text: "f".into() },
+        }
+    }
+
+    fn one(doc: Doc) -> Project {
+        Project::new(vec![doc], 0)
+    }
+
+    fn saved(project: &Project) -> Vec<u8> {
+        write(project, Cursor::new(Vec::new()))
+            .unwrap()
+            .into_inner()
+    }
+
+    fn json(file: &[u8]) -> serde_json::Value {
+        let mut zip = ZipArchive::new(Cursor::new(file)).unwrap();
+        let entry = zip.by_name("work.json").unwrap();
+        serde_json::from_reader(entry).unwrap()
+    }
+
+    /// A project file with this `work.json` and one page.
+    fn with_json(json: &str) -> Cursor<Vec<u8>> {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in [("work.json", json.as_bytes()), ("pages/1.png", b"")] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        let mut file = zip.finish().unwrap();
+        file.set_position(0);
+        file
+    }
+
+    #[test]
+    fn saved_work_opens_as_it_was() {
+        let mut before = doc();
+        before.set_instrument(Some("alto sax")).unwrap();
+        before.choose(0, 1, 1).unwrap();
+        before.set_markings(0, 1, &[forte()]).unwrap();
+        before.place = Some(Place {
+            step: Step::Notes,
+            selected: Some((0, 1)),
+        });
+        let mut before = one(before);
+        let mut after = read(Cursor::new(saved(&before))).unwrap();
+        assert_eq!(
+            serde_json::to_string(&after.current().opened()).unwrap(),
+            serde_json::to_string(&before.current().opened()).unwrap()
+        );
+        assert_eq!(after.current().pages, before.current().pages);
+        assert_eq!(
+            after.write().unwrap().musicxml,
+            before.write().unwrap().musicxml
+        );
+    }
+
+    #[test]
+    fn several_parts_open_as_they_were() {
+        let mut bass = doc();
+        bass.inputs = vec![PathBuf::from("/x/All of Me - Bass.pdf")];
+        bass.pages = vec![b"\x89PNG bass".to_vec()];
+        bass.choose(0, 0, 1).unwrap();
+        bass.set_markings(0, 1, &[forte()]).unwrap();
+        bass.place = Some(Place {
+            step: Step::Bars,
+            selected: Some((0, 1)),
+        });
+        let mut structure = bass.structure.clone();
+        structure.systems[0].bars.pop();
+        assert!(bass.keep_bars(structure));
+        let mut before = Project::new(vec![doc(), bass], 1);
+        let file = saved(&before);
+        // An older app says it's too new, rather than damaged.
+        assert_eq!(json(&file)["version"], 2);
+        let mut after = read(Cursor::new(file)).unwrap();
+        assert_eq!(
+            serde_json::to_string(&after.view()).unwrap(),
+            serde_json::to_string(&before.view()).unwrap()
+        );
+        for part in 0..2 {
+            let (a, b) = (after.part(part).unwrap(), before.part(part).unwrap());
+            assert_eq!(a.pages, b.pages);
+            assert_eq!(
+                serde_json::to_string(&a.opened()).unwrap(),
+                serde_json::to_string(&b.opened()).unwrap()
+            );
+        }
+        assert_eq!(
+            after.write().unwrap().musicxml,
+            before.write().unwrap().musicxml
+        );
+    }
+
+    #[test]
+    fn work_saved_before_there_were_parts_opens() {
+        // Half checked bars, which such a file doesn't point out.
+        let mut before = doc();
+        before.structure.systems[0].bars.pop();
+        before.place = Some(Place {
+            step: Step::Bars,
+            selected: None,
+        });
+        let mut work = json(&saved(&one(before)));
+        assert_eq!(work["version"], 1);
+        work.as_object_mut().unwrap().remove("stale").unwrap();
+        let mut after = read(with_json(&work.to_string())).unwrap();
+        assert_eq!(after.docs().len(), 1);
+        // The score has the bars as they were left.
+        let score = after.write().unwrap().musicxml;
+        assert_eq!(score.matches("<measure ").count(), 1);
+    }
+
+    #[test]
+    fn the_bars_can_still_be_corrected_without_losing_choices() {
+        let mut before = doc();
+        before.set_structure(before.structure.clone());
+        before.choose(0, 1, 1).unwrap();
+        before.set_markings(0, 1, &[forte()]).unwrap();
+        let mut after = read(Cursor::new(saved(&one(before)))).unwrap();
+        let after = after.current();
+        let mut structure = after.structure.clone();
+        structure.systems[0].bars[0].x1 -= 5;
+        after.set_structure(structure);
+        let kept = &after.session.parts[0].measures[1];
+        assert!(kept.reviewed);
+        assert_eq!(kept.chosen, 1);
+        assert_eq!(after.session.markings(0, 1).unwrap().markings, [forte()]);
+    }
+
+    #[test]
+    fn saving_replaces_the_earlier_save_and_leaves_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("transcribr-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("work.transcribr");
+        let mut work = one(doc());
+        save(&work, &path).unwrap();
+        work.current().choose(0, 0, 1).unwrap();
+        save(&work, &path).unwrap();
+        let mut loaded = load(&path).unwrap();
+        assert_eq!(loaded.current().session, work.current().session);
+        assert_eq!(loaded.file.as_deref(), Some(path.as_path()));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        // Recognized for what it is under another name; a PDF isn't it.
+        let renamed = dir.join("work.zip");
+        std::fs::rename(&path, &renamed).unwrap();
+        assert!(is_work(&renamed));
+        let pdf = dir.join("sheet.pdf");
+        std::fs::write(&pdf, b"%PDF-1.7").unwrap();
+        assert!(!is_work(&pdf));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn files_that_cannot_be_used_are_refused() {
+        let error = |file| read(file).err().unwrap();
+        assert!(error(Cursor::new(b"nonsense".to_vec())).contains("damaged"));
+        assert!(error(with_json("{}")).contains("damaged"));
+        assert!(error(with_json(r#"{"version": 3}"#)).contains("newer version"));
+        let none = r#"{"version": 2, "current": 0, "parts": []}"#;
+        assert!(error(with_json(none)).contains("damaged"));
+
+        let mut misplaced = doc();
+        misplaced.structure.systems[0].page = 7;
+        assert!(error(Cursor::new(saved(&one(misplaced)))).contains("damaged"));
+        let mut cut = saved(&one(doc()));
+        cut.truncate(cut.len() / 2);
+        assert!(error(Cursor::new(cut)).contains("damaged"));
+    }
+}

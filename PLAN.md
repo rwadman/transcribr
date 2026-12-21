@@ -171,6 +171,27 @@ This fixes "eighths read as quarters" even when one flag was missed, because
 the measure won't add up otherwise. It also feeds the "?" markers with a real
 confidence instead of a fixed rule.
 
+### Merging parts into a score
+
+`transcribr --merge "Tundra - Alto.mscz" "Tundra - Bass.musicxml" -o Tundra.mscz`
+puts part files together, in the order given. It takes and writes `.musicxml`,
+`.mxl` and, through MuseScore, `.mscz`. The files are merged as MusicXML
+documents (`transcribr_musicxml::merge`), not through the IR, so what a person
+has added in MuseScore (lyrics, articulations) stays.
+
+Bars line up by counting. What the whole score shares (repeats, endings, time
+signatures, rehearsal and tempo marks) is taken from what most parts have, so
+one misread part doesn't spoil the rest. The result always opens; where the
+parts disagree, a warning names the part and the bar.
+
+The app does the same from the sheets themselves: several PDFs opened together
+(or added later) are the parts of one score, each checked on its own; images
+opened together are the pages of one part. While a part's bars are checked, they
+are compared with the other parts' (`transcribr_pipeline::compare`): the number
+of bars, time signatures, repeats, and the key as it sounds. Where at least as
+many parts say something else, the bar is marked, with what the others have.
+This finds misread keys and bar counts, not misread notes.
+
 ## 4. Project structure (Cargo workspace)
 
 ```text
@@ -185,15 +206,17 @@ crates/
   transcribr-omr/       Staff detection, layout, classical symbol detection,
                         Recognizer trait, ONNX engine behind a feature flag.
   transcribr-pipeline/  The run shared by CLI and app: recognize pages,
-                        open a session, write verified output, instruments.
+                        open a session, write verified output, instruments,
+                        compare and merge parts, MuseScore.
   transcribr-cli/       `transcribr in.pdf -o out.musicxml [--mxl] [--debug-dir]`;
                         headless. `--review` hands the input to the app.
+                        `--merge` makes one score of several part files.
   transcribr-app/       The main product: a Tauri v2 desktop app (its own
                         Cargo workspace; plain TypeScript UI, Verovio for
-                        notation). Drop a PDF, check the flagged measures by
-                        picking among their readings, export or open in
-                        MuseScore. Work in progress saves to a
-                        `.transcribr` file.
+                        notation). Drop a PDF, or one for each part, check the
+                        flagged measures by picking among their readings,
+                        export one score or open it in MuseScore. Work in
+                        progress saves to a `.transcribr` file.
 ```
 
 Main crates: `image`, `imageproc`, `lopdf`, `pdfium-render`, `quick-xml`,

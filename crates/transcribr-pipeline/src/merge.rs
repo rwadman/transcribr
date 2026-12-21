@@ -1,0 +1,208 @@
+//! Merging score files into one: reading each kind of file, merging them
+//! ([`transcribr_musicxml::merge`]) and writing the kind asked for.
+//! MuseScore's own files go through MuseScore, which must be installed.
+
+use std::path::{Path, PathBuf};
+
+use transcribr_musicxml::{MergeInput, Merged};
+
+use crate::musescore;
+
+/// File types that can be merged.
+pub const INPUT_TYPES: &[&str] = &["mscz", "mscx", "musicxml", "xml", "mxl"];
+
+fn extension(path: &Path) -> String {
+    path.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
+}
+
+fn is_musescore(path: &Path) -> bool {
+    matches!(extension(path).as_str(), "mscz" | "mscx")
+}
+
+/// An error if `output` is one of the files to merge: it would be lost,
+/// and with `*.mscz` as inputs it is likely the score merged last time.
+pub fn check_output(inputs: &[PathBuf], output: &Path) -> Result<(), String> {
+    let Ok(there) = output.canonicalize() else {
+        return Ok(());
+    };
+    match inputs
+        .iter()
+        .find(|i| i.canonicalize().is_ok_and(|i| i == there))
+    {
+        Some(input) => Err(format!(
+            "{} is both a file to merge and the output; choose another output",
+            input.display()
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Merges `inputs` into one score, its parts in the order given.
+pub fn merge(inputs: &[PathBuf]) -> Result<Merged, String> {
+    if let Some(other) = inputs
+        .iter()
+        .find(|i| !INPUT_TYPES.contains(&extension(i).as_str()))
+    {
+        return Err(format!(
+            "{}: can't merge this kind of file (only {})",
+            other.display(),
+            INPUT_TYPES.join(", ")
+        ));
+    }
+    let scratch = Scratch::new()?;
+    // MuseScore takes seconds to start: convert all its files in one go.
+    let mut readable = Vec::new();
+    let mut jobs = Vec::new();
+    for (index, input) in inputs.iter().enumerate() {
+        if is_musescore(input) {
+            if !input.is_file() {
+                return Err(format!("{}: no such file", input.display()));
+            }
+            let converted = scratch.0.join(format!("{index}.musicxml"));
+            jobs.push((input.clone(), converted.clone()));
+            readable.push(converted);
+        } else {
+            readable.push(input.clone());
+        }
+    }
+    musescore::convert(&jobs, &scratch.0)?;
+
+    let mut scores = Vec::new();
+    for (input, readable) in inputs.iter().zip(&readable) {
+        let failed = |e: String| format!("{}: {e}", input.display());
+        let mut bytes = std::fs::read(readable).map_err(|e| failed(e.to_string()))?;
+        if extension(readable) == "mxl" {
+            bytes = transcribr_musicxml::read_mxl(&bytes).map_err(|e| failed(e.to_string()))?;
+        }
+        scores.push(MergeInput {
+            name: input
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            musicxml: text(&bytes).ok_or_else(|| failed("unknown text encoding".into()))?,
+        });
+    }
+    transcribr_musicxml::merge(&scores).map_err(|e| e.to_string())
+}
+
+/// Writes merged MusicXML to `output`: as a MuseScore file, compressed
+/// or plain, by its extension (or compressed if `mxl` is set).
+pub fn save(musicxml: &str, output: &Path, mxl: bool) -> Result<(), String> {
+    let failed = |e: String| format!("{}: {e}", output.display());
+    if is_musescore(output) {
+        let scratch = Scratch::new()?;
+        let plain = scratch.0.join("merged.musicxml");
+        let made = scratch.0.join(format!("merged-out.{}", extension(output)));
+        std::fs::write(&plain, musicxml).map_err(|e| failed(e.to_string()))?;
+        musescore::convert(&[(plain, made.clone())], &scratch.0)?;
+        // Only a finished file replaces one that's there.
+        std::fs::copy(&made, output).map_err(|e| failed(e.to_string()))?;
+        return Ok(());
+    }
+    let bytes = if mxl || crate::is_mxl(output) {
+        transcribr_musicxml::write_mxl(musicxml).map_err(|e| failed(e.to_string()))?
+    } else {
+        musicxml.as_bytes().to_vec()
+    };
+    std::fs::write(output, bytes).map_err(|e| failed(e.to_string()))
+}
+
+/// UTF-8, or UTF-16 with a byte order mark, as some programs export.
+fn text(bytes: &[u8]) -> Option<String> {
+    let utf16 = |pair: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = bytes[2..]
+            .as_chunks()
+            .0
+            .iter()
+            .map(|&unit| pair(unit))
+            .collect();
+        String::from_utf16(&units).ok()
+    };
+    match bytes {
+        [0xFF, 0xFE, ..] => utf16(u16::from_le_bytes),
+        [0xFE, 0xFF, ..] => utf16(u16::from_be_bytes),
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8(rest.to_vec()).ok(),
+        _ => String::from_utf8(bytes.to_vec()).ok(),
+    }
+}
+
+/// A temporary folder, removed when done with.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Result<Scratch, String> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "transcribr-merge-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        Ok(Scratch(dir))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_part(path: &Path, name: &str) {
+        let score = transcribr_ir::skeleton(
+            &[name.to_string()],
+            4,
+            transcribr_ir::Key::c_major(),
+            transcribr_ir::Time::common(),
+        )
+        .unwrap();
+        std::fs::write(path, crate::write(&score, crate::is_mxl(path)).bytes).unwrap();
+    }
+
+    #[test]
+    fn plain_and_compressed_files_merge() {
+        let dir = Scratch::new().unwrap();
+        let (flute, bass) = (dir.0.join("a.mxl"), dir.0.join("b.musicxml"));
+        write_part(&flute, "Flute");
+        write_part(&bass, "Bass");
+        let merged = merge(&[flute, bass]).unwrap();
+        assert_eq!(merged.parts, ["Flute", "Bass"]);
+        let out = dir.0.join("out.mxl");
+        save(&merged.musicxml, &out, false).unwrap();
+        assert_eq!(merge(&[out]).unwrap().parts, ["Flute", "Bass"]);
+    }
+
+    #[test]
+    fn an_input_is_not_overwritten() {
+        let dir = Scratch::new().unwrap();
+        let (bass, new) = (dir.0.join("b.musicxml"), dir.0.join("new.musicxml"));
+        write_part(&bass, "Bass");
+        assert!(check_output(std::slice::from_ref(&bass), &dir.0.join("./b.musicxml")).is_err());
+        assert!(check_output(&[bass], &new).is_ok());
+    }
+
+    #[test]
+    fn other_files_are_refused() {
+        let error = merge(&[PathBuf::from("part.pdf")]).unwrap_err();
+        assert!(error.contains("part.pdf"), "{error}");
+        assert!(merge(&[PathBuf::from("missing.mscz")])
+            .unwrap_err()
+            .contains("no such file"));
+    }
+
+    #[test]
+    fn utf16_text_is_read() {
+        let bytes: Vec<u8> = [0xFFu8, 0xFE]
+            .into_iter()
+            .chain("<a/>".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
+        assert_eq!(text(&bytes).as_deref(), Some("<a/>"));
+    }
+}

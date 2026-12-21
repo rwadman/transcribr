@@ -38,11 +38,13 @@ need a webview. It builds into the main `target/` directory, where
 ## Saved work
 
 "Save progress" (⌘S) writes a `.transcribr` file, which opens like a
-sheet does and goes on where it was left. It is a zip of `work.json`
-(what recognition read, the bars, the review session and the place in it)
-and the page images, so the sheet isn't needed again and nothing is
-recognized anew. A change to those types that an older file can't be read
-with needs a new `VERSION` in `src/project.rs`, and a way to read the old one.
+sheet does and goes on where it was left, with all its parts. It is a zip
+of `work.json` (for each part what recognition read, the bars, the review
+session and the place in it) and the page images, so the sheets aren't
+needed again and nothing is recognized anew. A score of one part is saved
+as version 1, which older versions of the app can open; several parts are
+version 2. A change to those types that an older file can't be read with
+needs a new version in `src/work.rs`, and a way to read the old one.
 
 Closing the window, quitting and opening another sheet ask first if there
 is unsaved work (`src/quit.rs` has why quitting takes more on macOS).

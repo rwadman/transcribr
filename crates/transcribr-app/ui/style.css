@@ -16,6 +16,9 @@
   --current: #2f6fe0;
   --current-fill: rgba(47, 111, 224, 0.12);
   --edge: rgba(90, 96, 112, 0.35);
+  /* Where a part has its bars unlike the other parts. */
+  --differs: #8b5cf6;
+  --differs-fill: rgba(139, 92, 246, 0.12);
   --shadow: 0 1px 2px rgba(20, 24, 40, 0.06), 0 4px 16px rgba(20, 24, 40, 0.06);
   color-scheme: light dark;
 }
@@ -1244,4 +1247,182 @@ button.primary kbd {
   color: inherit;
   border-color: currentColor;
   opacity: 0.7;
+}
+
+/* The parts of the score */
+
+.parts {
+  width: 220px;
+  flex-shrink: 0;
+  overflow: auto;
+  padding: 16px 12px;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.parts h3 {
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin: 0 0 8px 4px;
+}
+
+.parts ol,
+.export-parts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.part {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 7px 10px;
+  text-align: left;
+}
+
+.part-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.part .hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.part.done .hint::before {
+  content: "✓ ";
+  color: var(--done);
+}
+
+.part.current {
+  border-color: var(--current);
+  box-shadow: 0 0 0 1px var(--current);
+}
+
+.part .differs {
+  font-size: 12px;
+  color: var(--differs);
+}
+
+.part-field {
+  display: block;
+  margin: 8px 4px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.part-field select {
+  width: 100%;
+  margin-top: 2px;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 6px;
+}
+
+.part-actions {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 2px 0 6px;
+  font-size: 12px;
+}
+
+.box.bar-box.differs:not(.current),
+.swatch.differs {
+  border: 2px dashed var(--differs);
+}
+
+.box.bar-box.differs:not(.flagged),
+.swatch.differs {
+  background: var(--differs-fill);
+}
+
+.differences {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.differences li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--differs-fill);
+  color: var(--text);
+}
+
+.differences button {
+  flex-shrink: 0;
+  padding: 3px 10px;
+}
+
+.export-parts {
+  margin: 16px 0 0;
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.export-parts .part {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.export-warnings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 22vh;
+  overflow: auto;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.export-warnings li {
+  padding: 3px 0;
+}
+
+.export-warnings .hint {
+  color: var(--muted);
+}
+
+dialog {
+  border: none;
+  border-radius: 14px;
+  padding: 24px;
+  max-width: 460px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+dialog::backdrop {
+  background: rgba(20, 24, 40, 0.35);
+}
+
+dialog p {
+  margin: 0 0 18px;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }

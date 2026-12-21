@@ -12,3 +12,5 @@ transcribr-omr = { path = "../transcribr-omr" }
 transcribr-vector = { path = "../transcribr-vector" }
 transcribr-sanitize = { path = "../transcribr-sanitize" }
 image.workspace = true
+serde.workspace = true
+serde_json.workspace = true

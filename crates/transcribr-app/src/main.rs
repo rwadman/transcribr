@@ -5,24 +5,27 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod doc;
-mod musescore;
 mod project;
 #[cfg(target_os = "macos")]
 mod quit;
+mod work;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use doc::{Doc, Opened};
-use project::Place;
+use project::{Project, ProjectView};
 use serde::Serialize;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, Window, WindowEvent};
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
 };
+use transcribr_pipeline::compare::Disagreement;
+use transcribr_pipeline::musescore;
 use transcribr_sanitize::{BarMarkings, ChoiceError, Marking, Reading, ReadingError, Structure};
+use work::Place;
 
 /// File types the app opens.
 const INPUT_TYPES: &[&str] = &["pdf", "png", "jpg", "jpeg", "tif", "tiff", "bmp"];
@@ -31,21 +34,41 @@ const INPUT_TYPES: &[&str] = &["pdf", "png", "jpg", "jpeg", "tif", "tiff", "bmp"
 struct AppState {
     /// Files given on the command line (`transcribr --review`).
     initial: Vec<PathBuf>,
-    doc: Mutex<Option<Doc>>,
+    project: Mutex<Option<Project>>,
     /// The window has work that isn't saved: ask before closing it.
     unsaved: AtomicBool,
 }
 
 impl AppState {
+    fn with_project<T, E: From<String>>(
+        &self,
+        f: impl FnOnce(&mut Project) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut project = self
+            .project
+            .lock()
+            .map_err(|_| "the app's state is broken".to_string())?;
+        f(project.as_mut().ok_or("no sheet is open".to_string())?)
+    }
+
+    /// The part being worked on.
     fn with_doc<T, E: From<String>>(
         &self,
         f: impl FnOnce(&mut Doc) -> Result<T, E>,
     ) -> Result<T, E> {
-        let mut doc = self
-            .doc
-            .lock()
-            .map_err(|_| "the app's state is broken".to_string())?;
-        f(doc.as_mut().ok_or("no sheet is open".to_string())?)
+        self.with_project(|project| f(project.current()))
+    }
+
+    /// [`AppState::with_doc`], for what changes the score.
+    fn change_doc<T, E: From<String>>(
+        &self,
+        f: impl FnOnce(&mut Doc) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.with_project(|project| {
+            let done = f(project.current())?;
+            project.changed();
+            Ok(done)
+        })
     }
 }
 
@@ -62,7 +85,7 @@ fn initial_files(state: State<'_, AppState>) -> Vec<PathBuf> {
 
 #[tauri::command]
 async fn pick_files(app: AppHandle) -> Option<Vec<PathBuf>> {
-    let types = [INPUT_TYPES, &[project::EXTENSION]].concat();
+    let types = [INPUT_TYPES, &[work::EXTENSION]].concat();
     let picked = app
         .dialog()
         .file()
@@ -72,45 +95,168 @@ async fn pick_files(app: AppHandle) -> Option<Vec<PathBuf>> {
     picked.into_iter().map(|p| p.into_path().ok()).collect()
 }
 
+/// What was opened, and the files that couldn't be, with why.
+#[derive(Serialize)]
+struct OpenedFiles {
+    #[serde(flatten)]
+    opened: Opened,
+    failed: Vec<String>,
+}
+
+/// Reads `paths` (see [`project::group`] for how files make parts) into a
+/// new project, or as more parts of the one open if `add` is set, and
+/// selects the first part read. Saved work opens as it was left; among
+/// other files, or to add, its parts are taken from it.
 #[tauri::command]
 async fn open_files(
     app: AppHandle,
     state: State<'_, AppState>,
     paths: Vec<PathBuf>,
-) -> Result<Opened, String> {
-    if paths.is_empty() {
+    add: bool,
+) -> Result<OpenedFiles, String> {
+    if let ([saved], false) = (&paths[..], add) {
+        if work::is_work(saved) {
+            let path = saved.clone();
+            let mut opened = tauri::async_runtime::spawn_blocking(move || work::load(&path))
+                .await
+                .map_err(|e| e.to_string())??;
+            let first = opened.current().opened();
+            *state
+                .project
+                .lock()
+                .map_err(|_| "the app's state is broken")? = Some(opened);
+            return Ok(OpenedFiles {
+                opened: first,
+                failed: Vec::new(),
+            });
+        }
+    }
+    let groups = project::group(paths);
+    if groups.is_empty() {
         return Err("no file given".into());
     }
-    let inputs = paths.clone();
-    let doc = tauri::async_runtime::spawn_blocking(move || {
-        if inputs.iter().any(|p| project::is_project(p)) {
-            return match &inputs[..] {
-                [saved] => project::load(saved),
-                _ => Err("saved work has to be opened on its own".to_string()),
+    let (docs, failed) = tauri::async_runtime::spawn_blocking(move || {
+        let mut docs = Vec::new();
+        let mut failed = Vec::new();
+        let count = groups.len();
+        for (index, inputs) in groups.into_iter().enumerate() {
+            let name = inputs[0]
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let progress = |what: String| {
+                let message = if count > 1 {
+                    format!("Part {} of {count}, {name}: {what}", index + 1)
+                } else {
+                    what
+                };
+                let _ = app.emit("progress", Progress { message });
             };
+            if work::is_work(&inputs[0]) {
+                match work::load(&inputs[0]) {
+                    Ok(saved) => docs.extend(saved.into_docs()),
+                    Err(e) => failed.push(format!("{name}: {e}")),
+                }
+                continue;
+            }
+            progress("finding staves, bars and notes".to_string());
+            let recognized = transcribr_pipeline::recognize(&inputs, |page, _| {
+                progress(format!("read page {}", page + 1));
+            });
+            match recognized {
+                Ok(pages) if !pages.is_empty() => docs.push(Doc::new(inputs, &pages)),
+                Ok(_) => failed.push(format!("{name}: the file has no pages")),
+                Err(e) => failed.push(format!("{name}: {e}")),
+            }
         }
-        let recognized = transcribr_pipeline::recognize(&inputs, |index, _| {
-            let _ = app.emit(
-                "progress",
-                Progress {
-                    message: format!("Read page {}", index + 1),
-                },
-            );
-        })
-        .map_err(|e| e.to_string())?;
-        if recognized.is_empty() {
-            return Err("the file has no pages".to_string());
-        }
-        Ok(Doc::new(inputs, &recognized))
+        (docs, failed)
     })
     .await
-    .map_err(|e| e.to_string())??;
-    let opened = doc.opened();
-    *state.doc.lock().map_err(|_| "the app's state is broken")? = Some(doc);
-    Ok(opened)
+    .map_err(|e| e.to_string())?;
+    if docs.is_empty() {
+        return Err(failed.join("; "));
+    }
+    let mut project = state
+        .project
+        .lock()
+        .map_err(|_| "the app's state is broken")?;
+    let project = match project.as_mut() {
+        Some(open) if add => open,
+        _ => project.insert(Project::default()),
+    };
+    project.add(docs);
+    Ok(OpenedFiles {
+        opened: project.current().opened(),
+        failed,
+    })
 }
 
-/// A page as PNG, sent as raw bytes rather than JSON.
+/// The parts of the score, from the top.
+#[tauri::command]
+fn parts(state: State<'_, AppState>) -> Result<ProjectView, String> {
+    state.with_project(|project| Ok(project.view()))
+}
+
+/// Goes to another part.
+#[tauri::command]
+fn select_part(state: State<'_, AppState>, index: usize) -> Result<Opened, String> {
+    state.with_project(|project| {
+        project.select(index)?;
+        Ok(project.current().opened())
+    })
+}
+
+/// Keeps where someone is in the selected part and, while they check its
+/// bars, those as they are, not finished with.
+#[tauri::command]
+fn keep_part(
+    state: State<'_, AppState>,
+    structure: Option<Structure>,
+    place: Place,
+) -> Result<(), String> {
+    state.with_project(|project| {
+        let doc = project.current();
+        doc.place = Some(place);
+        if structure.is_some_and(|s| doc.keep_bars(s)) {
+            project.changed();
+        }
+        Ok(())
+    })
+}
+
+#[tauri::command]
+fn move_part(state: State<'_, AppState>, from: usize, to: usize) -> Result<ProjectView, String> {
+    state.with_project(|project| {
+        project.move_part(from, to)?;
+        Ok(project.view())
+    })
+}
+
+/// Takes a part out of the score (not the last one).
+#[tauri::command]
+fn remove_part(state: State<'_, AppState>, index: usize) -> Result<ProjectView, String> {
+    state.with_project(|project| {
+        project.remove(index)?;
+        Ok(project.view())
+    })
+}
+
+/// Makes a part more pages of the part above it, which is then selected.
+#[tauri::command]
+fn join_part(state: State<'_, AppState>, index: usize) -> Result<Opened, String> {
+    state.with_project(|project| {
+        project.join(index)?;
+        Ok(project.current().opened())
+    })
+}
+
+/// Where the selected part differs from what the other parts say.
+#[tauri::command]
+fn disagreements(state: State<'_, AppState>) -> Result<Vec<Disagreement>, String> {
+    state.with_project(|project| Ok(project.disagreements()))
+}
+
+/// A page of a part as PNG, sent as raw bytes rather than JSON.
 #[tauri::command]
 fn page_image(state: State<'_, AppState>, index: usize) -> Result<Response, String> {
     state.with_doc(|doc| {
@@ -127,8 +273,7 @@ fn choose(
     measure: usize,
     reading: usize,
 ) -> Result<Vec<(usize, usize)>, String> {
-    state.with_doc(|doc| {
-        doc.saved_is_current = false;
+    state.change_doc(|doc| {
         doc.choose(part, measure, reading)
             .map_err(|e| e.to_string())
     })
@@ -150,7 +295,8 @@ impl From<transcribr_pipeline::Snippet> for Snippet {
     }
 }
 
-/// One measure as a reading would write it, for showing it as notation.
+/// One measure as a reading would write it, as MusicXML, for showing it
+/// as notation.
 #[tauri::command]
 fn reading_musicxml(
     state: State<'_, AppState>,
@@ -217,9 +363,8 @@ fn edit(
     measure: usize,
     reading: Reading,
 ) -> Result<Edited, EditError> {
-    state.with_doc(|doc| {
+    state.change_doc(|doc| {
         let (reading, flagged) = doc.edit(part, measure, reading)?;
-        doc.saved_is_current = false;
         Ok(Edited { reading, flagged })
     })
 }
@@ -233,11 +378,10 @@ fn link(
     measure: usize,
     to: usize,
 ) -> Result<Vec<(usize, usize)>, String> {
-    state.with_doc(|doc| {
+    state.change_doc(|doc| {
         doc.session
             .link(part, measure, to)
             .map_err(|e| e.to_string())?;
-        doc.saved_is_current = false;
         Ok(doc.session.flagged())
     })
 }
@@ -250,11 +394,10 @@ fn unlink(
     part: usize,
     measure: usize,
 ) -> Result<Vec<(usize, usize)>, String> {
-    state.with_doc(|doc| {
+    state.change_doc(|doc| {
         doc.session
             .unlink(part, measure)
             .map_err(|e| e.to_string())?;
-        doc.saved_is_current = false;
         Ok(doc.session.flagged())
     })
 }
@@ -291,15 +434,12 @@ fn set_markings(
     measure: usize,
     markings: Vec<Marking>,
 ) -> Result<BarMarkings, String> {
-    state.with_doc(|doc| {
-        let now = doc
-            .set_markings(part, measure, &markings)
+    state.change_doc(|doc| {
+        doc.set_markings(part, measure, &markings)
             .map_err(|e| match e {
                 ChoiceError::Unmarkable { reason, .. } => reason.to_string(),
                 e => e.to_string(),
-            })?;
-        doc.saved_is_current = false;
-        Ok(now)
+            })
     })
 }
 
@@ -307,38 +447,43 @@ fn set_markings(
 /// the document as newly opened.
 #[tauri::command]
 fn set_structure(state: State<'_, AppState>, structure: Structure) -> Result<Opened, String> {
-    state.with_doc(|doc| {
-        doc.saved_is_current = false;
+    state.change_doc(|doc| {
         doc.set_structure(structure);
         Ok(doc.opened())
     })
 }
 
-/// Sets what a single-part sheet is played on; `None` leaves it unnamed
-/// at concert pitch. Returns the name as stored.
+/// Sets what a part (of a single-part sheet) is played on; `None` leaves
+/// it unnamed at concert pitch. Returns the name as stored.
 #[tauri::command]
 fn set_instrument(
     state: State<'_, AppState>,
+    part: usize,
     name: Option<String>,
 ) -> Result<Option<&'static str>, String> {
-    state.with_doc(|doc| {
-        doc.saved_is_current = false;
-        doc.set_instrument(name.as_deref())
+    state.with_project(|project| {
+        let name = project.part(part)?.set_instrument(name.as_deref())?;
+        project.changed();
+        Ok(name)
     })
 }
 
 #[derive(Serialize)]
 struct Exported {
     path: PathBuf,
-    /// Verification failed and a blank skeleton was written instead.
-    fell_back_to_skeleton: bool,
+    /// The parts whose music failed verification, and that are blank for
+    /// that reason.
+    blank: Vec<String>,
+    /// Where the parts don't agree.
+    warnings: Vec<String>,
 }
 
-/// Asks where to save, then writes the score there (MusicXML, or `.mxl`
-/// by the file name).
+/// Asks where to save, then writes the score there (MusicXML, `.mxl`, or
+/// `.mscz` with MuseScore installed, by the file name).
 #[tauri::command]
 async fn export(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Exported>, String> {
-    let (title, folder) = state.with_doc::<_, String>(|doc| Ok((doc.title(), doc.folder())))?;
+    let (title, folder) =
+        state.with_project::<_, String>(|project| Ok((project.title(), project.folder())))?;
     let mut dialog = app
         .dialog()
         .file()
@@ -346,6 +491,9 @@ async fn export(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Exp
         .set_file_name(format!("{title}.musicxml"))
         .add_filter("MusicXML", &["musicxml"])
         .add_filter("Compressed MusicXML", &["mxl"]);
+    if musescore::find().is_some() {
+        dialog = dialog.add_filter("MuseScore", &["mscz"]);
+    }
     if let Some(folder) = folder {
         dialog = dialog.set_directory(folder);
     }
@@ -353,41 +501,36 @@ async fn export(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Exp
         return Ok(None);
     };
     let path = path.into_path().map_err(|e| e.to_string())?;
-    state.with_doc(|doc| {
-        let written = doc.write(&path);
-        std::fs::write(&path, &written.bytes)
-            .map_err(|e| format!("couldn't save {}: {e}", path.display()))?;
-        doc.saved = Some(path.clone());
-        doc.saved_is_current = true;
+    let output = state.with_project(Project::write)?;
+    // Not while holding the project: MuseScore may have to convert it.
+    transcribr_pipeline::merge::save(&output.musicxml, &path, false)
+        .map_err(|e| format!("couldn't save {e}"))?;
+    state.with_project(|project| {
+        project.saved_as(path.clone());
         Ok(Some(Exported {
             path,
-            fell_back_to_skeleton: written.fell_back_to_skeleton,
+            blank: output.blank,
+            warnings: output.warnings,
         }))
     })
 }
 
 /// Saves the work so far, to go on with later: where it was saved
-/// before, or where the person says if it hasn't been. `structure` is
-/// the bars as the window has them, perhaps half checked. Returns the
-/// file, or `None` if they changed their mind.
+/// before, or where the person says if it hasn't been. Returns the file,
+/// or `None` if they changed their mind.
 #[tauri::command]
-async fn save_work(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    structure: Structure,
-    place: Place,
-) -> Result<Option<PathBuf>, String> {
-    let (title, folder, project) =
-        state.with_doc::<_, String>(|doc| Ok((doc.title(), doc.folder(), doc.project.clone())))?;
-    let path = match project {
+async fn save_work(app: AppHandle, state: State<'_, AppState>) -> Result<Option<PathBuf>, String> {
+    let (title, folder, file) =
+        state.with_project::<_, String>(|p| Ok((p.title(), p.folder(), p.file.clone())))?;
+    let path = match file {
         Some(path) => path,
         None => {
             let mut dialog = app
                 .dialog()
                 .file()
                 .set_title("Save your work so far")
-                .set_file_name(format!("{title}.{}", project::EXTENSION))
-                .add_filter("transcribr work", &[project::EXTENSION]);
+                .set_file_name(format!("{title}.{}", work::EXTENSION))
+                .add_filter("transcribr work", &[work::EXTENSION]);
             if let Some(folder) = folder {
                 dialog = dialog.set_directory(folder);
             }
@@ -397,12 +540,10 @@ async fn save_work(
             path.into_path().map_err(|e| e.to_string())?
         }
     };
-    state.with_doc(|doc| {
-        doc.structure = structure;
-        doc.place = Some(place);
-        let saved = project::save(doc, &path);
+    state.with_project(|project| {
+        let saved = work::save(project, &path);
         // If it can't be saved there, the next try asks where.
-        doc.project = saved.is_ok().then(|| path.clone());
+        project.file = saved.is_ok().then(|| path.clone());
         saved.map(|()| Some(path))
     })
 }
@@ -447,7 +588,7 @@ async fn ask_unsaved(
     state: State<'_, AppState>,
     writing: bool,
 ) -> Result<Leave, String> {
-    let title = state.with_doc::<_, String>(|doc| Ok(doc.title()))?;
+    let title = state.with_project::<_, String>(|project| Ok(project.title()))?;
     let mut message = "Your changes will be lost if you don't save them.".to_string();
     if writing {
         message +=
@@ -501,20 +642,29 @@ fn on_window_event(window: &Window, event: &WindowEvent) {
 /// Opens the score in MuseScore: the saved file if nothing has changed
 /// since it was saved, else a fresh copy in the temporary folder.
 #[tauri::command]
-fn open_in_musescore(state: State<'_, AppState>) -> Result<PathBuf, String> {
-    let path = state.with_doc::<_, String>(|doc| match (&doc.saved, doc.saved_is_current) {
-        (Some(saved), true) => Ok(saved.clone()),
-        _ => {
-            let dir = std::env::temp_dir().join("transcribr");
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let path = dir.join(format!("{}.musicxml", doc.title()));
-            std::fs::write(&path, doc.write(&path).bytes)
-                .map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
-            Ok(path)
+fn open_in_musescore(state: State<'_, AppState>) -> Result<Exported, String> {
+    let exported = state.with_project::<_, String>(|project| {
+        if let Some(path) = project.saved() {
+            return Ok(Exported {
+                path,
+                blank: Vec::new(),
+                warnings: Vec::new(),
+            });
         }
+        let dir = std::env::temp_dir().join("transcribr");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join(format!("{}.musicxml", project.title()));
+        let output = project.write()?;
+        std::fs::write(&path, output.musicxml)
+            .map_err(|e| format!("couldn't write {}: {e}", path.display()))?;
+        Ok(Exported {
+            path,
+            blank: output.blank,
+            warnings: output.warnings,
+        })
     })?;
-    musescore::open(&path)?;
-    Ok(path)
+    musescore::open(&exported.path)?;
+    Ok(exported)
 }
 
 fn main() {
@@ -541,6 +691,13 @@ fn main() {
             initial_files,
             pick_files,
             open_files,
+            parts,
+            select_part,
+            keep_part,
+            move_part,
+            remove_part,
+            join_part,
+            disagreements,
             page_image,
             choose,
             reading_musicxml,

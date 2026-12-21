@@ -3,15 +3,16 @@
 //! here knows about the window.
 
 use std::io::Cursor;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use transcribr_pipeline::compare::Outline;
 use transcribr_pipeline::{Instrument, RecognizedPage};
 use transcribr_sanitize::{
-    BarMarkings, ChoiceError, Marking, RawPage, Reading, Session, Structure,
+    Bar, BarMarkings, ChoiceError, Marking, RawPage, Reading, Session, Structure,
 };
 
-use crate::project::Place;
+use crate::work::{Place, Step};
 
 pub struct Doc {
     pub inputs: Vec<PathBuf>,
@@ -28,14 +29,10 @@ pub struct Doc {
     pub sizes: Vec<PageSize>,
     /// The instrument was picked by hand rather than guessed.
     pub instrument_picked: bool,
-    /// Where someone was in the review when they saved their work.
+    /// Where someone was in the review when they left it.
     pub place: Option<Place>,
-    /// The file their work was last saved to or opened from.
-    pub project: Option<PathBuf>,
-    /// Where the score was last saved.
-    pub saved: Option<PathBuf>,
-    /// No reading has been chosen since it was saved.
-    pub saved_is_current: bool,
+    /// The bars have been changed since the session was built from them.
+    pub stale: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -47,7 +44,6 @@ pub struct PageSize {
 /// What the window is told about a newly opened document.
 #[derive(Serialize)]
 pub struct Opened {
-    pub title: String,
     pub pages: Vec<PageSize>,
     pub session: Session,
     pub flagged: Vec<(usize, usize)>,
@@ -57,7 +53,7 @@ pub struct Opened {
     /// full score, whose parts aren't named yet).
     pub instruments: Vec<&'static str>,
     pub instrument_picked: bool,
-    /// Where to go on, in work saved earlier.
+    /// Where to go on, in a part left earlier.
     pub place: Option<Place>,
 }
 
@@ -87,15 +83,12 @@ impl Doc {
             sizes,
             instrument_picked: false,
             place: None,
-            project: None,
-            saved: None,
-            saved_is_current: false,
+            stale: false,
         }
     }
 
     pub fn opened(&self) -> Opened {
         Opened {
-            title: self.title(),
             pages: self.sizes.clone(),
             session: self.session.clone(),
             flagged: self.session.flagged(),
@@ -109,16 +102,6 @@ impl Doc {
             instrument_picked: self.instrument_picked,
             place: self.place,
         }
-    }
-
-    /// The folder to offer for saving in: the sheet's, or if that is
-    /// gone, the saved work's.
-    pub fn folder(&self) -> Option<PathBuf> {
-        let files = self.inputs.first().into_iter().chain(&self.project);
-        files
-            .filter_map(|f| f.parent())
-            .find(|dir| dir.is_dir())
-            .map(PathBuf::from)
     }
 
     /// The first input's file name, without its extension.
@@ -150,6 +133,101 @@ impl Doc {
         self.session = session;
         self.structure = structure;
         self.bars_checked = true;
+        self.stale = false;
+    }
+
+    /// Takes the bars as they are while still being checked: they are
+    /// there to go on with later, and other parts are compared with them.
+    /// Returns whether they are others than before.
+    pub fn keep_bars(&mut self, structure: Structure) -> bool {
+        let changed = structure != self.structure;
+        if changed {
+            self.structure = structure;
+            self.bars_checked = false;
+            self.stale = true;
+        }
+        changed
+    }
+
+    /// Bars changed but not finished with still count when the score is
+    /// written.
+    fn refresh(&mut self) {
+        if self.stale {
+            let checked = self.bars_checked;
+            self.set_structure(self.structure.clone());
+            self.bars_checked = checked;
+        }
+    }
+
+    /// The bars have been checked and the notes read into them.
+    pub fn bars_checked(&self) -> bool {
+        self.bars_checked
+    }
+
+    /// The part as it compares with others.
+    pub fn outline(&self) -> Outline {
+        let instrument = self
+            .session
+            .instrument
+            .as_deref()
+            .and_then(transcribr_pipeline::instrument::parse);
+        Outline::of(&self.raw, &self.structure, instrument)
+    }
+
+    /// Adds the pages of `next` after this document's own: the same part
+    /// goes on in them. What was checked in either has to be checked
+    /// again.
+    pub fn append(&mut self, next: Doc) {
+        let first = self.raw.len();
+        let mut added = next.structure;
+        // On its own, its first bar had to state a time and key even if
+        // the page doesn't: here they go on from before.
+        let read = Structure::of(&next.raw);
+        if let (Some(bar), Some(read)) = (first_bar(&mut added), first_bar(&mut read.clone())) {
+            let measures: Vec<_> = next
+                .raw
+                .iter()
+                .find_map(|p| p.systems.first())
+                .iter()
+                .flat_map(|s| &s.staves)
+                .map(|s| s.measures.first())
+                .collect();
+            let unread = |k: usize| {
+                measures
+                    .get(k)
+                    .copied()
+                    .flatten()
+                    .is_none_or(|m| m.key.is_none())
+            };
+            if bar.time == read.time && measures.iter().flatten().all(|m| m.time.is_none()) {
+                bar.time = None;
+            }
+            for (k, key) in bar.keys.iter_mut().enumerate() {
+                if *key == read.keys.get(k).copied().flatten() && unread(k) {
+                    *key = None;
+                }
+            }
+        }
+        self.inputs.extend(next.inputs);
+        self.raw.extend(next.raw);
+        self.pages.extend(next.pages);
+        self.sizes.extend(next.sizes);
+        for system in &mut added.systems {
+            system.page += first;
+        }
+        self.structure.systems.extend(added.systems);
+        self.refresh_from_bars();
+    }
+
+    fn refresh_from_bars(&mut self) {
+        // The bars are to be checked again, from the start.
+        self.place = self.place.map(|_| Place {
+            step: Step::Bars,
+            selected: None,
+        });
+        self.stale = true;
+        self.bars_checked = false;
+        self.refresh();
     }
 
     /// Takes a reading written by hand; returns its index and the
@@ -192,11 +270,19 @@ impl Doc {
     }
 
     /// The score with the choices made, written and verified, as
-    /// `.mxl` if `path` says so.
-    pub fn write(&self, path: &Path) -> transcribr_pipeline::Written {
+    /// `.mxl` if `mxl` is set.
+    pub fn write(&mut self, mxl: bool) -> transcribr_pipeline::Written {
+        self.refresh();
         let (score, _) = transcribr_pipeline::output_score(&self.session);
-        transcribr_pipeline::write(&score, transcribr_pipeline::is_mxl(path))
+        transcribr_pipeline::write(&score, mxl)
     }
+}
+
+fn first_bar(structure: &mut Structure) -> Option<&mut Bar> {
+    structure
+        .systems
+        .iter_mut()
+        .find_map(|s| s.bars.first_mut())
 }
 
 fn png(image: &image::GrayImage) -> Vec<u8> {
@@ -208,10 +294,11 @@ fn png(image: &image::GrayImage) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use transcribr_sanitize::{Bounds, RawMeasure, RawStaff, RawSystem};
 
-    fn blank_page() -> RecognizedPage {
+    pub(crate) fn blank_page() -> RecognizedPage {
         let image = image::GrayImage::from_pixel(200, 100, image::Luma([255]));
         let layout = transcribr_omr::analyze_page(&image);
         RecognizedPage {
@@ -226,17 +313,17 @@ mod tests {
 
     #[test]
     fn a_blank_page_opens_and_writes() {
-        let doc = Doc::new(
+        let mut doc = Doc::new(
             vec![PathBuf::from("/x/All of Me - Tenor Saxophone.pdf")],
             &[blank_page()],
         );
         let opened = doc.opened();
-        assert_eq!(opened.title, "All of Me - Tenor Saxophone");
+        assert_eq!(doc.title(), "All of Me - Tenor Saxophone");
         assert_eq!(opened.pages[0].width, 200);
         assert_eq!(&doc.pages[0][1..4], b"PNG");
-        let written = doc.write(Path::new("out.musicxml"));
+        let written = doc.write(false);
         assert!(written.bytes.starts_with(b"<?xml"));
-        let mxl = doc.write(Path::new("out.mxl"));
+        let mxl = doc.write(true);
         assert!(mxl.bytes.starts_with(b"PK"));
         // The session must reach the window as JSON.
         assert!(serde_json::to_string(&opened).is_ok());
@@ -254,7 +341,7 @@ mod tests {
         .unwrap();
         let now = doc.set_markings(0, 0, &markings).unwrap();
         assert_eq!(now.markings, markings);
-        let xml = String::from_utf8(doc.write(Path::new("a.musicxml")).bytes).unwrap();
+        let xml = String::from_utf8(doc.write(false).bytes).unwrap();
         assert!(xml.contains("<mf/>") && xml.contains(r#"type="crescendo""#));
         assert!(doc.set_markings(0, 7, &markings).is_err());
     }
@@ -281,20 +368,58 @@ mod tests {
             &[blank_page()],
         );
         assert_eq!(doc.session.instrument.as_deref(), Some("Tenor Saxophone"));
-        let tenor = String::from_utf8(doc.write(Path::new("a.musicxml")).bytes).unwrap();
+        let tenor = String::from_utf8(doc.write(false).bytes).unwrap();
         assert!(tenor.contains("<octave-change>-1</octave-change>"));
 
         assert_eq!(
             doc.set_instrument(Some("alto sax")),
             Ok(Some("Alto Saxophone"))
         );
-        let alto = String::from_utf8(doc.write(Path::new("a.musicxml")).bytes).unwrap();
+        let alto = String::from_utf8(doc.write(false).bytes).unwrap();
         assert!(alto.contains("<part-name>Alto Saxophone</part-name>"));
         assert!(alto.contains("<chromatic>-9</chromatic>"));
 
         assert_eq!(doc.set_instrument(None), Ok(None));
-        let plain = String::from_utf8(doc.write(Path::new("a.musicxml")).bytes).unwrap();
+        let plain = String::from_utf8(doc.write(false).bytes).unwrap();
         assert!(!plain.contains("<transpose>"));
         assert!(doc.set_instrument(Some("kazoo")).is_err());
+    }
+
+    #[test]
+    fn joined_pages_go_on_in_the_time_and_key_before_them() {
+        // One bar on a page of its own, stating what is given.
+        let page = |key, time| {
+            let measure = RawMeasure {
+                bounds: Some(Bounds {
+                    x0: 0,
+                    y0: 20,
+                    x1: 99,
+                    y1: 60,
+                }),
+                key,
+                time,
+                ..RawMeasure::default()
+            };
+            let staff = RawStaff {
+                measures: vec![measure],
+            };
+            let mut doc = Doc::new(vec![PathBuf::from("/x/a.pdf")], &[blank_page()]);
+            doc.raw = vec![RawPage {
+                systems: vec![RawSystem {
+                    staves: vec![staff],
+                }],
+            }];
+            doc.structure = Structure::of(&doc.raw);
+            doc
+        };
+        let mut doc = page(Some(2), Some((3, 4)));
+        doc.append(page(None, None));
+        doc.append(page(Some(-1), None));
+        let bars: Vec<&Bar> = doc.structure.systems.iter().flat_map(|s| &s.bars).collect();
+        let times: Vec<_> = bars.iter().map(|b| b.time).collect();
+        assert_eq!(times, [Some((3, 4)), None, None]);
+        let keys: Vec<_> = bars.iter().map(|b| b.keys[0]).collect();
+        assert_eq!(keys, [Some(2), None, Some(-1)]);
+        assert_eq!(doc.session.parts[0].measures.len(), 3);
     }
 }

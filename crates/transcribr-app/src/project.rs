@@ -1,329 +1,478 @@
-//! Work in progress as a file (`.transcribr`), to go on with later: a
-//! zip of `work.json` and the page images. It holds everything the open
-//! document does, so the sheet it came from isn't needed again, and
-//! nothing is recognized anew.
+//! The score being made: one or more parts of the same piece, each a
+//! [`Doc`] of its own, in the order they have in the score. One of them
+//! is being worked on. Nothing here knows about the window.
 
-use std::fs::File;
-use std::io::{Read, Seek, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
-use transcribr_sanitize::{RawPage, Session, Structure};
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipArchive, ZipWriter};
+use serde::Serialize;
+use transcribr_musicxml::{common_prefix, own_part, MergeInput};
+use transcribr_pipeline::compare::{self, Disagreement, Outline};
+use transcribr_pipeline::instrument::{names, parse, score_order};
 
-use crate::doc::{Doc, PageSize};
+use crate::doc::Doc;
+use crate::work;
 
-pub const EXTENSION: &str = "transcribr";
-
-/// Raised when an older app could no longer make sense of the file.
-const VERSION: u32 = 1;
-
-/// The review step someone was at, and what they had selected there:
-/// (line, bar) in the bars step, (part, measure) in the notes step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Place {
-    pub step: Step,
-    pub selected: Option<(usize, usize)>,
+#[derive(Default)]
+pub struct Project {
+    docs: Vec<Doc>,
+    current: usize,
+    /// Where the score was last saved, if nothing has changed since.
+    saved: Option<PathBuf>,
+    /// The file the work was last saved to or opened from.
+    pub file: Option<PathBuf>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Step {
-    Bars,
-    Notes,
+/// What the window is told about the score.
+#[derive(Debug, Serialize)]
+pub struct ProjectView {
+    pub title: String,
+    /// From the top.
+    pub parts: Vec<PartView>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Work {
-    version: u32,
-    inputs: Vec<PathBuf>,
-    pages: Vec<PageSize>,
-    raw: Vec<RawPage>,
-    structure: Structure,
-    bars_checked: bool,
-    session: Session,
-    instrument_picked: bool,
-    place: Option<Place>,
+/// What the window lists about a part.
+#[derive(Debug, Serialize)]
+pub struct PartView {
+    /// Its file's name, without what all the parts' names share.
+    pub label: String,
+    pub instrument: Option<String>,
+    /// Instruments to choose from (empty for a score of several staves,
+    /// which aren't named yet).
+    pub instruments: Vec<&'static str>,
+    pub bars: usize,
+    pub bars_checked: bool,
+    /// Measures recognition is unsure of, not checked yet.
+    pub flagged: usize,
+    /// Measures whose reading a person picked or wrote.
+    pub reviewed: usize,
+    /// How many things about it the other parts contradict.
+    pub disagreements: usize,
+    pub current: bool,
 }
 
-/// Read before the rest, which another version may have changed.
-#[derive(Deserialize)]
-struct Version {
-    version: u32,
+/// The score, written out.
+pub struct Output {
+    pub musicxml: String,
+    /// The parts that failed verification and are blank for that reason.
+    pub blank: Vec<String>,
+    pub warnings: Vec<String>,
 }
 
-/// Whether `path` is saved work rather than a sheet, by its name or, if
-/// it was given another, by being a zip file.
-pub fn is_project(path: &Path) -> bool {
-    let mut magic = [0; 4];
-    path.extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
-        || File::open(path).is_ok_and(|mut f| f.read_exact(&mut magic).is_ok())
-            && magic == *b"PK\x03\x04"
-}
-
-/// Saves `doc` to `path`. An earlier save there stays whole until the
-/// new one is.
-pub fn save(doc: &Doc, path: &Path) -> Result<(), String> {
-    let error = |e: String| format!("couldn't save {}: {e}", path.display());
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".part");
-    let part = path.with_file_name(name);
-    let written = File::create(&part)
-        .map_err(|e| e.to_string())
-        .and_then(|file| write(doc, file))
-        .and_then(|file| file.sync_all().map_err(|e| e.to_string()))
-        .and_then(|()| std::fs::rename(&part, path).map_err(|e| e.to_string()));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&part);
+/// Which of `paths` belong together: each PDF is a part, and images are
+/// the pages of one, as a scanner makes them. Saved work is on its own,
+/// with the parts it has.
+pub fn group(paths: Vec<PathBuf>) -> Vec<Vec<PathBuf>> {
+    let mut groups: Vec<Vec<PathBuf>> = Vec::new();
+    let mut images: Option<usize> = None;
+    for path in paths {
+        let is_pdf = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+        match images {
+            _ if is_pdf || work::is_work(&path) => groups.push(vec![path]),
+            Some(at) => groups[at].push(path),
+            None => {
+                images = Some(groups.len());
+                groups.push(vec![path]);
+            }
+        }
     }
-    written.map_err(error)
+    groups
 }
 
-fn write<W: Write + Seek>(doc: &Doc, to: W) -> Result<W, String> {
-    let work = Work {
-        version: VERSION,
-        inputs: doc.inputs.clone(),
-        pages: doc.sizes.clone(),
-        raw: doc.raw.clone(),
-        structure: doc.structure.clone(),
-        bars_checked: doc.bars_checked,
-        session: doc.session.clone(),
-        instrument_picked: doc.instrument_picked,
-        place: doc.place,
-    };
-    let json = serde_json::to_vec(&work).map_err(|e| e.to_string())?;
-    let mut zip = ZipWriter::new(to);
-    let options = SimpleFileOptions::default();
-    let deflated = options.compression_method(CompressionMethod::Deflated);
-    zip.start_file("work.json", deflated)
-        .map_err(|e| e.to_string())?;
-    zip.write_all(&json).map_err(|e| e.to_string())?;
-    // A PNG is compressed already.
-    let stored = options.compression_method(CompressionMethod::Stored);
-    for (i, png) in doc.pages.iter().enumerate() {
-        zip.start_file(page_name(i), stored)
-            .map_err(|e| e.to_string())?;
-        zip.write_all(png).map_err(|e| e.to_string())?;
+impl Project {
+    /// The parts of saved work, at least one, in their order.
+    pub fn new(docs: Vec<Doc>, current: usize) -> Project {
+        let current = current.min(docs.len() - 1);
+        Project {
+            docs,
+            current,
+            ..Project::default()
+        }
     }
-    zip.finish().map_err(|e| e.to_string())
-}
 
-/// Opens work saved at `path`.
-pub fn load(path: &Path) -> Result<Doc, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    let mut doc = read(file)?;
-    doc.project = Some(path.to_path_buf());
-    Ok(doc)
-}
-
-fn read<R: Read + Seek>(from: R) -> Result<Doc, String> {
-    let damaged = |e: String| format!("it isn't work saved by transcribr, or is damaged ({e})");
-    let mut zip = ZipArchive::new(from).map_err(|e| damaged(e.to_string()))?;
-    let mut entry = |name: &str| -> Result<Vec<u8>, String> {
-        let mut bytes = Vec::new();
-        zip.by_name(name)
-            .map_err(|e| damaged(format!("{name}: {e}")))?
-            .read_to_end(&mut bytes)
-            .map_err(|e| damaged(format!("{name}: {e}")))?;
-        Ok(bytes)
-    };
-    let json = entry("work.json")?;
-    let Version { version } = serde_json::from_slice(&json).map_err(|e| damaged(e.to_string()))?;
-    if version > VERSION {
-        return Err("it was saved by a newer version of transcribr".into());
+    pub fn docs(&self) -> &[Doc] {
+        &self.docs
     }
-    let work: Work = serde_json::from_slice(&json).map_err(|e| damaged(e.to_string()))?;
-    let count = work.pages.len();
-    let measures = work.session.parts.iter().flat_map(|p| &p.measures);
-    if count == 0
-        || work.raw.len() != count
-        || work.structure.systems.iter().any(|s| s.page >= count)
-        || measures.flat_map(|m| m.location).any(|l| l.page >= count)
-    {
-        return Err(damaged("its pages don't match its music".into()));
+
+    pub fn into_docs(self) -> Vec<Doc> {
+        self.docs
     }
-    let pages = (0..count)
-        .map(|i| entry(&page_name(i)))
-        .collect::<Result<_, _>>()?;
-    Ok(Doc {
-        inputs: work.inputs,
-        raw: work.raw,
-        structure: work.structure,
-        bars_checked: work.bars_checked,
-        session: work.session,
-        pages,
-        sizes: work.pages,
-        instrument_picked: work.instrument_picked,
-        place: work.place,
-        project: None,
-        saved: None,
-        saved_is_current: false,
-    })
+
+    /// Which of [`Project::docs`] is being worked on.
+    pub fn current_index(&self) -> usize {
+        self.current
+    }
+
+    /// Adds parts, each at its instrument's place in a score, and selects
+    /// the topmost of them.
+    pub fn add(&mut self, docs: Vec<Doc>) {
+        let mut first = None;
+        for doc in docs {
+            let order = |d: &Doc| score_order(d.session.instrument.as_deref());
+            let own = order(&doc);
+            // After those before it, wherever a person has moved them.
+            let at = self
+                .docs
+                .iter()
+                .rposition(|d| order(d) <= own)
+                .map_or(0, |i| i + 1);
+            self.docs.insert(at, doc);
+            first = Some(match first {
+                Some(first) if at > first => first,
+                _ => at,
+            });
+        }
+        self.current = first.unwrap_or(self.current);
+        self.changed();
+    }
+
+    /// The part being worked on. There is always one once parts have been
+    /// added.
+    pub fn current(&mut self) -> &mut Doc {
+        &mut self.docs[self.current]
+    }
+
+    pub fn part(&mut self, index: usize) -> Result<&mut Doc, String> {
+        self.docs.get_mut(index).ok_or("no such part".to_string())
+    }
+
+    pub fn select(&mut self, index: usize) -> Result<(), String> {
+        self.part(index)?;
+        self.current = index;
+        Ok(())
+    }
+
+    pub fn move_part(&mut self, from: usize, to: usize) -> Result<(), String> {
+        self.part(from)?;
+        self.part(to)?;
+        let doc = self.docs.remove(from);
+        self.docs.insert(to, doc);
+        self.current = match self.current {
+            c if c == from => to,
+            c if from < c && c <= to => c - 1,
+            c if to <= c && c < from => c + 1,
+            c => c,
+        };
+        self.changed();
+        Ok(())
+    }
+
+    pub fn remove(&mut self, index: usize) -> Result<(), String> {
+        self.part(index)?;
+        if self.docs.len() == 1 {
+            return Err("it is the only part".into());
+        }
+        self.docs.remove(index);
+        if self.current > index || self.current == self.docs.len() {
+            self.current -= 1;
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// Makes part `index` more pages of the part above it, and selects
+    /// that.
+    pub fn join(&mut self, index: usize) -> Result<(), String> {
+        self.part(index)?;
+        let above = index.checked_sub(1).ok_or("there is no part above it")?;
+        let doc = self.docs.remove(index);
+        self.docs[above].append(doc);
+        self.current = above;
+        self.changed();
+        Ok(())
+    }
+
+    /// The score isn't as it was saved any more.
+    pub fn changed(&mut self) {
+        self.saved = None;
+    }
+
+    pub fn saved_as(&mut self, path: PathBuf) {
+        self.saved = Some(path);
+    }
+
+    /// The file the score is saved in as it is now, if it's still there.
+    pub fn saved(&self) -> Option<PathBuf> {
+        self.saved.clone().filter(|p| p.is_file())
+    }
+
+    /// The folder to offer for saving in: the sheets', or if that is
+    /// gone, the saved work's.
+    pub fn folder(&self) -> Option<PathBuf> {
+        let sheets = self.docs.iter().filter_map(|d| d.inputs.first());
+        sheets
+            .chain(&self.file)
+            .filter_map(|f| f.parent())
+            .find(|dir| dir.is_dir())
+            .map(PathBuf::from)
+    }
+
+    /// Each part's file name, and how much of the start is the same.
+    fn titles(&self) -> (Vec<String>, usize) {
+        let titles: Vec<String> = self.docs.iter().map(Doc::title).collect();
+        let common = common_prefix(&titles.iter().map(String::as_str).collect::<Vec<_>>());
+        (titles, common)
+    }
+
+    /// The piece: the only file's name, or what the names share.
+    pub fn title(&self) -> String {
+        let (titles, common) = self.titles();
+        match titles.as_slice() {
+            [only] => only.clone(),
+            [first, ..] => {
+                let shared = first[..common].replace('_', " ");
+                let shared = shared.trim_matches(|c: char| !c.is_alphanumeric());
+                if shared.is_empty() { "score" } else { shared }.to_string()
+            }
+            [] => "score".to_string(),
+        }
+    }
+
+    pub fn view(&self) -> ProjectView {
+        ProjectView {
+            title: self.title(),
+            parts: self.parts(),
+        }
+    }
+
+    fn parts(&self) -> Vec<PartView> {
+        let (titles, common) = self.titles();
+        let outlines: Vec<Outline> = self.docs.iter().map(Doc::outline).collect();
+        self.docs
+            .iter()
+            .enumerate()
+            .map(|(index, doc)| PartView {
+                label: own_part(&titles[index], common),
+                instrument: doc.session.instrument.clone(),
+                instruments: if doc.session.parts.len() == 1 {
+                    names().collect()
+                } else {
+                    Vec::new()
+                },
+                bars: outlines[index].bar_count(),
+                bars_checked: doc.bars_checked(),
+                flagged: doc.session.flagged().len(),
+                reviewed: doc
+                    .session
+                    .parts
+                    .iter()
+                    .flat_map(|p| &p.measures)
+                    .filter(|m| m.reviewed)
+                    .count(),
+                disagreements: compare::disagreements(&outlines, index).len(),
+                current: index == self.current,
+            })
+            .collect()
+    }
+
+    /// Where the selected part differs from what the others say.
+    pub fn disagreements(&self) -> Vec<Disagreement> {
+        let outlines: Vec<Outline> = self.docs.iter().map(Doc::outline).collect();
+        compare::disagreements(&outlines, self.current)
+    }
+
+    /// The score: the only part as it is, or all of them merged.
+    pub fn write(&mut self) -> Result<Output, String> {
+        let (titles, common) = self.titles();
+        let alone = self.docs.len() == 1;
+        let mut blank = Vec::new();
+        let mut inputs = Vec::new();
+        for (doc, title) in self.docs.iter_mut().zip(titles) {
+            let label = own_part(&title, common);
+            let written = doc.write(false);
+            if written.fell_back_to_skeleton {
+                blank.push(label.clone());
+            }
+            let mut musicxml =
+                String::from_utf8(written.bytes).map_err(|e| format!("{label}: {e}"))?;
+            if let (false, Some(name)) = (alone, &doc.session.instrument) {
+                musicxml = with_desk(musicxml, name, &label);
+            }
+            inputs.push(MergeInput {
+                name: title,
+                musicxml,
+            });
+        }
+        if alone {
+            return Ok(Output {
+                musicxml: inputs.remove(0).musicxml,
+                blank,
+                warnings: Vec::new(),
+            });
+        }
+        let merged = transcribr_musicxml::merge(&inputs).map_err(|e| e.to_string())?;
+        Ok(Output {
+            musicxml: merged.musicxml,
+            blank,
+            warnings: merged.warnings,
+        })
+    }
 }
 
-fn page_name(index: usize) -> String {
-    format!("pages/{}.png", index + 1)
+/// Names the part "Alto Saxophone 2" if its file is called "Alto Sax 2":
+/// which of several alike it is, the instrument alone doesn't say.
+fn with_desk(musicxml: String, instrument: &str, label: &str) -> String {
+    let numbers: Vec<&str> = label
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() == 1 && w.chars().all(|c| ('1'..='9').contains(&c)))
+        .collect();
+    match (numbers.as_slice(), parse(label)) {
+        ([number], Some(_)) => musicxml.replacen(
+            &format!("<part-name>{instrument}</part-name>"),
+            &format!("<part-name>{instrument} {number}</part-name>"),
+            1,
+        ),
+        _ => musicxml,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
-    use transcribr_sanitize::{
-        Fraction, Marking, MarkingKind, RawEvent, RawEventKind, RawHead, RawMeasure, RawStaff,
-        RawSystem,
-    };
+    use crate::doc::tests::blank_page;
+    use transcribr_sanitize::{Bar, Structure, SystemBars};
 
-    /// Two bars of four quarters, with costs that aren't round numbers,
-    /// placed on one page.
-    fn doc() -> Doc {
-        let bar = |i: u32| RawMeasure {
-            bounds: Some(transcribr_sanitize::Bounds {
-                x0: 100 * i,
-                y0: 20,
-                x1: 100 * i + 99,
-                y1: 60,
-            }),
-            uncertain: true,
-            events: (0..4)
-                .map(|n| RawEvent {
-                    kind: RawEventKind::Notes(vec![RawHead::plain(n + i as i32)]),
-                    durations: vec![
-                        (transcribr_ir::Rational::new(1, 4), 0.1 + 0.2 / 3.0),
-                        (transcribr_ir::Rational::new(1, 8), 1.0 / 3.0),
-                    ],
-                    tuplet: None,
-                    voice: None,
-                    x: 100 * i + 10 + 20 * n as u32,
-                })
-                .collect(),
-            ..RawMeasure::default()
-        };
-        let raw = vec![RawPage {
-            systems: vec![RawSystem {
-                staves: vec![RawStaff {
-                    measures: vec![bar(0), bar(1)],
-                }],
+    fn doc(path: &str) -> Doc {
+        Doc::new(vec![PathBuf::from(path)], &[blank_page()])
+    }
+
+    /// Bars for a blank page: one line of `count`, in `key`.
+    fn bars(count: u32, key: i8) -> Structure {
+        Structure {
+            systems: vec![SystemBars {
+                page: 0,
+                system: 0,
+                added: true,
+                staves: vec![(20, 40)],
+                bars: (0..count)
+                    .map(|i| Bar {
+                        x0: i * 20,
+                        x1: i * 20 + 19,
+                        time: (i == 0).then_some((4, 4)),
+                        keys: vec![(i == 0).then_some(key)],
+                        multi_rest: None,
+                        structure: Default::default(),
+                        flags: Vec::new(),
+                    })
+                    .collect(),
             }],
-        }];
-        Doc {
-            inputs: vec![PathBuf::from("/x/All of Me - Tenor Saxophone.pdf")],
-            structure: Structure::of(&raw),
-            bars_checked: false,
-            session: Session::from_pages(&raw),
-            raw,
-            pages: vec![b"\x89PNG page".to_vec()],
-            sizes: vec![PageSize {
-                width: 200,
-                height: 100,
-            }],
-            instrument_picked: false,
-            place: None,
-            project: None,
-            saved: None,
-            saved_is_current: false,
         }
     }
 
-    /// An "f" set by hand at the start of a bar.
-    fn forte() -> Marking {
-        Marking {
-            offset: Fraction { num: 0, den: 1 },
-            below: true,
-            kind: MarkingKind::Dynamic { text: "f".into() },
-        }
+    fn project(names: &[&str]) -> Project {
+        let mut project = Project::default();
+        project.add(names.iter().map(|n| doc(&format!("/x/{n}.pdf"))).collect());
+        project
     }
 
-    fn saved(doc: &Doc) -> Vec<u8> {
-        write(doc, Cursor::new(Vec::new())).unwrap().into_inner()
-    }
-
-    /// A project file with this `work.json` and one page.
-    fn with_json(json: &str) -> Cursor<Vec<u8>> {
-        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, bytes) in [("work.json", json.as_bytes()), ("pages/1.png", b"")] {
-            zip.start_file(name, SimpleFileOptions::default()).unwrap();
-            zip.write_all(bytes).unwrap();
-        }
-        let mut file = zip.finish().unwrap();
-        file.set_position(0);
-        file
+    fn labels(project: &Project) -> Vec<String> {
+        project.parts().into_iter().map(|p| p.label).collect()
     }
 
     #[test]
-    fn saved_work_opens_as_it_was() {
-        let mut before = doc();
-        before.set_instrument(Some("alto sax")).unwrap();
-        before.choose(0, 1, 1).unwrap();
-        before.set_markings(0, 1, &[forte()]).unwrap();
-        before.place = Some(Place {
-            step: Step::Notes,
-            selected: Some((0, 1)),
-        });
-        let after = read(Cursor::new(saved(&before))).unwrap();
+    fn pdfs_are_parts_and_images_are_pages() {
+        let paths = ["a.pdf", "1.png", "b.PDF", "2.jpg"].map(PathBuf::from);
+        let groups: Vec<Vec<String>> = group(paths.to_vec())
+            .into_iter()
+            .map(|g| g.iter().map(|p| p.display().to_string()).collect())
+            .collect();
         assert_eq!(
-            serde_json::to_string(&after.opened()).unwrap(),
-            serde_json::to_string(&before.opened()).unwrap()
+            groups,
+            [vec!["a.pdf"], vec!["1.png", "2.jpg"], vec!["b.PDF"]]
         );
-        assert_eq!(after.pages, before.pages);
-        let path = Path::new("a.musicxml");
-        assert_eq!(after.write(path).bytes, before.write(path).bytes);
     }
 
     #[test]
-    fn the_bars_can_still_be_corrected_without_losing_choices() {
-        let mut before = doc();
-        before.set_structure(before.structure.clone());
-        before.choose(0, 1, 1).unwrap();
-        before.set_markings(0, 1, &[forte()]).unwrap();
-        let mut after = read(Cursor::new(saved(&before))).unwrap();
-        let mut structure = after.structure.clone();
-        structure.systems[0].bars[0].x1 -= 5;
-        after.set_structure(structure);
-        let kept = &after.session.parts[0].measures[1];
-        assert!(kept.reviewed);
-        assert_eq!(kept.chosen, 1);
-        assert_eq!(after.session.markings(0, 1).unwrap().markings, [forte()]);
+    fn parts_come_in_score_order() {
+        let mut p = project(&["Song-Bass", "Song-Alto_Sax_1", "Song-Trombone"]);
+        assert_eq!(p.title(), "Song");
+        assert_eq!(labels(&p), ["Alto Sax 1", "Trombone", "Bass"]);
+        // Added later, and the one to go on with.
+        p.add(vec![doc("/x/Song-Alto_Sax_2.pdf")]);
+        assert_eq!(labels(&p), ["Alto Sax 1", "Alto Sax 2", "Trombone", "Bass"]);
+        assert!(p.parts()[1].current);
     }
 
     #[test]
-    fn saving_replaces_the_earlier_save_and_leaves_nothing_else() {
-        let dir = std::env::temp_dir().join(format!("transcribr-save-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("work.transcribr");
-        let mut doc = doc();
-        save(&doc, &path).unwrap();
-        doc.choose(0, 0, 1).unwrap();
-        save(&doc, &path).unwrap();
-        let loaded = load(&path).unwrap();
-        assert_eq!(loaded.session, doc.session);
-        assert_eq!(loaded.project.as_deref(), Some(path.as_path()));
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-
-        // Recognized for what it is under another name; a PDF isn't it.
-        let renamed = dir.join("work.zip");
-        std::fs::rename(&path, &renamed).unwrap();
-        assert!(is_project(&renamed));
-        let pdf = dir.join("sheet.pdf");
-        std::fs::write(&pdf, b"%PDF-1.7").unwrap();
-        assert!(!is_project(&pdf));
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn the_selected_part_stays_selected_when_others_move() {
+        let mut p = project(&["Song-Alto", "Song-Tenor", "Song-Bass"]);
+        p.select(1).unwrap();
+        p.move_part(0, 2).unwrap();
+        assert_eq!(labels(&p), ["Tenor", "Bass", "Alto"]);
+        assert!(p.parts()[0].current);
+        p.move_part(2, 0).unwrap();
+        assert!(p.parts()[1].current);
+        p.remove(0).unwrap();
+        assert!(p.parts()[0].current);
+        p.select(1).unwrap();
+        p.remove(1).unwrap();
+        assert!(p.parts()[0].current);
+        assert!(p.remove(0).is_err());
+        assert!(p.select(3).is_err() && p.move_part(0, 3).is_err());
     }
 
     #[test]
-    fn files_that_cannot_be_used_are_refused() {
-        let error = |file| read(file).err().unwrap();
-        assert!(error(Cursor::new(b"nonsense".to_vec())).contains("damaged"));
-        assert!(error(with_json("{}")).contains("damaged"));
-        assert!(error(with_json(r#"{"version": 2}"#)).contains("newer version"));
+    fn a_part_is_compared_with_the_others_as_it_is_edited() {
+        let mut p = project(&["Song-Trombone", "Song-Bass", "Song-Guitar"]);
+        for (i, count) in [4, 4, 3].into_iter().enumerate() {
+            p.part(i).unwrap().keep_bars(bars(count, 0));
+        }
+        assert_eq!(labels(&p), ["Trombone", "Guitar", "Bass"]);
+        let counts: Vec<usize> = p.parts().iter().map(|v| v.disagreements).collect();
+        assert_eq!(counts, [0, 0, 1]);
+        p.select(2).unwrap();
+        assert_eq!(p.disagreements().len(), 1);
+        p.current().keep_bars(bars(4, 0));
+        assert_eq!(p.disagreements(), vec![]);
+        assert!(!p.parts()[2].bars_checked);
+    }
 
-        let mut misplaced = doc();
-        misplaced.structure.systems[0].page = 7;
-        assert!(error(Cursor::new(saved(&misplaced))).contains("damaged"));
-        let mut cut = saved(&doc());
-        cut.truncate(cut.len() / 2);
-        assert!(error(Cursor::new(cut)).contains("damaged"));
+    #[test]
+    fn several_parts_are_written_as_one_score() {
+        let mut p = project(&["Song-Alto_Sax_1", "Song-Alto_Sax_2", "Song-Bass"]);
+        for (i, count) in [4, 4, 3].into_iter().enumerate() {
+            p.part(i).unwrap().keep_bars(bars(count, 0));
+        }
+        let output = p.write().unwrap();
+        assert!(output.blank.is_empty());
+        for name in ["Alto Saxophone 1", "Alto Saxophone 2", "Bass"] {
+            let part = format!("<part-name>{name}</part-name>");
+            assert_eq!(output.musicxml.matches(&part).count(), 1, "{name}");
+        }
+        assert!(output.musicxml.contains("<work-title>Song</work-title>"));
+        // Bars not finished with count too, and the bass gets a fourth.
+        assert_eq!(output.musicxml.matches("<measure ").count(), 12);
+        assert!(output.warnings.iter().any(|w| w.starts_with("Bass")));
+    }
+
+    #[test]
+    fn a_part_can_go_on_in_another_file() {
+        let mut p = project(&["Song page 1", "Song page 2"]);
+        for i in 0..2 {
+            p.part(i).unwrap().keep_bars(bars(4, 0));
+        }
+        p.join(1).unwrap();
+        assert_eq!(p.parts().len(), 1);
+        let opened = p.current().opened();
+        assert_eq!(opened.pages.len(), 2);
+        let pages: Vec<usize> = opened.structure.systems.iter().map(|s| s.page).collect();
+        assert_eq!(pages, [0, 1]);
+        assert_eq!(opened.session.parts[0].measures.len(), 8);
+        assert!(p.join(0).is_err());
+    }
+
+    #[test]
+    fn a_saved_score_is_current_until_something_changes() {
+        let mut p = project(&["Song-Bass"]);
+        let here = PathBuf::from(file!());
+        let here = here
+            .file_name()
+            .map(|n| PathBuf::from("src").join(n))
+            .unwrap();
+        p.saved_as(here.clone());
+        assert_eq!(p.saved(), Some(here));
+        p.changed();
+        assert_eq!(p.saved(), None);
     }
 }
