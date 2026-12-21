@@ -567,7 +567,7 @@ function renderBarBoxes() {
       let closing = barlineAfter(bars, [i, j]);
       if (last) closing = closing === "repeat_both" ? "repeat_end" : closing === "repeat_start" ? "regular" : closing;
       if (closing !== "regular") box.append(barlineMark("end", closing));
-      if (j === 0 && bar.repeat_start) box.append(barlineMark("start", "repeat_start"));
+      if (j === 0 && bar.structure.repeat_start) box.append(barlineMark("start", "repeat_start"));
       box.addEventListener("click", (e) => clickBar([i, j], e));
       box.addEventListener("mousemove", (e) => moveGuide([i, j], e));
       box.addEventListener("mouseleave", () => ($("pages").querySelector<HTMLElement>(".split-guide")?.remove()));

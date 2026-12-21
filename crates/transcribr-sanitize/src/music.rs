@@ -45,6 +45,8 @@ pub struct RawHead {
     pub tied: bool,
     /// A slash (rhythm only) rather than a notehead.
     pub slash: bool,
+    /// An x rather than a round notehead.
+    pub cross: bool,
 }
 
 impl RawHead {
@@ -54,6 +56,7 @@ impl RawHead {
             accidental: None,
             tied: false,
             slash: false,
+            cross: false,
         }
     }
 }
@@ -443,6 +446,7 @@ fn build_voice(
                     if !heads.iter().any(|h| h.pitch == pitch) {
                         heads.push(NoteHead {
                             slash: head.slash,
+                            cross: head.cross,
                             ..NoteHead::new(pitch)
                         });
                     }
@@ -733,6 +737,7 @@ mod tests {
                 accidental,
                 tied: false,
                 slash: false,
+                cross: false,
             }]),
             durations: vec![(Rational::QUARTER, 0.0)],
             voice: None,

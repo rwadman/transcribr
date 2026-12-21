@@ -3,11 +3,15 @@
 //! the same rules hold at any resolution.
 
 use image::{GrayImage, Luma};
-use transcribr_sanitize::{Bounds, RawMeasure, RawPage, RawStaff, RawSystem};
+use transcribr_sanitize::{
+    Bounds, RawChord, RawMarking, RawMarkingKind, RawMeasure, RawPage, RawStaff, RawStructure,
+    RawSystem,
+};
 
 use crate::accidentals::attach_accidentals;
 use crate::digits::DigitTemplates;
-use crate::events::staff_events;
+use crate::events::staff_events_at;
+use crate::learned::{self, Found};
 use crate::multirest::{count_glyphs, find_bar, read_count, MultiRest};
 use crate::notes::{detect_heads, Head};
 use crate::rests::{detect_rests, Rest};
@@ -64,6 +68,16 @@ pub struct MeasureBox {
     /// Where a tuplet number is printed in this measure (x and y center)
     /// and which, one list per staff of the system.
     pub tuplet_marks: Vec<Vec<(f64, f64, u8)>>,
+    /// Per staff, how many measures before this one a repeat sign
+    /// (simile) here says to play again; 0 for none.
+    pub repeats: Vec<u8>,
+    /// Per staff, the chord symbols printed over it: left edge and text.
+    pub chords: Vec<Vec<(f64, String)>>,
+    /// Repeats, ending, barline and jumps (the same for every staff).
+    pub structure: RawStructure,
+    /// Per staff: dynamics, hairpin ends, rehearsal and tempo marks, text,
+    /// with their left edge and whether they're under the staff.
+    pub markings: Vec<Vec<(f64, RawMarkingKind, bool)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,12 +85,20 @@ pub struct SystemLayout {
     /// Indices into [`PageLayout::staves`], top to bottom.
     pub staves: Vec<usize>,
     pub measures: Vec<MeasureBox>,
+    /// The part each staff belongs to, in order, where that's known: a
+    /// system can leave out the staves of parts that rest (and the
+    /// first system of a part can show fewer staves than the rest).
+    /// Empty: the staves are parts 0, 1, … in order.
+    pub parts: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct PageLayout {
     pub staves: Vec<StaffLayout>,
     pub systems: Vec<SystemLayout>,
+    /// How many parts the whole document has, where
+    /// [`SystemLayout::parts`] is known.
+    pub part_count: Option<usize>,
 }
 
 impl PageLayout {
@@ -86,7 +108,7 @@ impl PageLayout {
             .systems
             .iter()
             .map(|system| {
-                let staves = (0..system.staves.len())
+                let staves: Vec<RawStaff> = (0..system.staves.len())
                     .map(|k| (k, &self.staves[system.staves[k]].staff))
                     .map(|(k, staff)| RawStaff {
                         measures: system
@@ -94,6 +116,20 @@ impl PageLayout {
                             .iter()
                             .map(|m| {
                                 let signature = m.signatures.get(k).cloned().unwrap_or_default();
+                                let events = match (m.heads.get(k), m.rests.get(k)) {
+                                    (Some(heads), Some(rests)) => {
+                                        let marks =
+                                            m.tuplet_marks.get(k).map_or(&[][..], |v| v.as_slice());
+                                        staff_events_at(
+                                            heads,
+                                            rests,
+                                            marks,
+                                            staff.staff_space,
+                                            staff.line_ys[2],
+                                        )
+                                    }
+                                    _ => Vec::new(),
+                                };
                                 RawMeasure {
                                     multi_rest: m.multi_rest.as_ref().and_then(|r| r.count),
                                     uncertain: m.uncertain,
@@ -107,29 +143,44 @@ impl PageLayout {
                                     clef: signature.clef,
                                     key: signature.key,
                                     time: signature.time,
-                                    events: match (m.heads.get(k), m.rests.get(k)) {
-                                        (Some(heads), Some(rests)) => {
-                                            let marks = m
-                                                .tuplet_marks
-                                                .get(k)
-                                                .map_or(&[][..], |v| v.as_slice());
-                                            staff_events(
-                                                heads,
-                                                rests,
-                                                marks,
-                                                staff.staff_space,
-                                                staff.line_ys[2],
-                                            )
-                                        }
-                                        _ => Vec::new(),
-                                    },
-                                    // Barline styles aren't recognized yet.
-                                    ..RawMeasure::default()
+                                    repeat: m.repeats.get(k).copied().filter(|&n| n > 0),
+                                    structure: m.structure.clone(),
+                                    markings: m
+                                        .markings
+                                        .get(k)
+                                        .map_or(&[][..], |v| v.as_slice())
+                                        .iter()
+                                        .map(|(x, kind, below)| {
+                                            let (before, before_upper, at) =
+                                                position(*x, &events, staff.staff_space, m);
+                                            RawMarking {
+                                                kind: kind.clone(),
+                                                before,
+                                                before_upper,
+                                                at,
+                                                below: *below,
+                                            }
+                                        })
+                                        .collect(),
+                                    chords: chords_at(
+                                        m.chords.get(k).map_or(&[][..], |v| v.as_slice()),
+                                        &events,
+                                        staff.staff_space,
+                                        m,
+                                    ),
+                                    events: events.into_iter().map(|(_, e)| e).collect(),
+                                    unread: false,
                                 }
                             })
                             .collect(),
                     })
                     .collect();
+                let staves = match self.part_count {
+                    Some(count) if system.parts.len() == staves.len() => {
+                        in_parts(staves, &system.parts, count)
+                    }
+                    _ => staves,
+                };
                 RawSystem { staves }
             })
             .collect();
@@ -137,9 +188,93 @@ impl PageLayout {
     }
 }
 
+/// Chord symbols (left edge, text) over a measure, placed among its
+/// events (x, event): a chord stands over the first event whose head
+/// starts at or after it.
+fn chords_at(
+    chords: &[(f64, String)],
+    events: &[(f64, transcribr_sanitize::RawEvent)],
+    sp: f64,
+    m: &MeasureBox,
+) -> Vec<RawChord> {
+    chords
+        .iter()
+        .map(|(x, text)| {
+            let (before, before_upper, at) = position(*x, events, sp, m);
+            RawChord {
+                text: text.clone(),
+                before,
+                before_upper,
+                at,
+            }
+        })
+        .collect()
+}
+
+/// Where something printed at column `x` over a measure stands: how
+/// many of its events (all, and those not in voice 2) start before it,
+/// and how far across the measure it is.
+fn position(
+    x: f64,
+    events: &[(f64, transcribr_sanitize::RawEvent)],
+    sp: f64,
+    m: &MeasureBox,
+) -> (usize, usize, f64) {
+    let before = |e: &&(f64, transcribr_sanitize::RawEvent)| e.0 < x + 0.3 * sp;
+    (
+        events.iter().filter(before).count(),
+        events
+            .iter()
+            .filter(before)
+            .filter(|e| e.1.voice != Some(2))
+            .count(),
+        (x - m.x0 as f64) / (m.x1 as f64 - m.x0 as f64).max(1.0),
+    )
+}
+
+/// `staves` placed at the parts they belong to, out of `count`; a part
+/// with no staff in the system rests throughout it (as a measure rest,
+/// or the same multi-bar rest as the staves shown).
+fn in_parts(staves: Vec<RawStaff>, parts: &[usize], count: usize) -> Vec<RawStaff> {
+    let mut slots: Vec<Option<RawStaff>> = vec![None; count.max(parts.len())];
+    let template: Vec<RawMeasure> = staves.first().map_or(Vec::new(), |s| s.measures.clone());
+    for (staff, &part) in staves.into_iter().zip(parts) {
+        if let Some(slot) = slots.get_mut(part) {
+            *slot = Some(staff);
+        }
+    }
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.unwrap_or_else(|| RawStaff {
+                measures: template
+                    .iter()
+                    .map(|m| RawMeasure {
+                        multi_rest: m.multi_rest,
+                        events: vec![transcribr_sanitize::RawEvent {
+                            kind: transcribr_sanitize::RawEventKind::MeasureRest,
+                            durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
+                            voice: None,
+                            tuplet: None,
+                            x: 0,
+                        }],
+                        ..RawMeasure::default()
+                    })
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
 /// Finds staves, barlines, systems and measures on a binarized page
 /// (ink `0`, background `255`).
 pub fn analyze_page(binary: &GrayImage) -> PageLayout {
+    analyze_page_with(binary, None)
+}
+
+/// [`analyze_page`], taking the noteheads, rests and what hangs on them
+/// from the learned detector's symbols (in `binary`'s pixels) when given.
+pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLayout {
     let staves = detect_staves(binary);
     let without_lines = remove_staff_lines(binary, &staves);
 
@@ -147,7 +282,10 @@ pub fn analyze_page(binary: &GrayImage) -> PageLayout {
         .into_iter()
         .map(|staff| {
             let (left, right) = staff_extent(binary, &staff);
-            let barlines = find_barlines(&without_lines, &staff, left, right);
+            let mut barlines = find_barlines(&without_lines, &staff, left, right);
+            if let Some(found) = found {
+                barlines = learned::with_barlines(barlines, &staff, found, left);
+            }
             StaffLayout {
                 staff,
                 left,
@@ -165,12 +303,19 @@ pub fn analyze_page(binary: &GrayImage) -> PageLayout {
             let mut system = build_system(&staves, members);
             detect_multi_rests(binary, &without_lines, &staves, &mut system, &templates);
             read_signatures(&without_lines, &staves, &mut system, &signature_templates);
-            read_music(&without_lines, &staves, &mut system, &signature_templates);
+            match found {
+                Some(found) => read_music_learned(&without_lines, &staves, &mut system, found),
+                None => read_music(&without_lines, &staves, &mut system, &signature_templates),
+            }
             system
         })
         .collect();
 
-    PageLayout { staves, systems }
+    PageLayout {
+        staves,
+        systems,
+        part_count: None,
+    }
 }
 
 /// Reads clef, key and time at the start of each measure on each staff:
@@ -244,6 +389,106 @@ fn read_music(
             .iter()
             .map(|&(i, from)| tuplet_marks(clean, &staves[i].staff, from, measure.x1, templates))
             .collect();
+    }
+}
+
+/// [`read_music`] with the noteheads and rests from the learned
+/// detector; tuplet numbers are still read from the pixels.
+fn read_music_learned(
+    clean: &GrayImage,
+    staves: &[StaffLayout],
+    system: &mut SystemLayout,
+    found: &[Found],
+) {
+    let templates = SignatureTemplates::builtin();
+    let members: Vec<&Staff> = system.staves.iter().map(|&i| &staves[i].staff).collect();
+    let per_staff = learned::by_staff(found, &members);
+    for measure in &mut system.measures {
+        let count = system.staves.len();
+        if measure.multi_rest.is_some() {
+            measure.heads = vec![Vec::new(); count];
+            measure.rests = vec![Vec::new(); count];
+            measure.tuplet_marks = vec![Vec::new(); count];
+            continue;
+        }
+        let ranges: Vec<(&Staff, u32)> = members
+            .iter()
+            .enumerate()
+            .map(|(k, &staff)| {
+                let from = measure
+                    .signatures
+                    .get(k)
+                    .map_or(measure.x0, |s| s.content_start.max(measure.x0));
+                (staff, from)
+            })
+            .collect();
+        measure.heads = ranges
+            .iter()
+            .zip(&per_staff)
+            .map(|(&(staff, from), found)| learned::heads(clean, staff, found, from, measure.x1))
+            .collect();
+        measure.rests = ranges
+            .iter()
+            .zip(&per_staff)
+            .map(|(&(staff, from), found)| learned::rests(staff, found, from, measure.x1))
+            .collect();
+        measure.tuplet_marks = ranges
+            .iter()
+            .zip(&per_staff)
+            .map(|(&(staff, from), found)| {
+                let read = tuplet_marks(clean, staff, from, measure.x1, &templates);
+                learned::with_tuplet_marks(read, staff, found, from, measure.x1)
+            })
+            .collect();
+        measure.repeats = vec![0; count];
+    }
+    // A sign repeating one bar fills its bar; one repeating n bars sits
+    // on the middle barline of the n bars it fills, each repeating the
+    // bar n before it.
+    for (k, found) in per_staff.iter().enumerate() {
+        for sign in found.iter() {
+            let n: u8 = match sign.class.as_str() {
+                "repeat1Bar" => 1,
+                "repeat2Bars" => 2,
+                "repeat4Bars" => 4,
+                _ => continue,
+            };
+            let x = sign.x();
+            let Some(i) = (if n == 1 {
+                system
+                    .measures
+                    .iter()
+                    .position(|m| m.x0 as f64 <= x && x <= m.x1 as f64)
+            } else {
+                system
+                    .measures
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| {
+                        (a.1.x1 as f64 - x)
+                            .abs()
+                            .total_cmp(&(b.1.x1 as f64 - x).abs())
+                    })
+                    .map(|(i, _)| i)
+            }) else {
+                continue;
+            };
+            let first = (i + 1).saturating_sub(n as usize / 2);
+            let first = if n == 1 { i } else { first };
+            for m in system.measures.iter_mut().skip(first).take(n as usize) {
+                m.repeats[k] = n;
+                // What the detector took for notes in the sign is the sign.
+                let sp = members[k].staff_space;
+                let near = |px: f64, py: f64| {
+                    px >= sign.x0 - 0.3 * sp
+                        && px <= sign.x1 + 0.3 * sp
+                        && py >= sign.y0 - 0.3 * sp
+                        && py <= sign.y1 + 0.3 * sp
+                };
+                m.heads[k].retain(|h| !near(h.x, h.y));
+                m.rests[k].retain(|r| !near(r.x, r.y));
+            }
+        }
     }
 }
 
@@ -678,6 +923,10 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
                 heads: Vec::new(),
                 rests: Vec::new(),
                 tuplet_marks: Vec::new(),
+                repeats: Vec::new(),
+                chords: Vec::new(),
+                structure: RawStructure::default(),
+                markings: Vec::new(),
             });
         }
         start = bar.x1;
@@ -698,12 +947,17 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
             heads: Vec::new(),
             rests: Vec::new(),
             tuplet_marks: Vec::new(),
+            repeats: Vec::new(),
+            chords: Vec::new(),
+            structure: RawStructure::default(),
+            markings: Vec::new(),
         });
     }
 
     SystemLayout {
         staves: members,
         measures,
+        parts: Vec::new(),
     }
 }
 

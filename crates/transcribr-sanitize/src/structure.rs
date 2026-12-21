@@ -10,8 +10,11 @@
 use serde::{Deserialize, Serialize};
 use transcribr_ir::Key;
 
-use crate::session::{BarStyle, Bounds, Flag};
-use crate::{consensus_time, RawMeasure, RawPage, RawStaff, RawSystem};
+use crate::session::{Bounds, Flag};
+use crate::{
+    consensus_time, RawChord, RawEvent, RawMarking, RawMeasure, RawPage, RawStaff, RawStructure,
+    RawSystem,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Structure {
@@ -52,9 +55,9 @@ pub struct Bar {
     pub keys: Vec<Option<i8>>,
     /// The number of bars a multi-bar rest here stands for.
     pub multi_rest: Option<u32>,
-    pub repeat_start: bool,
-    /// The barline that closes it.
-    pub barline: BarStyle,
+    /// Its repeats, barline, ending and jumps.
+    #[serde(default)]
+    pub structure: RawStructure,
     /// Why recognition was unsure of this bar: its barlines, time
     /// signature or rest count, or a staff without it. Only for showing:
     /// [`Structure::apply`] takes every bar as checked.
@@ -187,11 +190,10 @@ impl Structure {
                         time: bar_time,
                         keys: bar_keys,
                         multi_rest: count,
-                        repeat_start: present.iter().any(|r| r.repeat_start),
-                        barline: present
-                            .iter()
-                            .map(|r| r.barline)
-                            .find(|&b| b != BarStyle::Regular)
+                        // A system's staves share their barlines.
+                        structure: present
+                            .first()
+                            .map(|r| r.structure.clone())
                             .unwrap_or_default(),
                         flags,
                     });
@@ -307,6 +309,14 @@ impl SystemBars {
             .map(|k| {
                 let staff = system.staves.get(k).unwrap_or(&empty);
                 let (y0, y1) = self.staves.get(k).copied().unwrap_or_default();
+                // What isn't corrected here stays with a bar that still
+                // starts where it did: a repeat sign ("%"), a clef.
+                let same_start = |bar: &Bar| {
+                    staff
+                        .measures
+                        .iter()
+                        .find(|m| m.bounds.is_some_and(|b| b.x0 == bar.x0))
+                };
                 let mut measures: Vec<RawMeasure> = bars
                     .iter()
                     .enumerate()
@@ -324,19 +334,81 @@ impl SystemBars {
                             .flatten(),
                         key: bar_keys[i][k],
                         time: bar.time.map(|(b, t)| (b as u32, t as u32)),
-                        repeat_start: bar.repeat_start,
-                        barline: bar.barline,
+                        structure: bar.structure.clone(),
+                        repeat: same_start(bar).and_then(|m| m.repeat),
                         unread: self.added,
                         ..RawMeasure::default()
                     })
                     .collect();
-                for event in staff.measures.iter().flat_map(|m| &m.events) {
-                    // The last bar starting at or before it; anything
-                    // before the first bar goes into the first.
-                    let index = bars.iter().rposition(|b| b.x0 <= event.x).unwrap_or(0);
+
+                // The last bar starting at or before a column; anything
+                // before the first bar goes into the first.
+                let bar_at = |x: u32| bars.iter().rposition(|b| b.x0 <= x).unwrap_or(0);
+                // Each event as (measure it was read in, its place there),
+                // and the bar it goes to.
+                let events: Vec<((usize, usize), &RawEvent, usize)> = staff
+                    .measures
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(m, measure)| {
+                        measure
+                            .events
+                            .iter()
+                            .enumerate()
+                            .map(move |(j, e)| ((m, j), e))
+                    })
+                    .map(|(at, e)| (at, e, bar_at(e.x)))
+                    .collect();
+                for &(_, event, bar) in &events {
                     // A multi-bar rest has no notes.
-                    if measures[index].multi_rest.is_none() {
-                        measures[index].events.push(event.clone());
+                    if measures[bar].multi_rest.is_none() {
+                        measures[bar].events.push(event.clone());
+                    }
+                }
+
+                // Chord symbols and markings were placed among the events
+                // of the measure they were read in (before its `before`th
+                // event, `at` across it): they go to the bar of that event
+                // (or, after the last, the bar at their column) and are
+                // placed again among its events.
+                let place = |m: usize, before: usize, at: f64| -> (usize, usize, usize, f64) {
+                    let column = staff.measures[m].bounds.map_or(0.0, |b| {
+                        b.x0 as f64 + at.clamp(0.0, 1.0) * (b.x1 - b.x0) as f64
+                    });
+                    let bar = events
+                        .iter()
+                        .find(|(at, _, _)| *at == (m, before))
+                        .map_or_else(|| bar_at(column.round() as u32), |e| e.2);
+                    let earlier: Vec<&RawEvent> = events
+                        .iter()
+                        .filter(|(at, _, b)| *b == bar && *at < (m, before))
+                        .map(|e| e.1)
+                        .filter(|_| bars[bar].multi_rest.is_none_or(|c| c < 2))
+                        .collect();
+                    let upper = earlier.iter().filter(|e| e.voice != Some(2)).count();
+                    let b = bars[bar];
+                    let width = (b.x1.saturating_sub(b.x0)).max(1) as f64;
+                    let across = ((column - b.x0 as f64) / width).clamp(0.0, 1.0);
+                    (bar, earlier.len(), upper, across)
+                };
+                for (m, measure) in staff.measures.iter().enumerate() {
+                    for chord in &measure.chords {
+                        let (bar, before, before_upper, at) = place(m, chord.before, chord.at);
+                        measures[bar].chords.push(RawChord {
+                            before,
+                            before_upper,
+                            at,
+                            ..chord.clone()
+                        });
+                    }
+                    for marking in &measure.markings {
+                        let (bar, before, before_upper, at) = place(m, marking.before, marking.at);
+                        measures[bar].markings.push(RawMarking {
+                            before,
+                            before_upper,
+                            at,
+                            ..marking.clone()
+                        });
                     }
                 }
                 RawStaff { measures }
@@ -500,26 +572,78 @@ mod tests {
         assert_eq!(structure.bar_count(), 6);
 
         let bars = &mut structure.systems[0].bars;
-        bars[0].barline = BarStyle::Double;
+        bars[0].structure.double_bar = true;
         bars[1].multi_rest = Some(8);
-        bars[1].barline = BarStyle::RepeatEnd;
-        bars[2].repeat_start = true;
-        bars[2].barline = BarStyle::Final;
+        bars[1].structure.repeat_end = true;
+        bars[2].structure.repeat_start = true;
+        bars[2].structure.final_bar = true;
         assert_eq!(structure.bar_count(), 10);
         let score = session(&structure, &pages).score();
         assert_eq!(score.measure_count(), 10);
         let xml: String = xml(&score).lines().map(str::trim).collect();
         assert!(xml.contains("<multiple-rest>8</multiple-rest>"));
-        let order: Vec<usize> = [
-            "light-light</bar-style></barline></measure><measure number=\"2\"",
-            "<repeat direction=\"backward\"/></barline></measure><measure number=\"10\"",
-            "<repeat direction=\"forward\"/>",
-            "light-heavy</bar-style></barline></measure></part>",
-        ]
-        .iter()
-        .map(|s| xml.find(s).unwrap_or_else(|| panic!("{s} in {xml}")))
-        .collect();
-        assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+        let measure = |n: usize| {
+            let start = xml.find(&format!("<measure number=\"{n}\"")).unwrap();
+            let end = start + xml[start..].find("</measure>").unwrap();
+            xml[start..end].to_string()
+        };
+        assert!(measure(1).contains("light-light"), "{xml}");
+        // The rest's end repeat closes the last of its eight bars.
+        assert!(!measure(2).contains("backward"), "{xml}");
+        assert!(
+            measure(9).contains("<repeat direction=\"backward\"/>"),
+            "{xml}"
+        );
+        assert!(
+            measure(10).contains("<repeat direction=\"forward\"/>"),
+            "{xml}"
+        );
+        assert!(measure(10).contains("light-heavy"), "{xml}");
+    }
+
+    #[test]
+    fn chords_stay_with_their_notes_when_bars_change() {
+        // Bar 2's chord is before its second note; bar 1 has one at its
+        // start.
+        let mut pages = page(&[2, 2, 4]);
+        let chord = |text: &str, before, at| RawChord {
+            text: text.into(),
+            before,
+            before_upper: before,
+            at,
+        };
+        let measures = &mut pages[0].systems[0].staves[0].measures;
+        measures[0].chords = vec![chord("C7", 0, 0.0)];
+        measures[1].chords = vec![chord("F7", 1, 0.2)];
+        let mut structure = Structure::of(&pages);
+
+        // Joined, the F7 is before the joined bar's fourth note.
+        let bars = &mut structure.systems[0].bars;
+        bars[0].x1 = bars[1].x1;
+        bars.remove(1);
+        let joined = structure.apply(&pages);
+        let first = &joined[0].systems[0].staves[0].measures[0];
+        let placed: Vec<(&str, usize)> = first
+            .chords
+            .iter()
+            .map(|c| (c.text.as_str(), c.before))
+            .collect();
+        assert_eq!(placed, vec![("C7", 0), ("F7", 3)]);
+        assert!(first.chords[1].at > 0.5 && first.chords[1].at < 1.0);
+        xml(&Session::from_pages(&joined).score());
+
+        // Split before the F7's note, it starts the second bar.
+        let bars = &mut structure.systems[0].bars;
+        let mut second = bars[0].clone();
+        // (Bar 2's notes are at columns 105 and 115.)
+        (second.x0, second.time, second.keys) = (110, None, vec![None]);
+        bars[0].x1 = 109;
+        bars.insert(1, second);
+        let split = structure.apply(&pages);
+        let measures = &split[0].systems[0].staves[0].measures;
+        assert_eq!(measures[0].events.len(), 3);
+        assert_eq!(measures[1].chords[0].text, "F7");
+        assert_eq!(measures[1].chords[0].before, 0);
     }
 
     #[test]
@@ -576,8 +700,7 @@ mod tests {
             time: None,
             keys: vec![None],
             multi_rest: None,
-            repeat_start: false,
-            barline: BarStyle::Regular,
+            structure: RawStructure::default(),
             flags: Vec::new(),
         };
         structure.systems.insert(
@@ -764,8 +887,7 @@ mod tests {
                                 time: None,
                                 keys: Vec::new(),
                                 multi_rest: None,
-                                repeat_start: false,
-                                barline: BarStyle::Regular,
+                                structure: RawStructure::default(),
                                 flags: Vec::new(),
                             })
                             .collect();
@@ -780,13 +902,11 @@ mod tests {
                     }
                     3 => bars[i].multi_rest = Some(n),
                     _ => {
-                        bars[i].repeat_start = n % 2 == 0;
-                        bars[i].barline = [
-                            BarStyle::Regular,
-                            BarStyle::Double,
-                            BarStyle::Final,
-                            BarStyle::RepeatEnd,
-                        ][n as usize % 4];
+                        let structure = &mut bars[i].structure;
+                        structure.repeat_start = n % 2 == 0;
+                        structure.repeat_end = n % 3 == 0;
+                        structure.double_bar = n % 4 == 1;
+                        structure.final_bar = n % 5 == 2;
                     }
                 }
             }

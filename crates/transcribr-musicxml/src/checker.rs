@@ -24,6 +24,11 @@ pub enum CheckError {
     },
     #[error("{0} tie(s) started but never stopped")]
     UnclosedTies(usize),
+    #[error("part {part_id} measure {measure_number}: a hairpin starts inside another, stops without starting, or never stops")]
+    BadWedge {
+        part_id: String,
+        measure_number: String,
+    },
     #[error("tie stopped without a matching start, in part {0} measure {1}")]
     TieStopWithoutStart(String, String),
     #[error("no <divisions> declared before the first note")]
@@ -57,28 +62,7 @@ pub enum CheckError {
     UnclosedTuplet { part_id: String },
     #[error("part {part_id}: multiple-rest runs {remaining} measure(s) past the end of the part")]
     MultiRestOverrun { part_id: String, remaining: u32 },
-    #[error("part {part_id} measure {measure_number}: {problem}")]
-    BadBarline {
-        part_id: String,
-        measure_number: String,
-        problem: String,
-    },
 }
-
-/// The `<bar-style>` values MusicXML 4.0 allows.
-const BAR_STYLES: [&str; 11] = [
-    "regular",
-    "dotted",
-    "dashed",
-    "heavy",
-    "light-light",
-    "light-heavy",
-    "heavy-light",
-    "heavy-heavy",
-    "tick",
-    "short",
-    "none",
-];
 
 #[derive(Default)]
 struct NoteState {
@@ -107,9 +91,8 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
     // counting the current measure while it is open.
     let mut multi_rest_remaining: u32 = 0;
     let mut tuplet_open = false;
+    let mut wedge_open = false;
     let mut measure_has_notes = false;
-    // The open `<barline>`'s location ("right" if not given).
-    let mut barline: Option<String> = None;
 
     loop {
         match reader
@@ -122,6 +105,12 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                 let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
                 match name.as_str() {
                     "part" => {
+                        if wedge_open {
+                            return Err(CheckError::BadWedge {
+                                part_id: current_part.clone(),
+                                measure_number: current_measure.clone(),
+                            });
+                        }
                         for attr in e.attributes().flatten() {
                             if attr.key.as_ref() == b"id" {
                                 current_part = String::from_utf8_lossy(&attr.value).to_string();
@@ -139,22 +128,6 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                         measure_has_notes = false;
                     }
                     "note" => in_note = Some(NoteState::default()),
-                    "barline" => {
-                        let location = e
-                            .attributes()
-                            .flatten()
-                            .find(|a| a.key.as_ref() == b"location")
-                            .map(|a| String::from_utf8_lossy(&a.value).to_string())
-                            .unwrap_or_else(|| "right".to_string());
-                        if !["left", "right", "middle"].contains(&location.as_str()) {
-                            return Err(CheckError::BadBarline {
-                                part_id: current_part.clone(),
-                                measure_number: current_measure.clone(),
-                                problem: format!("location {location:?}"),
-                            });
-                        }
-                        barline = Some(location);
-                    }
                     "rest" => {
                         if let Some(note) = in_note.as_mut() {
                             note.is_rest = true;
@@ -196,24 +169,23 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                             });
                         }
                     }
-                    // A repeat faces into the passage: forward at its
-                    // start (a left barline), backward at its end.
-                    "repeat" => {
-                        let direction = e
+                    "wedge" => {
+                        let kind = e
                             .attributes()
                             .flatten()
-                            .find(|a| a.key.as_ref() == b"direction")
+                            .find(|a| a.key.as_ref() == b"type")
                             .map(|a| a.value.to_vec());
-                        let fits = matches!(
-                            (barline.as_deref(), direction.as_deref()),
-                            (Some("left"), Some(b"forward")) | (Some("right"), Some(b"backward"))
-                        );
-                        if !fits {
-                            return Err(CheckError::BadBarline {
+                        let bad = match kind.as_deref() {
+                            Some(b"crescendo") | Some(b"diminuendo") => {
+                                std::mem::replace(&mut wedge_open, true)
+                            }
+                            Some(b"stop") => !std::mem::replace(&mut wedge_open, false),
+                            _ => false,
+                        };
+                        if bad {
+                            return Err(CheckError::BadWedge {
                                 part_id: current_part.clone(),
                                 measure_number: current_measure.clone(),
-                                problem: "a repeat facing the wrong way, or outside a barline"
-                                    .to_string(),
                             });
                         }
                     }
@@ -280,17 +252,6 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                             note.voice = Some(text_buf.trim().to_string());
                         }
                     }
-                    "bar-style" => {
-                        let style = text_buf.trim();
-                        if !BAR_STYLES.contains(&style) {
-                            return Err(CheckError::BadBarline {
-                                part_id: current_part.clone(),
-                                measure_number: current_measure.clone(),
-                                problem: format!("bar-style {style:?}"),
-                            });
-                        }
-                    }
-                    "barline" => barline = None,
                     "multiple-rest" => {
                         let count: u32 = text_buf
                             .trim()
@@ -368,6 +329,12 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
         }
     }
 
+    if wedge_open {
+        return Err(CheckError::BadWedge {
+            part_id: current_part,
+            measure_number: current_measure,
+        });
+    }
     if open_ties != 0 {
         return Err(CheckError::UnclosedTies(open_ties as usize));
     }

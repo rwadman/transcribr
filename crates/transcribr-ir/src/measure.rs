@@ -1,8 +1,11 @@
 use thiserror::Error;
 
 use crate::attributes::{Clef, Key, Time};
+use crate::direction::Direction;
 use crate::event::{Event, NoteHead};
+use crate::harmony::Harmony;
 use crate::rational::Rational;
+use crate::structure::Structure;
 
 #[derive(Error, Debug)]
 pub enum VoiceError {
@@ -170,20 +173,6 @@ pub struct MeasureAttributes {
     pub time: Option<Time>,
 }
 
-/// The barline that closes a measure.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Barline {
-    #[default]
-    Regular,
-    /// Two thin lines: the end of a section.
-    Double,
-    /// A thin and a thick line: the end of the piece.
-    Final,
-    /// The end of a repeated passage: back to the last start-repeat, or
-    /// to the beginning.
-    RepeatEnd,
-}
-
 #[derive(Error, Debug)]
 pub enum MeasureError {
     #[error("measure has no voices")]
@@ -199,9 +188,9 @@ pub struct Measure {
     new_system: bool,
     multi_rest: Option<u32>,
     flagged: bool,
-    /// A repeated passage starts here.
-    repeat_start: bool,
-    barline: Barline,
+    harmonies: Vec<Harmony>,
+    structure: Structure,
+    directions: Vec<Direction>,
 }
 
 impl Measure {
@@ -220,8 +209,9 @@ impl Measure {
             new_system: false,
             multi_rest: None,
             flagged: false,
-            repeat_start: false,
-            barline: Barline::Regular,
+            harmonies: Vec::new(),
+            structure: Structure::default(),
+            directions: Vec::new(),
         })
     }
 
@@ -237,8 +227,9 @@ impl Measure {
             new_system: false,
             multi_rest: None,
             flagged: false,
-            repeat_start: false,
-            barline: Barline::Regular,
+            harmonies: Vec::new(),
+            structure: Structure::default(),
+            directions: Vec::new(),
         }
     }
 
@@ -263,31 +254,51 @@ impl Measure {
         self
     }
 
+    /// The measure with chord symbols, in order of their offsets. One
+    /// whose offset isn't within the measure is dropped.
+    pub fn with_harmonies(mut self, mut harmonies: Vec<Harmony>) -> Self {
+        let length = self.length();
+        harmonies.retain(|h| h.offset >= Rational::ZERO && h.offset < length);
+        harmonies.sort_by_key(|h| h.offset);
+        self.harmonies = harmonies;
+        self
+    }
+
+    pub fn harmonies(&self) -> &[Harmony] {
+        &self.harmonies
+    }
+
+    /// The measure with its repeats, ending, barline and jumps.
+    pub fn with_structure(mut self, structure: Structure) -> Self {
+        self.structure = structure;
+        self
+    }
+
+    pub fn structure(&self) -> &Structure {
+        &self.structure
+    }
+
+    /// The measure with its dynamics, hairpins, rehearsal marks, tempo
+    /// marks and text, in order of their offsets (and at the same offset,
+    /// in the order given: a hairpin's end must come before the next
+    /// one's start). One whose offset isn't within the measure is dropped.
+    pub fn with_directions(mut self, mut directions: Vec<Direction>) -> Self {
+        let length = self.length();
+        directions.retain(|d| d.offset >= Rational::ZERO && d.offset < length);
+        directions.sort_by_key(|d| d.offset);
+        self.directions = directions;
+        self
+    }
+
+    pub fn directions(&self) -> &[Direction] {
+        &self.directions
+    }
+
     /// Marks this measure as uncertain, so the user can see where to
     /// look (written as a small "?" above the staff).
     pub fn with_flag(mut self) -> Self {
         self.flagged = true;
         self
-    }
-
-    /// The same measure with a start-repeat barline at its start.
-    pub fn with_repeat_start(mut self) -> Self {
-        self.repeat_start = true;
-        self
-    }
-
-    /// The same measure closed by `barline`.
-    pub fn with_barline(mut self, barline: Barline) -> Self {
-        self.barline = barline;
-        self
-    }
-
-    pub fn repeat_start(&self) -> bool {
-        self.repeat_start
-    }
-
-    pub fn barline(&self) -> Barline {
-        self.barline
     }
 
     pub fn new_system(&self) -> bool {

@@ -1,0 +1,524 @@
+//! Noteheads, rests and what hangs on them, from the learned detector
+//! (PLAN.md M6, `transcribr-detector`) instead of the pixel tests in
+//! `notes` and `rests`. The detector names each symbol's kind and box
+//! and keeps working on scans and photos where those tests fail; the
+//! staff gives each head its position, and stems, beams and ties are
+//! still measured on the ink, where they connect.
+
+use image::GrayImage;
+
+use crate::layout::Barline;
+use crate::notes::{self, Head, HeadKind, Stem};
+use crate::rests::{Rest, RestKind};
+use crate::staff::Staff;
+use crate::ties::attach_ties;
+
+/// A symbol the learned detector found, in pixels of the page it was
+/// given (the same page the layout is read from).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    /// The detector's class name: `noteheadBlack`, `rest8th`,
+    /// `accidentalFlat`, …
+    pub class: String,
+    pub score: f32,
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
+impl Found {
+    pub fn x(&self) -> f64 {
+        (self.x0 + self.x1) / 2.0
+    }
+
+    pub fn y(&self) -> f64 {
+        (self.y0 + self.y1) / 2.0
+    }
+
+    fn height(&self) -> f64 {
+        self.y1 - self.y0
+    }
+}
+
+/// Which of `staves` each symbol belongs to: the nearest, if it is within
+/// six staff spaces of it (ledger lines, flags and dots reach that far;
+/// chord symbols and lyrics further out are not wanted).
+pub fn by_staff<'a>(found: &'a [Found], staves: &[&Staff]) -> Vec<Vec<&'a Found>> {
+    let mut out = vec![Vec::new(); staves.len()];
+    for f in found {
+        let y = f.y();
+        let nearest = staves
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let d = if y < s.top() {
+                    s.top() - y
+                } else {
+                    (y - s.bottom()).max(0.0)
+                };
+                (i, d, s.staff_space)
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((i, d, sp)) = nearest {
+            if d <= 6.0 * sp {
+                out[i].push(f);
+            }
+        }
+    }
+    out
+}
+
+/// The staff position (half spaces above the bottom line) at height `y`.
+fn position(staff: &Staff, y: f64) -> i32 {
+    ((staff.line_ys[4] - y) / (staff.staff_space / 2.0)).round() as i32
+}
+
+/// The noteheads among `found` (one staff's symbols) between columns `x0`
+/// and `x1`, with their accidentals, dots and flags; stems, beams and
+/// ties are read from `clean` (staff lines removed, ink `0`).
+pub fn heads(clean: &GrayImage, staff: &Staff, found: &[&Found], x0: u32, x1: u32) -> Vec<Head> {
+    let sp = staff.staff_space;
+    let inside = |f: &&&Found| f.x() >= x0 as f64 && f.x() <= x1 as f64;
+    let ink = |x: i64, y: i64| {
+        x >= 0
+            && y >= 0
+            && (x as u32) < clean.width()
+            && (y as u32) < clean.height()
+            && clean.get_pixel(x as u32, y as u32)[0] == 0
+    };
+    // A cue's heads are about three quarters the height of the staff's
+    // usual ones; the boxes vary by a tenth or so, so compare with those.
+    let mut heights: Vec<f64> = found
+        .iter()
+        .filter(|f| f.class.starts_with("notehead") && !f.class.starts_with("noteheadSlash"))
+        .map(|f| f.height())
+        // A head on a ledger line shares its centre with the line, and the
+        // model's one box per centre can come out as the line's.
+        .filter(|&h| h >= 0.5 * sp)
+        .collect();
+    heights.sort_by(f64::total_cmp);
+    let usual = heights.get(heights.len() / 2).copied().unwrap_or(1.08 * sp);
+    let mut heads: Vec<Head> = found
+        .iter()
+        .filter(inside)
+        .filter_map(|f| {
+            let (kind, cross) = match f.class.as_str() {
+                "noteheadBlack" => (HeadKind::Filled, false),
+                "noteheadXBlack" => (HeadKind::Filled, true),
+                "noteheadHalf" | "noteheadWhole" => (HeadKind::Hollow, false),
+                "noteheadXHollow" => (HeadKind::Hollow, true),
+                "noteheadSlash" | "noteheadSlashHollow" => (HeadKind::Slash, false),
+                _ => return None,
+            };
+            let y = f.y();
+            Some(Head {
+                x: f.x(),
+                y,
+                position: position(staff, y),
+                kind,
+                stem: None,
+                beams: 0,
+                dotted: false,
+                accidental: None,
+                tied: false,
+                small: kind != HeadKind::Slash
+                    && f.height() >= 0.5 * sp
+                    && f.height() < 0.85 * usual,
+                cross,
+            })
+        })
+        .collect();
+    heads.sort_by(|a, b| a.x.total_cmp(&b.x));
+
+    // Flags hang from the stem's tip; each says how many beams the note
+    // has, as a beam would.
+    let flags: Vec<(&Found, u8)> = found
+        .iter()
+        .filter(inside)
+        .filter_map(|f| {
+            let n = match f.class.as_str() {
+                "flag8thUp" | "flag8thDown" => 1,
+                "flag16thUp" | "flag16thDown" => 2,
+                "flag32ndUp" | "flag32ndDown" => 3,
+                _ => return None,
+            };
+            Some((*f, n))
+        })
+        .collect();
+    let beams: Vec<&Found> = found
+        .iter()
+        .filter(|f| f.class == "beam")
+        .copied()
+        .collect();
+    let stems: Vec<&Found> = found
+        .iter()
+        .filter(|f| f.class == "stem")
+        .copied()
+        .collect();
+    for head in &mut heads {
+        head.stem = notes::find_stem(&ink, head, sp).or_else(|| learned_stem(&stems, head, sp));
+        if let Some(stem) = head.stem {
+            // On a clean page the ink says how many beams cross the stem;
+            // where it breaks up, the detector's beams do.
+            let beams = notes::count_beams(&ink, head, stem, sp).max(beams_at(&beams, stem, sp));
+            let flag = flags
+                .iter()
+                .filter(|(f, _)| {
+                    (f.x0 - stem.x as f64).abs() <= 0.6 * sp
+                        && (stem.end_y as f64) >= f.y0 - sp
+                        && (stem.end_y as f64) <= f.y1 + sp
+                })
+                .map(|&(_, n)| n)
+                .max()
+                .unwrap_or(0);
+            head.beams = beams.max(flag);
+        }
+    }
+
+    // Each dot goes to the nearest head on its left, in the same space
+    // or the space above a head on a line.
+    for dot in found
+        .iter()
+        .filter(inside)
+        .filter(|f| f.class == "augmentationDot")
+    {
+        let target = heads
+            .iter_mut()
+            .filter(|h| {
+                let gap = dot.x() - h.x;
+                gap > 0.3 * sp && gap < 2.5 * sp && (dot.y() - h.y).abs() < 0.8 * sp
+            })
+            .min_by(|a, b| a.x.total_cmp(&b.x).reverse());
+        if let Some(head) = target {
+            head.dotted = true;
+        }
+    }
+
+    // Each accidental goes to the nearest head to its right at the staff
+    // position it marks: a sharp's or natural's middle, a flat's bowl.
+    let mut accidentals: Vec<&Found> = found
+        .iter()
+        .filter(inside)
+        .filter(|f| f.class.starts_with("accidental"))
+        .copied()
+        .collect();
+    // In a chord, accidentals stack leftwards; the nearest go first.
+    accidentals.sort_by(|a, b| b.x().total_cmp(&a.x()));
+    for acc in accidentals {
+        let (alter, anchor) = match acc.class.as_str() {
+            "accidentalSharp" => (1, acc.y()),
+            "accidentalNatural" => (0, acc.y()),
+            "accidentalFlat" => (-1, acc.y1 - 0.5 * sp),
+            "accidentalDoubleSharp" => (2, acc.y()),
+            "accidentalDoubleFlat" => (-2, acc.y1 - 0.5 * sp),
+            _ => continue,
+        };
+        let at = position(staff, anchor);
+        let target = heads
+            .iter_mut()
+            .filter(|h| (h.position - at).abs() <= 1 && h.accidental.is_none())
+            .filter(|h| {
+                let gap = h.x - acc.x1;
+                gap >= -0.2 * sp && gap <= 4.0 * sp
+            })
+            .min_by_key(|h| ((h.position - at).abs(), (h.x * 8.0) as i64));
+        if let Some(head) = target {
+            head.accidental = Some(alter);
+        }
+    }
+
+    attach_ties(clean, staff, &mut heads, x0, x1);
+    heads
+}
+
+/// The stem the detector found beside `head`, if the ink didn't show one:
+/// a stem box at the head's right edge rising from it, or at its left
+/// edge falling.
+fn learned_stem(stems: &[&Found], head: &Head, sp: f64) -> Option<Stem> {
+    stems
+        .iter()
+        .filter(|s| s.y1 - s.y0 >= 2.0 * sp)
+        .find_map(|s| {
+            let x = s.x();
+            let up =
+                (x - (head.x + 0.55 * sp)).abs() <= 0.35 * sp && (s.y1 - head.y).abs() <= 0.8 * sp;
+            let down =
+                (x - (head.x - 0.55 * sp)).abs() <= 0.35 * sp && (s.y0 - head.y).abs() <= 0.8 * sp;
+            (up || down).then(|| Stem {
+                x: x.round().max(0.0) as u32,
+                end_y: (if up { s.y0 } else { s.y1 }).max(0.0) as u32,
+                up,
+            })
+        })
+}
+
+/// How many of the detector's beams cross `stem` near its tip. A beam's
+/// box is that of a slanted bar, so the beam runs along one of its
+/// diagonals; either one passing the tip's stretch of the stem counts.
+fn beams_at(beams: &[&Found], stem: Stem, sp: f64) -> u8 {
+    let x = stem.x as f64;
+    let tip = stem.end_y as f64;
+    // From just beyond the tip to three spaces back toward the head.
+    let (lo, hi) = if stem.up {
+        (tip - 0.6 * sp, tip + 3.0 * sp)
+    } else {
+        (tip - 3.0 * sp, tip + 0.6 * sp)
+    };
+    let n = beams
+        .iter()
+        .filter(|b| b.x0 - 0.2 * sp <= x && x <= b.x1 + 0.2 * sp)
+        .filter(|b| {
+            let t = ((x - b.x0) / (b.x1 - b.x0).max(1.0)).clamp(0.0, 1.0);
+            let half = 0.25 * sp;
+            let falling = b.y0 + half + t * (b.y1 - b.y0 - 2.0 * half);
+            let rising = b.y1 - half - t * (b.y1 - b.y0 - 2.0 * half);
+            [falling, rising].iter().any(|&y| lo <= y && y <= hi)
+        })
+        .count();
+    n.min(4) as u8
+}
+
+/// `barlines` (found in the pixels, left to right) together with those
+/// the detector found across `staff` that they lack: on a scan, broken
+/// strokes and noise hide many from the pixel test. A barline at the
+/// staff's start, `left`, opens the system and isn't a measure's.
+pub fn with_barlines(
+    mut barlines: Vec<Barline>,
+    staff: &Staff,
+    found: &[Found],
+    left: u32,
+) -> Vec<Barline> {
+    let sp = staff.staff_space;
+    let dots: Vec<&Found> = found
+        .iter()
+        .filter(|f| f.class == "repeatDot")
+        .filter(|f| f.y() > staff.top() && f.y() < staff.bottom())
+        .collect();
+    for f in found.iter().filter(|f| f.class == "barline") {
+        // A barline joining a system's staves is one box over them all.
+        if f.y0 > staff.top() + 0.6 * sp || f.y1 < staff.bottom() - 0.6 * sp {
+            continue;
+        }
+        if f.x1 <= left as f64 + sp {
+            continue;
+        }
+        let near = barlines
+            .iter()
+            .any(|b| b.x0 as f64 - sp <= f.x1 && f.x0 <= b.x1 as f64 + sp);
+        if near {
+            continue;
+        }
+        let x1 = f.x1.max(0.0) as u32;
+        barlines.push(Barline {
+            x0: f.x0.max(0.0) as u32,
+            x1,
+            repeat_start: dots
+                .iter()
+                .any(|d| d.x() > x1 as f64 && d.x() < x1 as f64 + 1.5 * sp),
+        });
+    }
+    barlines.sort_by_key(|b| b.x0);
+    // A double or final barline is two strokes the detector may box
+    // apart.
+    let mut grouped: Vec<Barline> = Vec::new();
+    for b in barlines {
+        match grouped.last_mut() {
+            Some(g) if (b.x0 as f64 - g.x1 as f64) <= sp => {
+                g.x1 = g.x1.max(b.x1);
+                g.repeat_start |= b.repeat_start;
+            }
+            _ => grouped.push(b),
+        }
+    }
+    grouped
+}
+
+/// `marks` (tuplet numbers read from the pixels: centre and number) with
+/// the numbers the detector read between columns `x0` and `x1` that they
+/// lack.
+pub fn with_tuplet_marks(
+    mut marks: Vec<(f64, f64, u8)>,
+    staff: &Staff,
+    found: &[&Found],
+    x0: u32,
+    x1: u32,
+) -> Vec<(f64, f64, u8)> {
+    let sp = staff.staff_space;
+    for f in found {
+        let Some(n) = f
+            .class
+            .strip_prefix("tuplet")
+            .and_then(|n| n.parse::<u8>().ok())
+        else {
+            continue;
+        };
+        let (x, y) = (f.x(), f.y());
+        if x < x0 as f64 || x > x1 as f64 {
+            continue;
+        }
+        if !marks
+            .iter()
+            .any(|&(mx, my, _)| (mx - x).abs() < sp && (my - y).abs() < sp)
+        {
+            marks.push((x, y, n));
+        }
+    }
+    marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    marks
+}
+
+/// The rests among `found` (one staff's symbols) between columns `x0`
+/// and `x1`.
+pub fn rests(staff: &Staff, found: &[&Found], x0: u32, x1: u32) -> Vec<Rest> {
+    let sp = staff.staff_space;
+    let inside = |f: &&&Found| f.x() >= x0 as f64 && f.x() <= x1 as f64;
+    let mut rests: Vec<Rest> = found
+        .iter()
+        .filter(inside)
+        .filter_map(|f| {
+            // Each kind's usual height, in staff spaces, to tell a cue's.
+            let (kind, height) = match f.class.as_str() {
+                "restWhole" => (RestKind::Whole, 0.5),
+                "restHalf" => (RestKind::Half, 0.5),
+                "restQuarter" => (RestKind::Quarter, 2.9),
+                "rest8th" => (RestKind::Eighth, 1.8),
+                "rest16th" => (RestKind::Sixteenth, 2.8),
+                "rest32nd" => (RestKind::ThirtySecond, 3.8),
+                _ => return None,
+            };
+            Some(Rest {
+                x: f.x(),
+                y: f.y(),
+                kind,
+                dotted: false,
+                small: f.height() < 0.8 * height * sp,
+            })
+        })
+        .collect();
+    rests.sort_by(|a, b| a.x.total_cmp(&b.x));
+    for dot in found
+        .iter()
+        .filter(inside)
+        .filter(|f| f.class == "augmentationDot")
+    {
+        let target = rests
+            .iter_mut()
+            .filter(|r| {
+                let gap = dot.x() - r.x;
+                gap > 0.3 * sp && gap < 2.5 * sp && (dot.y() - r.y).abs() < 2.0 * sp
+            })
+            .min_by(|a, b| a.x.total_cmp(&b.x).reverse());
+        if let Some(rest) = target {
+            rest.dotted = true;
+        }
+    }
+    rests
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn staff() -> Staff {
+        Staff {
+            line_ys: [100.0, 110.0, 120.0, 130.0, 140.0],
+            staff_space: 10.0,
+            line_thickness: 1.0,
+        }
+    }
+
+    fn found(class: &str, x: f64, y: f64, w: f64, h: f64) -> Found {
+        Found {
+            class: class.into(),
+            score: 0.9,
+            x0: x - w / 2.0,
+            y0: y - h / 2.0,
+            x1: x + w / 2.0,
+            y1: y + h / 2.0,
+        }
+    }
+
+    #[test]
+    fn heads_get_positions_accidentals_and_dots() {
+        let page = GrayImage::from_pixel(400, 300, image::Luma([255]));
+        let staff = staff();
+        let all = [
+            // F on the bottom space with a sharp; a dotted G above it.
+            found("noteheadBlack", 100.0, 135.0, 13.0, 11.0),
+            found("accidentalSharp", 85.0, 135.0, 8.0, 27.0),
+            found("noteheadHalf", 150.0, 130.0, 13.0, 11.0),
+            found("augmentationDot", 162.0, 125.0, 4.0, 4.0),
+            // A cue-sized head, and a flat whose bowl marks B.
+            found("noteheadBlack", 200.0, 120.0, 10.0, 8.0),
+            found("accidentalFlat", 240.0, 112.0, 8.0, 24.0),
+            found("noteheadBlack", 255.0, 120.0, 13.0, 11.0),
+            // Outside the measure.
+            found("noteheadBlack", 390.0, 120.0, 13.0, 11.0),
+        ];
+        let refs: Vec<&Found> = all.iter().collect();
+        let heads = heads(&page, &staff, &refs, 50, 300);
+        let summary: Vec<_> = heads
+            .iter()
+            .map(|h| (h.position, h.kind, h.accidental, h.dotted, h.small))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (1, HeadKind::Filled, Some(1), false, false),
+                (2, HeadKind::Hollow, None, true, false),
+                (4, HeadKind::Filled, None, false, true),
+                (4, HeadKind::Filled, Some(-1), false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn rests_by_kind_with_dots_and_cue_size() {
+        let staff = staff();
+        let all = [
+            found("restQuarter", 100.0, 120.0, 10.0, 29.0),
+            found("augmentationDot", 112.0, 125.0, 4.0, 4.0),
+            found("rest8th", 150.0, 120.0, 9.0, 12.0),
+        ];
+        let refs: Vec<&Found> = all.iter().collect();
+        let rests = rests(&staff, &refs, 0, 300);
+        let summary: Vec<_> = rests.iter().map(|r| (r.kind, r.dotted, r.small)).collect();
+        assert_eq!(
+            summary,
+            [
+                (RestKind::Quarter, true, false),
+                (RestKind::Eighth, false, true)
+            ]
+        );
+    }
+
+    #[test]
+    fn tuplet_numbers_join_those_read_from_the_pixels() {
+        let staff = staff();
+        let all = [
+            found("tuplet5", 100.0, 80.0, 6.0, 9.0),
+            found("tuplet3", 200.0, 80.0, 6.0, 9.0),
+            found("tuplet", 200.0, 82.0, 60.0, 14.0),
+            found("tuplet3", 500.0, 80.0, 6.0, 9.0),
+        ];
+        let refs: Vec<&Found> = all.iter().collect();
+        let marks = with_tuplet_marks(vec![(201.0, 81.0, 3)], &staff, &refs, 0, 300);
+        assert_eq!(marks, [(100.0, 80.0, 5), (201.0, 81.0, 3)]);
+    }
+
+    #[test]
+    fn symbols_go_to_the_nearest_staff() {
+        let upper = staff();
+        let mut lower = staff();
+        lower.line_ys = lower.line_ys.map(|y| y + 100.0);
+        let all = [
+            found("noteheadBlack", 10.0, 150.0, 13.0, 11.0),
+            found("noteheadBlack", 10.0, 195.0, 13.0, 11.0),
+            found("chordText", 10.0, 20.0, 40.0, 15.0),
+        ];
+        let split = by_staff(&all, &[&upper, &lower]);
+        assert_eq!(split[0].len(), 1);
+        assert_eq!(split[1].len(), 1);
+    }
+}

@@ -9,6 +9,8 @@ pub struct NoteHead {
     /// Drawn as a slash (rhythm only, as in a solo section): the pitch
     /// is just where it sits on the staff.
     pub slash: bool,
+    /// Drawn as an x (a cymbal or hi-hat in a drum part, a ghost note).
+    pub cross: bool,
     pub tie_start: Option<SpanId>,
     pub tie_stop: Option<SpanId>,
 }
@@ -18,6 +20,7 @@ impl NoteHead {
         NoteHead {
             pitch,
             slash: false,
+            cross: false,
             tie_start: None,
             tie_stop: None,
         }

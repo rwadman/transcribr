@@ -41,10 +41,28 @@ pub fn staff_events(
     sp: f64,
     middle_y: f64,
 ) -> Vec<RawEvent> {
+    staff_events_at(heads, rests, tuplet_marks, sp, middle_y)
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect()
+}
+
+/// [`staff_events`], each with its x (its leftmost head's, or its rest's,
+/// centre).
+pub fn staff_events_at(
+    heads: &[Head],
+    rests: &[Rest],
+    tuplet_marks: &[(f64, f64, u8)],
+    sp: f64,
+    middle_y: f64,
+) -> Vec<(f64, RawEvent)> {
     let mut chords: Vec<Vec<&Head>> = Vec::new();
     for head in heads {
         let same = chords.iter_mut().find(|chord| {
             let first = chord[0];
+            if first.small != head.small {
+                return false;
+            }
             match (first.stem, head.stem) {
                 (Some(a), Some(b)) => a.up == b.up && a.x.abs_diff(b.x) <= 3,
                 (None, None) => (first.x - head.x).abs() < 0.5 * sp,
@@ -91,10 +109,23 @@ pub fn staff_events(
             }
         })
         .collect();
+    // Small (cue) notes with normal ones: the cue is a voice above.
+    let cued = heads.iter().any(|h| h.small) || rests.iter().any(|r| r.small);
+    let mixed = cued && (heads.iter().any(|h| !h.small) || rests.iter().any(|r| !r.small));
+    let rest_voices: Vec<Option<u8>> = if mixed {
+        rests
+            .iter()
+            .map(|r| Some(if r.small { 1 } else { 2 }))
+            .collect()
+    } else {
+        rest_voices
+    };
     // Without stems sounding together, notes go against the displaced
     // rests: under a raised rest, or over a lowered one.
-    let note_voice = |up: Option<bool>| {
-        if two_voices {
+    let note_voice = |up: Option<bool>, small: bool| {
+        if mixed {
+            Some(if small { 1 } else { 2 })
+        } else if two_voices {
             up.map(|up| if up { 1 } else { 2 })
         } else if rest_voices.contains(&Some(1)) && !rest_voices.contains(&Some(2)) {
             Some(2)
@@ -147,6 +178,7 @@ pub fn staff_events(
                     accidental: h.accidental,
                     tied: h.tied,
                     slash: h.kind == HeadKind::Slash,
+                    cross: h.cross,
                 })
                 .collect();
             let mut top = chord.iter().map(|h| h.y).fold(f64::INFINITY, f64::min) - 0.5 * sp;
@@ -161,7 +193,7 @@ pub fn staff_events(
                 RawEvent {
                     kind: RawEventKind::Notes(positions),
                     durations,
-                    voice: note_voice(first.stem.map(|s| s.up)),
+                    voice: note_voice(first.stem.map(|s| s.up), first.small),
                     tuplet: None,
                     x: pixel(x),
                 },
@@ -257,7 +289,7 @@ pub fn staff_events(
                 .collect();
         }
     }
-    events.into_iter().map(|(_, _, e)| e).collect()
+    events.into_iter().map(|(x, _, e)| (x, e)).collect()
 }
 
 /// A column on the page.
@@ -302,6 +334,8 @@ mod tests {
             dotted: false,
             accidental: None,
             tied: false,
+            small: false,
+            cross: false,
         }
     }
 
@@ -329,6 +363,7 @@ mod tests {
             y: 0.0,
             kind: RestKind::Quarter,
             dotted: true,
+            small: false,
         };
         let events = staff_events(
             &[head(10.0, 0, 18, 0), head(40.0, 0, 48, 0)],
@@ -354,6 +389,7 @@ mod tests {
             y: 30.0,
             kind: RestKind::Quarter,
             dotted: false,
+            small: false,
         };
         let events = staff_events(&[head(10.0, 6, 18, 0), down], &[lowered], &[], 12.0, 0.0);
         let voices: Vec<_> = events.iter().map(|e| e.voice).collect();
@@ -370,5 +406,20 @@ mod tests {
         });
         let events = staff_events(&[head(10.0, 0, 18, 0), down], &[], &[], 12.0, 0.0);
         assert!(events.iter().all(|e| e.voice.is_none()));
+    }
+
+    #[test]
+    fn small_cue_notes_are_a_voice_above_the_others() {
+        let mut cue = head(10.0, 9, 18, 0);
+        cue.small = true;
+        let slash = Head {
+            kind: HeadKind::Slash,
+            stem: None,
+            ..head(10.0, 4, 0, 0)
+        };
+        let events = staff_events(&[cue, slash], &[], &[], 12.0, 0.0);
+        let mut voices: Vec<_> = events.iter().map(|e| e.voice).collect();
+        voices.sort();
+        assert_eq!(voices, [Some(1), Some(2)]);
     }
 }

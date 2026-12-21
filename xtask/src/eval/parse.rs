@@ -27,6 +27,26 @@ pub struct Measure {
     pub multi_rest: Option<u32>,
     /// Clef, key and time in force at the start of this measure.
     pub signature: Signature,
+    /// Chord symbols, in order.
+    pub chords: Vec<Chord>,
+    /// Its part in the form: "repeat-start", "repeat-end",
+    /// "ending-start:1", "ending-stop:2", "ending-open:2", "double",
+    /// "final", "segno", "coda", "ds", "dc", "tocoda", "fine".
+    pub structure: Vec<String>,
+    /// Other markings: "dyn:mf", "wedge:crescendo", "wedge:stop",
+    /// "reh:A", "tempo:92", "text:swing".
+    pub markings: Vec<String>,
+}
+
+/// A chord symbol: where in the measure, and what it says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chord {
+    pub onset: Rational,
+    /// Step (0 = C) and alteration; `None` for "no chord".
+    pub root: Option<(u8, i8)>,
+    pub bass: Option<(u8, i8)>,
+    /// The MusicXML kind ("dominant", "minor-seventh", …).
+    pub kind: String,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -148,6 +168,116 @@ fn parse_part(part: Node) -> Result<Vec<Staff>> {
                 }
             }
             match name {
+                "barline" => {
+                    let left = el.attribute("location") == Some("left");
+                    let style = child_text(el, "bar-style").unwrap_or("");
+                    let repeat = child(el, "repeat").and_then(|r| r.attribute("direction"));
+                    let mut items: Vec<String> = Vec::new();
+                    match (left, repeat) {
+                        (true, Some("forward")) => items.push("repeat-start".into()),
+                        (false, Some("backward")) => items.push("repeat-end".into()),
+                        (false, None) if style == "light-light" => items.push("double".into()),
+                        (false, None) if style == "light-heavy" => items.push("final".into()),
+                        _ => {}
+                    }
+                    if let Some(ending) = child(el, "ending") {
+                        let number = ending.attribute("number").unwrap_or("").replace(' ', "");
+                        let kind = match ending.attribute("type") {
+                            Some("start") => "start",
+                            Some("stop") => "stop",
+                            _ => "open",
+                        };
+                        items.push(format!("ending-{kind}:{number}"));
+                    }
+                    for m in &mut current {
+                        m.structure.extend(items.iter().cloned());
+                    }
+                }
+                "direction" => {
+                    // From the signs and words printed, and from <sound>,
+                    // which says what they mean ("To ⊕" is words "To" and
+                    // tocoda): each item once per direction.
+                    let mut items: Vec<String> = Vec::new();
+                    for t in el.descendants().filter(|n| n.is_element()) {
+                        let in_type = t.parent().is_some_and(|p| p.has_tag_name("direction-type"));
+                        match t.tag_name().name() {
+                            "segno" if in_type => items.push("segno".into()),
+                            "coda" if in_type => items.push("coda".into()),
+                            "words" => items.extend(jump_words(t.text().unwrap_or(""))),
+                            "sound" => {
+                                for (attribute, item) in [
+                                    ("dalsegno", "ds"),
+                                    ("dacapo", "dc"),
+                                    ("tocoda", "tocoda"),
+                                    ("fine", "fine"),
+                                ] {
+                                    if t.attribute(attribute).is_some() {
+                                        items.push(item.into());
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    let mut markings: Vec<String> = Vec::new();
+                    for t in el.descendants().filter(|n| n.is_element()) {
+                        match t.tag_name().name() {
+                            "dynamics" => {
+                                markings.extend(t.children().filter(|c| c.is_element()).map(|c| {
+                                    match c.tag_name().name() {
+                                        "other-dynamics" => {
+                                            format!("dyn:{}", c.text().unwrap_or("").trim())
+                                        }
+                                        name => format!("dyn:{name}"),
+                                    }
+                                }))
+                            }
+                            "wedge" => {
+                                if let Some(kind @ ("crescendo" | "diminuendo" | "stop")) =
+                                    t.attribute("type")
+                                {
+                                    markings.push(format!("wedge:{kind}"))
+                                }
+                            }
+                            "rehearsal" => {
+                                markings.push(format!("reh:{}", t.text().unwrap_or("").trim()))
+                            }
+                            "per-minute" => {
+                                markings.push(format!("tempo:{}", t.text().unwrap_or("").trim()))
+                            }
+                            "words" => {
+                                let text = t.text().unwrap_or("");
+                                let plain = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                                // Dynamics set as text in the music font.
+                                let dynamic: Option<String> = (!plain.is_empty())
+                                    .then(|| plain.chars().map(dynamic_letter).collect())
+                                    .flatten();
+                                if let Some(letters) = dynamic {
+                                    markings.push(format!("dyn:{letters}"));
+                                } else if jump_words(text).is_empty()
+                                    && !plain.is_empty()
+                                    // transcribr's own "look here" mark.
+                                    && plain != "?"
+                                {
+                                    markings.push(format!("text:{}", plain.to_lowercase()));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    for m in &mut current {
+                        m.markings.extend(markings.iter().cloned());
+                    }
+                    items.sort();
+                    items.dedup();
+                    // A coda sign beside "To" is the To Coda's.
+                    if items.iter().any(|i| i == "tocoda") {
+                        items.retain(|i| i != "coda");
+                    }
+                    for m in &mut current {
+                        m.structure.extend(items.iter().cloned());
+                    }
+                }
                 "attributes" => {
                     update_signatures(el, &mut signatures);
                     if let Some(d) = child_num::<i64>(el, "divisions") {
@@ -165,6 +295,32 @@ fn parse_part(part: Node) -> Result<Vec<Staff>> {
                         }
                     }
                 }
+                "harmony" => {
+                    let staff = child_num::<usize>(el, "staff")
+                        .unwrap_or(1)
+                        .clamp(1, staff_count);
+                    let offset = child_num::<i64>(el, "offset").unwrap_or(0);
+                    let note = |parent: &str, step: &str, alter: &str| {
+                        let n = child(el, parent)?;
+                        let s = child_text(n, step)?;
+                        // "No chord" has a root that is printed as nothing.
+                        if child(n, step)?.attribute("text") == Some("") {
+                            return None;
+                        }
+                        let step = "CDEFGAB".find(s)? as u8;
+                        let alter = child_text(n, alter)
+                            .and_then(|a| a.parse::<f64>().ok())
+                            .unwrap_or(0.0)
+                            .round() as i8;
+                        Some((step, alter))
+                    };
+                    current[staff - 1].chords.push(Chord {
+                        onset: Rational::new(cursor + offset, divisions),
+                        root: note("root", "root-step", "root-alter"),
+                        bass: note("bass", "bass-step", "bass-alter"),
+                        kind: child_text(el, "kind").unwrap_or("").to_string(),
+                    });
+                }
                 "backup" => cursor -= child_num::<i64>(el, "duration").unwrap_or(0),
                 "forward" => cursor += child_num::<i64>(el, "duration").unwrap_or(0),
                 "note" => {
@@ -180,9 +336,10 @@ fn parse_part(part: Node) -> Result<Vec<Staff>> {
                         last_onset = onset;
                         onset
                     };
-                    // Cue notes and invisible notes/rests take up time but aren't printed,
-                    // so no recognizer could be expected to find them.
-                    if child(el, "cue").is_some() || el.attribute("print-object") == Some("no") {
+                    // Invisible notes and rests take up time but aren't printed, so no
+                    // recognizer could be expected to find them. (Cue notes are printed,
+                    // small, and count.)
+                    if el.attribute("print-object") == Some("no") {
                         continue;
                     }
                     let staff = child_num::<usize>(el, "staff")
@@ -267,6 +424,42 @@ fn update_signatures(attributes: Node, signatures: &mut [Signature]) {
             _ => {}
         }
     }
+}
+
+/// A SMuFL dynamics letter (p, m, f, r, s, z, n) as itself.
+fn dynamic_letter(c: char) -> Option<char> {
+    Some(match c as u32 {
+        0xE520 => 'p',
+        0xE521 => 'm',
+        0xE522 => 'f',
+        0xE523 => 'r',
+        0xE524 => 's',
+        0xE525 => 'z',
+        0xE526 => 'n',
+        _ => return None,
+    })
+}
+
+/// The jumps a direction's words name.
+pub fn jump_words(text: &str) -> Vec<String> {
+    let lower = text.to_lowercase();
+    let mut jumps = Vec::new();
+    if lower.contains("d.s.") || lower.contains("dal segno") {
+        jumps.push("ds".to_string());
+    }
+    if lower.contains("d.c.") || lower.contains("da capo") {
+        jumps.push("dc".to_string());
+    }
+    if lower.contains("to coda") {
+        jumps.push("tocoda".to_string());
+    }
+    if lower
+        .split(|c: char| !c.is_alphabetic())
+        .any(|w| w == "fine")
+    {
+        jumps.push("fine".to_string());
+    }
+    jumps
 }
 
 fn note_kind(note: Node) -> Result<Kind> {

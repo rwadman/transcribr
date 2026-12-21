@@ -6,6 +6,8 @@ members = [
     "crates/transcribr-sanitize",
     "crates/transcribr-input",
     "crates/transcribr-omr",
+    "crates/transcribr-vector",
+    "crates/transcribr-detector",
     "crates/transcribr-pipeline",
     "crates/transcribr-cli",
     "xtask",

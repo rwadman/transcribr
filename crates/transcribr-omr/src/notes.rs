@@ -38,6 +38,10 @@ pub struct Head {
     pub accidental: Option<i8>,
     /// A tie leaves the head, to the next note at its position.
     pub tied: bool,
+    /// Printed small: a cue (the rhythm of another part).
+    pub small: bool,
+    /// An x notehead (cymbals and hi-hat in a drum part).
+    pub cross: bool,
 }
 
 /// A notehead's stem: the column it's in and where it ends, away from
@@ -139,6 +143,8 @@ pub fn detect_heads(clean: &GrayImage, staff: &Staff, x0: u32, x1: u32) -> Vec<H
                     dotted: false,
                     accidental: None,
                     tied: false,
+                    small: false,
+                    cross: false,
                 },
                 fit,
             ));
@@ -211,7 +217,7 @@ pub fn detect_heads(clean: &GrayImage, staff: &Staff, x0: u32, x1: u32) -> Vec<H
 /// Beams or flags on a stem: the separate strokes crossing a line just
 /// beside the stem, near its tip (flags hang right of the stem; beams
 /// run to either side).
-fn count_beams(ink: &impl Fn(i64, i64) -> bool, head: &Head, stem: Stem, sp: f64) -> u8 {
+pub(crate) fn count_beams(ink: &impl Fn(i64, i64) -> bool, head: &Head, stem: Stem, sp: f64) -> u8 {
     let tip = stem.end_y as i64;
     let toward_head: i64 = if stem.up { 1 } else { -1 };
     let length = (head.y - tip as f64).abs();
@@ -345,7 +351,7 @@ fn enclosed(ink: &impl Fn(i64, i64) -> bool, x: i64, y: i64, reach: f64) -> bool
 
 /// A stem: a vertical stroke at the right edge of the head going up, or
 /// at the left edge going down, at least 2.5 staff spaces long.
-fn find_stem(ink: &impl Fn(i64, i64) -> bool, head: &Head, sp: f64) -> Option<Stem> {
+pub(crate) fn find_stem(ink: &impl Fn(i64, i64) -> bool, head: &Head, sp: f64) -> Option<Stem> {
     let y = head.y.round() as i64;
     let mut best: Option<(Stem, i64)> = None;
     for (up, from, to) in [

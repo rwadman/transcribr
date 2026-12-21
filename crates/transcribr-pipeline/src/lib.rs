@@ -5,9 +5,12 @@
 pub mod instrument;
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use image::GrayImage;
+use transcribr_detector::Detector;
 use transcribr_ir::Score;
+use transcribr_omr::learned::Found;
 use transcribr_omr::PageLayout;
 use transcribr_sanitize::{Attributes, ChoiceError, Reading, ReadingError, Session};
 
@@ -25,6 +28,90 @@ pub struct RecognizedPage {
     pub dpi: f64,
     /// How far the page was turned to straighten it, in degrees.
     pub angle: f64,
+    /// Read exactly from the PDF's music glyphs rather than from the
+    /// image.
+    pub exact: bool,
+}
+
+/// The pages of `input`, if it is a PDF, read from what it draws (see
+/// [`transcribr_vector`]); empty if it isn't a PDF or can't be read so.
+/// The pages must be rendered at [`transcribr_vector::DPI`] for the
+/// coordinates to match. Setting `TRANSCRIBR_NO_VECTOR` turns this off,
+/// to compare with reading the images.
+fn vector_layouts(input: &Path) -> Vec<Option<PageLayout>> {
+    let is_pdf = input
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if !is_pdf || std::env::var_os("TRANSCRIBR_NO_VECTOR").is_some() {
+        return Vec::new();
+    }
+    std::fs::read(input)
+        .ok()
+        .and_then(|data| transcribr_vector::read_pdf(data).ok())
+        .unwrap_or_default()
+}
+
+/// Where the learned symbol detector's model is looked for:
+/// `TRANSCRIBR_DETECTOR` if set (empty for none, to compare with the
+/// classical detectors), else `detector.onnx` in transcribr's folder of
+/// the user's application data (on macOS
+/// `~/Library/Application Support/transcribr`).
+pub fn detector_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("TRANSCRIBR_DETECTOR") {
+        return (!path.is_empty()).then(|| path.into());
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let data = if cfg!(target_os = "macos") {
+        home.map(|h| h.join("Library/Application Support"))
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.map(|h| h.join(".local/share")))
+    };
+    let path = data?.join("transcribr").join("detector.onnx");
+    path.exists().then_some(path)
+}
+
+/// The learned symbol detector (PLAN.md M6), loaded once from
+/// [`detector_path`]. Without one the classical detectors read the
+/// noteheads and rests.
+fn detector() -> Option<&'static Mutex<Detector>> {
+    static DETECTOR: OnceLock<Option<Mutex<Detector>>> = OnceLock::new();
+    DETECTOR
+        .get_or_init(|| {
+            let path = detector_path()?;
+            match Detector::load(&path) {
+                Ok(d) => Some(Mutex::new(d)),
+                Err(e) => {
+                    eprintln!("transcribr: can't load the detector {path:?}: {e}");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
+
+/// The symbols the learned detector finds on `page` (dark ink on light
+/// paper), or `None` without a detector.
+fn learned_symbols(page: &GrayImage) -> Option<Vec<Found>> {
+    let mut detector = detector()?.lock().ok()?;
+    let staff_space = transcribr_detector::staff_space(page)?;
+    let found = detector.detect(page, staff_space, 0.3).ok()?;
+    Some(
+        found
+            .into_iter()
+            .map(|d| Found {
+                class: detector.classes()[d.class].clone(),
+                score: d.score,
+                x0: d.x0 as f64,
+                y0: d.y0 as f64,
+                x1: d.x1 as f64,
+                y1: d.y1 as f64,
+            })
+            .collect(),
+    )
 }
 
 /// Load → preprocess → layout and symbols (PLAN.md §3) for every page of
@@ -35,21 +122,44 @@ pub fn recognize(
     mut on_page: impl FnMut(usize, &RecognizedPage),
 ) -> Result<Vec<RecognizedPage>, transcribr_input::InputError> {
     let mut pages = Vec::new();
+    // Per page, its layout read exactly from the PDF's drawing, where
+    // it draws music glyphs.
+    let mut exact: Vec<Option<PageLayout>> = Vec::new();
     for input in inputs {
-        pages.extend(transcribr_input::load_pages(input)?);
+        let loaded = transcribr_input::load_pages(input)?;
+        let mut read = vector_layouts(input);
+        read.resize(loaded.len(), None);
+        exact.extend(read);
+        pages.extend(loaded);
     }
     let mut recognized = Vec::with_capacity(pages.len());
     for (index, page) in pages.iter().enumerate() {
+        if let Some(layout) = exact[index].take() {
+            let page = RecognizedPage {
+                image: page.gray.clone(),
+                display: page.gray.clone(),
+                layout,
+                dpi: page.dpi,
+                angle: 0.0,
+                exact: true,
+            };
+            on_page(index, &page);
+            recognized.push(page);
+            continue;
+        }
         let binary = transcribr_input::preprocess::binarize_sauvola(&page.gray, 25, 0.2);
         let (deskewed, angle) = transcribr_input::preprocess::deskew(&binary);
         let image = transcribr_input::preprocess::denoise(&deskewed);
-        let layout = transcribr_omr::analyze_page(&image);
+        let display = transcribr_input::preprocess::straighten(&page.gray, angle);
+        let found = learned_symbols(&display);
+        let layout = transcribr_omr::analyze_page_with(&image, found.as_deref());
         let page = RecognizedPage {
             image,
-            display: transcribr_input::preprocess::straighten(&page.gray, angle),
+            display,
             layout,
             dpi: page.dpi,
             angle,
+            exact: false,
         };
         on_page(index, &page);
         recognized.push(page);
@@ -318,6 +428,7 @@ mod tests {
             pitches: pitches.clone(),
             tied: Vec::new(),
             slash: false,
+            cross: false,
         };
         // Five eighths add up with a dotted quarter, but aren't one note.
         reading.voices[0].events = vec![note(5, 8), note(3, 8)];

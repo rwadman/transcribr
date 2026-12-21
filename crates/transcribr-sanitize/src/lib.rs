@@ -9,20 +9,22 @@ extern crate self as transcribr_sanitize;
 #[cfg(test)]
 #[path = "../tests/arb/mod.rs"]
 mod arb;
+mod chords;
 #[cfg(test)]
 mod legacy;
 mod music;
 mod session;
 mod structure;
 
+pub use chords::parse as parse_chord;
 pub use music::{
     measure_readings, measure_voices, pitch_at, solve, solve_k, MeasureVoices, RawEvent,
     RawEventKind, RawHead, Ties,
 };
 pub use session::{
-    Attributes, BarStyle, Bounds, Choice, ChoiceError, Flag, Fraction, Location, Reading,
-    ReadingError, ReadingEvent, ReadingVoice, Session, SessionClef, SessionMeasure, SessionPart,
-    SessionPitch, SignName, StepName, TupletSpan, READINGS,
+    Attributes, Bounds, Choice, ChoiceError, Flag, Fraction, Location, Reading, ReadingError,
+    ReadingEvent, ReadingVoice, Session, SessionClef, SessionMeasure, SessionPart, SessionPitch,
+    SignName, StepName, TupletSpan, READINGS,
 };
 pub use structure::{Bar, Structure, SystemBars};
 
@@ -46,12 +48,129 @@ pub struct RawStaff {
     pub measures: Vec<RawMeasure>,
 }
 
+/// What [`transcribr_ir::Structure`] says, as read off the page (and
+/// kept in the review session).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RawStructure {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeat_start: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeat_end: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub double_bar: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub final_bar: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending_start: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending_stop: Option<(String, bool)>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub segno: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub coda: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jumps: Vec<String>,
+}
+
+impl RawStructure {
+    /// The parts that belong at the measure's start (its left barline,
+    /// segno and coda) and at its end (the rest), for a multi-bar rest
+    /// written as several measures.
+    pub fn split(&self) -> (transcribr_ir::Structure, transcribr_ir::Structure) {
+        let start = transcribr_ir::Structure {
+            repeat_start: self.repeat_start,
+            ending_start: self.ending_start.clone(),
+            segno: self.segno,
+            coda: self.coda,
+            ..Default::default()
+        };
+        let end = transcribr_ir::Structure {
+            repeat_end: self.repeat_end,
+            right_bar: if self.final_bar {
+                transcribr_ir::BarStyle::Final
+            } else if self.double_bar {
+                transcribr_ir::BarStyle::Double
+            } else {
+                transcribr_ir::BarStyle::Regular
+            },
+            ending_stop: self.ending_stop.clone(),
+            jumps: self.jumps.clone(),
+            ..Default::default()
+        };
+        (start, end)
+    }
+
+    /// All of it on one measure.
+    pub fn to_structure(&self) -> transcribr_ir::Structure {
+        let (start, end) = self.split();
+        transcribr_ir::Structure {
+            repeat_start: start.repeat_start,
+            ending_start: start.ending_start,
+            segno: start.segno,
+            coda: start.coda,
+            ..end
+        }
+    }
+}
+
+/// A dynamic, hairpin end, rehearsal mark, tempo mark or text printed at
+/// a measure, placed like a [`RawChord`].
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RawMarking {
+    pub kind: RawMarkingKind,
+    pub before: usize,
+    pub before_upper: usize,
+    pub at: f64,
+    #[serde(default)]
+    pub below: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RawMarkingKind {
+    Dynamic(String),
+    WedgeStart {
+        crescendo: bool,
+    },
+    WedgeStop,
+    Rehearsal(String),
+    /// Beats a minute of a note value (`beat_den`: 4 for quarters).
+    Tempo {
+        beat_den: u32,
+        dotted: bool,
+        per_minute: u32,
+    },
+    Words(String),
+}
+
+/// A chord symbol over a measure, as printed, and where it is: how many
+/// of the measure's events (in the order given, left to right) come
+/// before it, counting all of them and only those not in voice 2, and
+/// how far across the measure it is (0 to 1), for a measure read as a
+/// rest.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RawChord {
+    pub text: String,
+    pub before: usize,
+    pub before_upper: usize,
+    pub at: f64,
+}
+
 /// One measure as seen on the page. A multi-bar rest is one measure on
 /// the page but `count` measures in the score. Clef, key and time are
 /// what was read at the start of the measure (`None`: nothing shown, or
 /// nothing readable).
 #[derive(Clone, Debug, Default)]
 pub struct RawMeasure {
+    /// Dynamics, hairpins, rehearsal and tempo marks, text.
+    pub markings: Vec<RawMarking>,
+    /// Repeats, ending, barline and jumps at this measure.
+    pub structure: RawStructure,
+    /// Chord symbols printed over the measure.
+    pub chords: Vec<RawChord>,
+    /// A repeat sign (simile): the measure is the `n` measures before
+    /// it played again.
+    pub repeat: Option<u8>,
     pub multi_rest: Option<u32>,
     /// The recognizer wasn't sure of the barlines bounding this measure.
     pub uncertain: bool,
@@ -69,10 +188,6 @@ pub struct RawMeasure {
     pub time: Option<(u32, u32)>,
     /// The measure's notes and rests in order; none means a measure rest.
     pub events: Vec<RawEvent>,
-    /// A start-repeat barline at its start.
-    pub repeat_start: bool,
-    /// The barline that closes it.
-    pub barline: BarStyle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -397,6 +512,7 @@ mod tests {
                 accidental,
                 tied,
                 slash: false,
+                cross: false,
             }]),
             durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
             voice: None,
@@ -437,5 +553,38 @@ mod tests {
         let xml = transcribr_musicxml::write_verified(&score);
         assert!(!xml.fell_back_to_skeleton);
         assert_eq!(xml.musicxml.matches(r#"<tie type="start"/>"#).count(), 2);
+    }
+
+    #[test]
+    fn a_repeat_sign_plays_the_measure_before_again() {
+        let quarters = || RawMeasure {
+            events: (0..4)
+                .map(|i| RawEvent {
+                    kind: RawEventKind::Notes(vec![RawHead::plain(i)]),
+                    durations: vec![(transcribr_ir::Rational::QUARTER, 0.0)],
+                    voice: None,
+                    tuplet: None,
+                    x: 0,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let page = RawPage {
+            systems: vec![RawSystem {
+                staves: vec![RawStaff {
+                    measures: vec![
+                        quarters(),
+                        RawMeasure {
+                            repeat: Some(1),
+                            ..Default::default()
+                        },
+                    ],
+                }],
+            }],
+        };
+        let score = sanitize(&[page]);
+        let measures = score.parts()[0].measures();
+        assert_eq!(measures[1].voices()[0].events().len(), 4);
+        assert!(!measures[1].flagged());
     }
 }

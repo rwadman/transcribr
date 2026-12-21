@@ -25,6 +25,12 @@ pub fn divisions_for(score: &Score) -> i64 {
                     result = lcm(result, event.duration().den());
                 }
             }
+            for harmony in measure.harmonies() {
+                result = lcm(result, harmony.offset.den());
+            }
+            for direction in measure.directions() {
+                result = lcm(result, direction.offset.den());
+            }
         }
     }
     result

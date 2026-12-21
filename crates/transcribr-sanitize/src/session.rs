@@ -12,8 +12,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use transcribr_ir::{
-    skeleton, Barline, Clef, ClefSign, Event, Key, Measure, MeasureAttributes, NoteHead,
-    PartBuilder, Pitch, Rational, Score, Step, Time, Tuplet, Voice,
+    skeleton, Clef, ClefSign, Direction, DirectionKind, Event, Harmony, Key, Measure,
+    MeasureAttributes, NoteHead, PartBuilder, Pitch, Rational, Score, Step, Time, Tuplet, Voice,
 };
 
 use crate::music::{self, MeasureVoices, Ties};
@@ -69,43 +69,19 @@ pub struct SessionMeasure {
     pub chosen: usize,
     /// Someone has chosen a reading here: it is no longer flagged.
     pub reviewed: bool,
-    /// A start-repeat barline at its start.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub repeat_start: bool,
-    /// The barline that closes it (after the last bar of a multi-bar
-    /// rest).
-    #[serde(default, skip_serializing_if = "BarStyle::is_regular")]
-    pub barline: BarStyle,
+    /// Chord symbols printed over the measure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chords: Vec<crate::RawChord>,
+    /// Repeats, ending, barline and jumps.
+    #[serde(default)]
+    pub structure: crate::RawStructure,
+    /// Dynamics, hairpins, rehearsal and tempo marks, text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markings: Vec<crate::RawMarking>,
     /// Plays the same as this measure of its part (by index): it takes
     /// that measure's reading, whatever is chosen there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_as: Option<usize>,
-}
-
-/// The barline that closes a measure.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BarStyle {
-    #[default]
-    Regular,
-    Double,
-    Final,
-    RepeatEnd,
-}
-
-impl BarStyle {
-    fn is_regular(&self) -> bool {
-        *self == BarStyle::Regular
-    }
-
-    fn to_barline(self) -> Barline {
-        match self {
-            BarStyle::Regular => Barline::Regular,
-            BarStyle::Double => Barline::Double,
-            BarStyle::Final => Barline::Final,
-            BarStyle::RepeatEnd => Barline::RepeatEnd,
-        }
-    }
 }
 
 /// A page (in the order given, counting from 0) and a box on it, in
@@ -192,6 +168,9 @@ pub enum ReadingEvent {
         /// Drawn as slashes (rhythm only).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         slash: bool,
+        /// Drawn as x noteheads.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cross: bool,
     },
 }
 
@@ -307,6 +286,139 @@ pub enum ChoiceError {
         to: usize,
         reason: &'static str,
     },
+}
+
+/// The chord symbols over `measure` (as built from its chosen reading),
+/// each at the onset of the event it stands over: the first voice's
+/// `before`-th event (counting only voice 1's if there are two voices),
+/// or, over a measure rest, its place across the measure to the beat.
+fn harmonies(chords: &[crate::RawChord], measure: &Measure, length: Rational) -> Vec<Harmony> {
+    if measure.voices().is_empty() {
+        return Vec::new();
+    }
+    let place = Place::of(measure, length);
+    chords
+        .iter()
+        .filter_map(|c| {
+            let mut harmony = crate::chords::parse(&c.text)?;
+            harmony.offset = place.offset(c.before, c.before_upper, c.at);
+            Some(harmony)
+        })
+        .collect()
+}
+
+/// Where in a measure (as built from its chosen reading) something
+/// printed over it stands.
+struct Place {
+    /// The first voice's event onsets.
+    onsets: Vec<Rational>,
+    rest_only: bool,
+    two_voices: bool,
+    length: Rational,
+}
+
+impl Place {
+    fn of(measure: &Measure, length: Rational) -> Place {
+        let events = measure.voices().first().map_or(&[][..], |v| v.events());
+        let mut onsets = Vec::with_capacity(events.len());
+        let mut at = Rational::ZERO;
+        for e in events {
+            onsets.push(at);
+            at = at + e.duration();
+        }
+        Place {
+            onsets,
+            rest_only: events.iter().all(|e| matches!(e, Event::Rest { .. })),
+            two_voices: measure.voices().len() > 1,
+            length,
+        }
+    }
+
+    /// The onset of the `before`-th event (`before_upper`-th of voice 1
+    /// if there are two), or over a measure rest, `at` across the measure
+    /// to the beat.
+    fn offset(&self, before: usize, before_upper: usize, at: f64) -> Rational {
+        if self.rest_only || self.onsets.is_empty() {
+            let quarters = (self.length.num() * 4 / self.length.den()).max(1);
+            let beat = (at.clamp(0.0, 1.0) * quarters as f64).floor() as i64;
+            Rational::new(beat.min(quarters - 1), 4)
+        } else {
+            let i = if self.two_voices {
+                before_upper
+            } else {
+                before
+            };
+            self.onsets[i.min(self.onsets.len() - 1)]
+        }
+    }
+}
+
+/// The markings over `measure` as directions, with `open` (a hairpin
+/// still open from an earlier measure) kept paired: a start while one is
+/// open closes it first, a stop with none open is dropped.
+fn directions(
+    markings: &[crate::RawMarking],
+    measure: &Measure,
+    length: Rational,
+    open: &mut bool,
+) -> Vec<Direction> {
+    use crate::RawMarkingKind as K;
+    let place = Place::of(measure, length);
+    let mut out = Vec::new();
+    // Paired in the order they'll be written: by offset, a hairpin's
+    // end before anything else at the same place and its start after.
+    let rank = |m: &crate::RawMarking| match m.kind {
+        K::WedgeStop => 0,
+        K::WedgeStart { .. } => 2,
+        _ => 1,
+    };
+    let mut sorted: Vec<(Rational, &crate::RawMarking)> = markings
+        .iter()
+        .map(|m| (place.offset(m.before, m.before_upper, m.at), m))
+        .collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0).then(rank(a.1).cmp(&rank(b.1))));
+    for (offset, m) in sorted {
+        let kind = match &m.kind {
+            K::Dynamic(d) => DirectionKind::Dynamic(d.clone()),
+            K::WedgeStart { crescendo } => {
+                if *open {
+                    out.push(Direction {
+                        offset,
+                        kind: DirectionKind::WedgeStop,
+                        below: m.below,
+                    });
+                }
+                *open = true;
+                DirectionKind::WedgeStart {
+                    crescendo: *crescendo,
+                }
+            }
+            K::WedgeStop => {
+                if !*open {
+                    continue;
+                }
+                *open = false;
+                DirectionKind::WedgeStop
+            }
+            K::Rehearsal(r) => DirectionKind::Rehearsal(r.clone()),
+            K::Tempo {
+                beat_den,
+                dotted,
+                per_minute,
+            } => DirectionKind::Tempo {
+                beat: Rational::new(1, (*beat_den).max(1) as i64),
+                dotted: *dotted,
+                per_minute: *per_minute,
+            },
+            K::Words(w) => DirectionKind::Words(w.clone()),
+        };
+        out.push(Direction {
+            offset,
+            kind,
+            below: m.below,
+        });
+    }
+    out
 }
 
 impl SessionMeasure {
@@ -550,7 +662,22 @@ impl Session {
 
                     // The notes and rests read, if they can be made to
                     // fill the measure; otherwise a measure rest, flagged.
+                    // A repeat sign: the measures it repeats, read again.
+                    let repeated = raw
+                        .and_then(|r| r.repeat)
+                        .filter(|&n| n > 0 && !shared_rest)
+                        .and_then(|n| {
+                            let earlier = parts[part].len().checked_sub(n as usize)?;
+                            let source = &parts[part][earlier];
+                            (source.length == Fraction::of(length)
+                                && source.count == 1
+                                && !source.multi_rest)
+                                .then(|| (source.readings.clone(), source.chosen))
+                        });
                     let readings = match raw.filter(|r| !r.events.is_empty() && !shared_rest) {
+                        _ if repeated.is_some() => {
+                            repeated.clone().map(|r| r.0).unwrap_or_default()
+                        }
                         Some(r) => {
                             let clef = clefs[part].unwrap_or_else(Clef::treble);
                             let key = keys[part].unwrap_or_else(Key::c_major);
@@ -592,10 +719,11 @@ impl Session {
                         multi_rest: shared_rest,
                         flags,
                         readings,
-                        chosen: 0,
+                        chosen: repeated.map_or(0, |r| r.1),
                         reviewed: false,
-                        repeat_start: raw.is_some_and(|r| r.repeat_start),
-                        barline: raw.map_or(BarStyle::Regular, |r| r.barline),
+                        chords: raw.map(|r| r.chords.clone()).unwrap_or_default(),
+                        structure: raw.map(|r| r.structure.clone()).unwrap_or_default(),
+                        markings: raw.map(|r| r.markings.clone()).unwrap_or_default(),
                         same_as: None,
                     });
                 }
@@ -615,8 +743,9 @@ impl Session {
                     readings: vec![REST.clone()],
                     chosen: 0,
                     reviewed: false,
-                    repeat_start: false,
-                    barline: BarStyle::Regular,
+                    chords: Vec::new(),
+                    structure: crate::RawStructure::default(),
+                    markings: Vec::new(),
                     same_as: None,
                 });
             }
@@ -879,6 +1008,7 @@ impl Session {
             .map(|part| {
                 let mut measures: Vec<Measure> = Vec::new();
                 let mut ties: Vec<Vec<Ties>> = Vec::new();
+                let mut wedge_open = false;
                 for (index, m) in part.measures.iter().enumerate() {
                     let length = m.length.to_rational()?;
                     let attributes = m.attributes.to_attributes();
@@ -892,7 +1022,17 @@ impl Session {
                         }
                         _ => (Measure::rest(length, attributes), Vec::new()),
                     };
+                    let harmonies = harmonies(&m.chords, &first, length);
+                    first = first.with_harmonies(harmonies);
+                    let directions = directions(&m.markings, &first, length, &mut wedge_open);
+                    first = first.with_directions(directions);
                     let count = m.count.max(1);
+                    let (start, end) = m.structure.split();
+                    first = first.with_structure(if count > 1 {
+                        start
+                    } else {
+                        m.structure.to_structure()
+                    });
                     if m.multi_rest && count >= 2 {
                         first = first.with_multi_rest(count);
                     }
@@ -902,27 +1042,41 @@ impl Session {
                     if m.flagged() {
                         first = first.with_flag();
                     }
-                    if m.repeat_start {
-                        first = first.with_repeat_start();
-                    }
                     measures.push(first);
                     ties.push(measure_ties);
                     ties.extend((1..count).map(|_| Vec::new()));
-                    measures.extend((1..count).map(|_| {
-                        let rest = Measure::rest(length, MeasureAttributes::default());
+                    measures.extend((1..count).map(|i| {
+                        let mut rest = Measure::rest(length, MeasureAttributes::default());
+                        if i + 1 == count {
+                            rest = rest.with_structure(end.clone());
+                        }
                         if m.multi_rest {
                             rest
                         } else {
                             rest.with_flag()
                         }
                     }));
-                    // The barline closes the last of the bars it stands for.
-                    if let Some(last) = measures.pop() {
-                        measures.push(last.with_barline(m.barline.to_barline()));
-                    }
                 }
                 if measures.is_empty() {
                     return None;
+                }
+                // A hairpin never closed is left out (its start dropped).
+                if wedge_open {
+                    if let Some(at) = measures.iter().rposition(|m| {
+                        m.directions()
+                            .iter()
+                            .any(|d| matches!(d.kind, DirectionKind::WedgeStart { .. }))
+                    }) {
+                        let measure = measures[at].clone();
+                        let mut directions = measure.directions().to_vec();
+                        if let Some(k) = directions
+                            .iter()
+                            .rposition(|d| matches!(d.kind, DirectionKind::WedgeStart { .. }))
+                        {
+                            directions.remove(k);
+                        }
+                        measures[at] = measure.with_directions(directions);
+                    }
                 }
                 let mut builder = PartBuilder::new();
                 link_ties(&mut measures, &ties, &mut builder.ties);
@@ -996,6 +1150,7 @@ impl ReadingVoice {
                         .map(|&p| SessionPitch::of(p))
                         .collect(),
                     slash: notes.iter().all(|n| n.slash),
+                    cross: notes.iter().all(|n| n.cross),
                 },
             })
             .collect();
@@ -1028,12 +1183,14 @@ impl ReadingVoice {
                     pitches,
                     tied,
                     slash,
+                    cross,
                 } => {
                     let heads: Vec<NoteHead> = pitches
                         .iter()
                         .map(|p| {
                             p.to_pitch().map(|pitch| NoteHead {
                                 slash: *slash,
+                                cross: *cross,
                                 ..NoteHead::new(pitch)
                             })
                         })
@@ -1270,6 +1427,7 @@ mod tests {
             pitches,
             tied: Vec::new(),
             slash: false,
+            cross: false,
         };
         let pitch = SessionPitch {
             step: StepName::E,
@@ -1514,9 +1672,12 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(300))]
 
-        /// The session's defaults are the sanitizer as it was.
+        /// The session's defaults are the sanitizer as it was (which
+        /// didn't know repeat signs).
         #[test]
         fn default_choices_give_what_sanitize_gave(pages in prop::collection::vec(arb_page(), 0..3)) {
+            let repeats = pages.iter().flat_map(|p| &p.systems).flat_map(|s| &s.staves).flat_map(|s| &s.measures).any(|m| m.repeat.is_some() || !m.chords.is_empty() || !m.markings.is_empty() || m.structure != crate::RawStructure::default());
+            prop_assume!(!repeats);
             let session = Session::from_pages(&pages);
             prop_assert_eq!(xml(&session.score()), xml(&crate::legacy::sanitize(&pages)));
         }

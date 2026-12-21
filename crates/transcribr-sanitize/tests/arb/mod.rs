@@ -4,7 +4,8 @@
 use proptest::prelude::*;
 use transcribr_ir::Rational;
 use transcribr_sanitize::{
-    RawClef, RawEvent, RawEventKind, RawHead, RawMeasure, RawPage, RawStaff, RawSystem,
+    RawChord, RawClef, RawEvent, RawEventKind, RawHead, RawMarking, RawMarkingKind, RawMeasure,
+    RawPage, RawStaff, RawStructure, RawSystem,
 };
 
 pub fn arb_clef() -> impl Strategy<Value = RawClef> {
@@ -38,6 +39,7 @@ pub fn arb_event() -> impl Strategy<Value = RawEvent> {
                         accidental,
                         tied,
                         slash: false,
+                        cross: false,
                     })
                     .collect(),
             )
@@ -82,18 +84,103 @@ pub fn arb_measure() -> impl Strategy<Value = RawMeasure> {
         prop::option::weighted(0.3, -10i8..=10),
         prop::option::weighted(0.3, (0u32..300, 0u32..40)),
         prop::collection::vec(arb_event(), 0..8),
+        prop::option::weighted(0.1, 0u8..4),
+        prop::collection::vec(
+            (
+                prop_oneof![
+                    Just("C7"),
+                    Just("Fm7♭5"),
+                    Just("B♭Δ/D"),
+                    Just("N.C."),
+                    Just("Swing")
+                ],
+                0usize..10,
+                0usize..10,
+                -0.5f64..1.5,
+            ),
+            0..3,
+        ),
+        (
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+            prop::option::weighted(0.1, "[0-9, .]{0,5}"),
+        ),
+        prop::collection::vec(
+            (
+                prop_oneof![
+                    Just(RawMarkingKind::Dynamic("mf".into())),
+                    Just(RawMarkingKind::Dynamic("weird".into())),
+                    Just(RawMarkingKind::WedgeStart { crescendo: true }),
+                    Just(RawMarkingKind::WedgeStart { crescendo: false }),
+                    Just(RawMarkingKind::WedgeStop),
+                    Just(RawMarkingKind::Rehearsal("A".into())),
+                    Just(RawMarkingKind::Tempo {
+                        beat_den: 4,
+                        dotted: false,
+                        per_minute: 120
+                    }),
+                    Just(RawMarkingKind::Tempo {
+                        beat_den: 0,
+                        dotted: true,
+                        per_minute: 0
+                    }),
+                    Just(RawMarkingKind::Words("Swing".into())),
+                ],
+                0usize..10,
+                0usize..10,
+                -0.5f64..1.5,
+                any::<bool>(),
+            ),
+            0..4,
+        ),
     )
         .prop_map(
-            |(multi_rest, uncertain, clef, key, time, events)| RawMeasure {
-                multi_rest,
-                uncertain,
-                count_uncertain: uncertain && multi_rest.is_some(),
-                bounds: None,
-                clef,
-                key,
-                time,
-                events,
-                ..RawMeasure::default()
+            |(multi_rest, uncertain, clef, key, time, events, repeat, chords, form, markings)| {
+                RawMeasure {
+                    multi_rest,
+                    uncertain,
+                    count_uncertain: uncertain && multi_rest.is_some(),
+                    bounds: None,
+                    clef,
+                    key,
+                    time,
+                    events,
+                    repeat,
+                    markings: markings
+                        .into_iter()
+                        .map(|(kind, before, before_upper, at, below)| RawMarking {
+                            kind,
+                            before,
+                            before_upper,
+                            at,
+                            below,
+                        })
+                        .collect(),
+                    structure: RawStructure {
+                        repeat_start: form.0,
+                        repeat_end: form.1,
+                        final_bar: form.2,
+                        ending_start: form.3.clone(),
+                        ending_stop: form.3.map(|n| (n, form.0)),
+                        jumps: if form.1 {
+                            vec!["D.S. al Coda".into()]
+                        } else {
+                            Vec::new()
+                        },
+                        ..Default::default()
+                    },
+                    chords: chords
+                        .into_iter()
+                        .map(|(text, before, before_upper, at)| RawChord {
+                            text: text.to_string(),
+                            before,
+                            before_upper,
+                            at,
+                        })
+                        .collect(),
+                    ..RawMeasure::default()
+                }
             },
         )
 }

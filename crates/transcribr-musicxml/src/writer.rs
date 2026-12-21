@@ -4,11 +4,10 @@ use std::io::Cursor;
 use thiserror::Error;
 
 use transcribr_ir::{
-    Barline, Clef, ClefSign, Key, Measure, MeasureAttributes, Score, Time, TimeSymbol, Transpose,
-    Tuplet,
+    Clef, ClefSign, Key, Measure, MeasureAttributes, Score, Time, TimeSymbol, Transpose, Tuplet,
 };
 
-use crate::divisions::{divisions_for, event_ticks};
+use crate::divisions::{divisions_for, duration_ticks, event_ticks};
 use crate::note_type::type_and_dots;
 
 #[derive(Error, Debug)]
@@ -102,10 +101,6 @@ fn write_measure(
         w.write_event(Event::Empty(print))?;
     }
 
-    if measure.repeat_start() {
-        write_barline(w, "left", "heavy-light", Some("forward"))?;
-    }
-
     write_attributes(
         w,
         measure.attributes(),
@@ -114,6 +109,47 @@ fn write_measure(
         divisions,
         transpose,
     )?;
+
+    let structure = measure.structure();
+    if structure.repeat_start || structure.ending_start.is_some() {
+        let mut barline = BytesStart::new("barline");
+        barline.push_attribute(("location", "left"));
+        w.write_event(Event::Start(barline))?;
+        if structure.repeat_start {
+            write_text_element(w, "bar-style", "heavy-light")?;
+        }
+        if let Some(numbers) = &structure.ending_start {
+            let mut ending = BytesStart::new("ending");
+            ending.push_attribute(("number", ending_numbers(numbers).as_str()));
+            ending.push_attribute(("type", "start"));
+            w.write_event(Event::Start(ending))?;
+            w.write_event(Event::Text(BytesText::new(numbers)))?;
+            w.write_event(Event::End(quick_xml::events::BytesEnd::new("ending")))?;
+        }
+        if structure.repeat_start {
+            let mut repeat = BytesStart::new("repeat");
+            repeat.push_attribute(("direction", "forward"));
+            w.write_event(Event::Empty(repeat))?;
+        }
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new("barline")))?;
+    }
+    for (sign, on) in [("segno", structure.segno), ("coda", structure.coda)] {
+        if on {
+            let mut direction = BytesStart::new("direction");
+            direction.push_attribute(("placement", "above"));
+            w.write_event(Event::Start(direction))?;
+            w.write_event(Event::Start(BytesStart::new("direction-type")))?;
+            w.write_event(Event::Empty(BytesStart::new(sign)))?;
+            w.write_event(Event::End(quick_xml::events::BytesEnd::new(
+                "direction-type",
+            )))?;
+            // For playback: where a D.S. or To Coda goes.
+            let mut sound = BytesStart::new("sound");
+            sound.push_attribute((sign, sign));
+            w.write_event(Event::Empty(sound))?;
+            w.write_event(Event::End(quick_xml::events::BytesEnd::new("direction")))?;
+        }
+    }
 
     if measure.flagged() {
         write_flag(w)?;
@@ -126,10 +162,44 @@ fn write_measure(
             && matches!(voice.events()[0], transcribr_ir::Event::Rest { .. })
             && voice.events()[0].duration() == voice_length;
 
+        // Chord symbols go with the first voice, each before the event it
+        // starts at (or the last one before it, offset).
+        let harmonies = if voice_index == 0 {
+            measure.harmonies()
+        } else {
+            &[]
+        };
+        let directions = if voice_index == 0 {
+            measure.directions()
+        } else {
+            &[]
+        };
         if is_full_measure {
+            for d in directions {
+                write_direction(w, d, duration_ticks(d.offset, divisions))?;
+            }
+            for h in harmonies {
+                write_harmony(w, h, duration_ticks(h.offset, divisions))?;
+            }
             write_full_measure_rest(w, &voice_number, divisions, voice_length)?;
         } else {
+            let mut onset = transcribr_ir::Rational::ZERO;
             for (event_index, event) in voice.events().iter().enumerate() {
+                let end = onset + event.duration();
+                let last = event_index + 1 == voice.events().len();
+                for d in directions
+                    .iter()
+                    .filter(|d| d.offset >= onset && (d.offset < end || last))
+                {
+                    write_direction(w, d, duration_ticks(d.offset - onset, divisions))?;
+                }
+                for h in harmonies
+                    .iter()
+                    .filter(|h| h.offset >= onset && (h.offset < end || last))
+                {
+                    write_harmony(w, h, duration_ticks(h.offset - onset, divisions))?;
+                }
+                onset = end;
                 write_event(
                     w,
                     event,
@@ -150,35 +220,69 @@ fn write_measure(
         }
     }
 
-    match measure.barline() {
-        Barline::Regular => {}
-        Barline::Double => write_barline(w, "right", "light-light", None)?,
-        Barline::Final => write_barline(w, "right", "light-heavy", None)?,
-        Barline::RepeatEnd => write_barline(w, "right", "light-heavy", Some("backward"))?,
+    // At the end of the measure: its jumps, then its right barline.
+    for jump in &structure.jumps {
+        let mut direction = BytesStart::new("direction");
+        direction.push_attribute(("placement", "above"));
+        w.write_event(Event::Start(direction))?;
+        w.write_event(Event::Start(BytesStart::new("direction-type")))?;
+        write_text_element(w, "words", jump)?;
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new(
+            "direction-type",
+        )))?;
+        // For playback: what the words say to do.
+        let lower = jump.to_lowercase();
+        let mut sound = BytesStart::new("sound");
+        let mut any = false;
+        for (word, attribute, value) in [
+            ("d.s.", "dalsegno", "segno"),
+            ("d.c.", "dacapo", "yes"),
+            ("to coda", "tocoda", "coda"),
+        ] {
+            if lower.contains(word) {
+                sound.push_attribute((attribute, value));
+                any = true;
+            }
+        }
+        if lower
+            .split(|c: char| !c.is_alphabetic())
+            .any(|w| w == "fine")
+        {
+            sound.push_attribute(("fine", "yes"));
+            any = true;
+        }
+        if any {
+            w.write_event(Event::Empty(sound))?;
+        }
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new("direction")))?;
+    }
+    let style = match (structure.repeat_end, structure.right_bar) {
+        (true, _) | (_, transcribr_ir::BarStyle::Final) => Some("light-heavy"),
+        (_, transcribr_ir::BarStyle::Double) => Some("light-light"),
+        _ => None,
+    };
+    if style.is_some() || structure.ending_stop.is_some() {
+        let mut barline = BytesStart::new("barline");
+        barline.push_attribute(("location", "right"));
+        w.write_event(Event::Start(barline))?;
+        if let Some(style) = style {
+            write_text_element(w, "bar-style", style)?;
+        }
+        if let Some((numbers, hook)) = &structure.ending_stop {
+            let mut ending = BytesStart::new("ending");
+            ending.push_attribute(("number", ending_numbers(numbers).as_str()));
+            ending.push_attribute(("type", if *hook { "stop" } else { "discontinue" }));
+            w.write_event(Event::Empty(ending))?;
+        }
+        if structure.repeat_end {
+            let mut repeat = BytesStart::new("repeat");
+            repeat.push_attribute(("direction", "backward"));
+            w.write_event(Event::Empty(repeat))?;
+        }
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new("barline")))?;
     }
 
     w.write_event(Event::End(quick_xml::events::BytesEnd::new("measure")))?;
-    Ok(())
-}
-
-/// A `<barline>` at the measure's `location` ("left" or "right"), with a
-/// repeat sign facing `repeat` ("forward" or "backward") if given.
-fn write_barline(
-    w: &mut XmlWriter<Cursor<Vec<u8>>>,
-    location: &str,
-    style: &str,
-    repeat: Option<&str>,
-) -> Result<(), WriteError> {
-    let mut barline = BytesStart::new("barline");
-    barline.push_attribute(("location", location));
-    w.write_event(Event::Start(barline))?;
-    write_text_element(w, "bar-style", style)?;
-    if let Some(direction) = repeat {
-        let mut sign = BytesStart::new("repeat");
-        sign.push_attribute(("direction", direction));
-        w.write_event(Event::Empty(sign))?;
-    }
-    w.write_event(Event::End(quick_xml::events::BytesEnd::new("barline")))?;
     Ok(())
 }
 
@@ -247,6 +351,167 @@ fn write_attributes(
     }
 
     w.write_event(Event::End(quick_xml::events::BytesEnd::new("attributes")))?;
+    Ok(())
+}
+
+/// The dynamics MusicXML has an element for.
+const DYNAMICS: &[&str] = &[
+    "p", "pp", "ppp", "pppp", "ppppp", "pppppp", "f", "ff", "fff", "ffff", "fffff", "ffffff", "mp",
+    "mf", "sf", "sfp", "sfpp", "fp", "rf", "rfz", "sfz", "sffz", "fz", "n", "pf", "sfzp",
+];
+
+/// A dynamic, hairpin, rehearsal mark, tempo mark or text, `offset`
+/// ticks after the current position.
+fn write_direction(
+    w: &mut XmlWriter<Cursor<Vec<u8>>>,
+    direction: &transcribr_ir::Direction,
+    offset: i64,
+) -> Result<(), WriteError> {
+    use transcribr_ir::DirectionKind;
+    let mut start = BytesStart::new("direction");
+    start.push_attribute(("placement", if direction.below { "below" } else { "above" }));
+    w.write_event(Event::Start(start))?;
+    w.write_event(Event::Start(BytesStart::new("direction-type")))?;
+    let mut tempo: Option<f64> = None;
+    match &direction.kind {
+        DirectionKind::Dynamic(marking) => {
+            w.write_event(Event::Start(BytesStart::new("dynamics")))?;
+            if DYNAMICS.contains(&marking.as_str()) {
+                w.write_event(Event::Empty(BytesStart::new(marking.as_str())))?;
+            } else {
+                write_text_element(w, "other-dynamics", marking)?;
+            }
+            w.write_event(Event::End(quick_xml::events::BytesEnd::new("dynamics")))?;
+        }
+        DirectionKind::WedgeStart { crescendo } => {
+            let mut wedge = BytesStart::new("wedge");
+            wedge.push_attribute((
+                "type",
+                if *crescendo {
+                    "crescendo"
+                } else {
+                    "diminuendo"
+                },
+            ));
+            wedge.push_attribute(("number", "1"));
+            w.write_event(Event::Empty(wedge))?;
+        }
+        DirectionKind::WedgeStop => {
+            let mut wedge = BytesStart::new("wedge");
+            wedge.push_attribute(("type", "stop"));
+            wedge.push_attribute(("number", "1"));
+            w.write_event(Event::Empty(wedge))?;
+        }
+        DirectionKind::Rehearsal(text) => write_text_element(w, "rehearsal", text)?,
+        DirectionKind::Tempo {
+            beat,
+            dotted,
+            per_minute,
+        } => {
+            let unit = crate::note_type::type_and_dots(*beat).map_or("quarter", |(name, _)| name);
+            w.write_event(Event::Start(BytesStart::new("metronome")))?;
+            write_text_element(w, "beat-unit", unit)?;
+            if *dotted {
+                w.write_event(Event::Empty(BytesStart::new("beat-unit-dot")))?;
+            }
+            write_text_element(w, "per-minute", &per_minute.to_string())?;
+            w.write_event(Event::End(quick_xml::events::BytesEnd::new("metronome")))?;
+            // Quarter notes a minute, for playback.
+            let beat_quarters = beat.num() as f64 * 4.0 / beat.den() as f64;
+            tempo = Some(*per_minute as f64 * beat_quarters * if *dotted { 1.5 } else { 1.0 });
+        }
+        DirectionKind::Words(text) => write_text_element(w, "words", text)?,
+    }
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new(
+        "direction-type",
+    )))?;
+    if offset != 0 {
+        write_text_element(w, "offset", &offset.to_string())?;
+    }
+    if let Some(tempo) = tempo.filter(|t| *t > 0.0) {
+        let mut sound = BytesStart::new("sound");
+        let value = format!("{}", (tempo * 100.0).round() / 100.0);
+        sound.push_attribute(("tempo", value.as_str()));
+        w.write_event(Event::Empty(sound))?;
+    }
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new("direction")))?;
+    Ok(())
+}
+
+/// An ending's `number` attribute: its numbers, comma-separated ("1, 2."
+/// is "1, 2"); "1" if none can be read.
+fn ending_numbers(printed: &str) -> String {
+    let numbers: Vec<&str> = printed
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if numbers.is_empty() {
+        "1".to_string()
+    } else {
+        numbers.join(", ")
+    }
+}
+
+/// A chord symbol, `offset` ticks after the current position.
+fn write_harmony(
+    w: &mut XmlWriter<Cursor<Vec<u8>>>,
+    harmony: &transcribr_ir::Harmony,
+    offset: i64,
+) -> Result<(), WriteError> {
+    let note_step = |s: transcribr_ir::Step| format!("{s:?}");
+    let mut start = BytesStart::new("harmony");
+    start.push_attribute(("print-frame", "no"));
+    w.write_event(Event::Start(start))?;
+    w.write_event(Event::Start(BytesStart::new("root")))?;
+    match harmony.root {
+        Some(root) => {
+            write_text_element(w, "root-step", &note_step(root.step))?;
+            if root.alter != 0 {
+                write_text_element(w, "root-alter", &root.alter.to_string())?;
+            }
+        }
+        // "No chord" still needs a root; it is printed as nothing.
+        None => {
+            let mut step = BytesStart::new("root-step");
+            step.push_attribute(("text", ""));
+            w.write_event(Event::Start(step))?;
+            w.write_event(Event::Text(BytesText::new("C")))?;
+            w.write_event(Event::End(quick_xml::events::BytesEnd::new("root-step")))?;
+        }
+    }
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new("root")))?;
+    let mut kind = BytesStart::new("kind");
+    kind.push_attribute(("text", harmony.text.as_str()));
+    w.write_event(Event::Start(kind))?;
+    w.write_event(Event::Text(BytesText::new(harmony.kind.musicxml())))?;
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new("kind")))?;
+    if let Some(bass) = harmony.bass {
+        w.write_event(Event::Start(BytesStart::new("bass")))?;
+        write_text_element(w, "bass-step", &note_step(bass.step))?;
+        if bass.alter != 0 {
+            write_text_element(w, "bass-alter", &bass.alter.to_string())?;
+        }
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new("bass")))?;
+    }
+    for degree in &harmony.degrees {
+        // Printed in the kind's text already.
+        let mut start = BytesStart::new("degree");
+        start.push_attribute(("print-object", "no"));
+        w.write_event(Event::Start(start))?;
+        write_text_element(w, "degree-value", &degree.value.to_string())?;
+        write_text_element(w, "degree-alter", &degree.alter.to_string())?;
+        let kind = match degree.kind {
+            transcribr_ir::DegreeKind::Add => "add",
+            transcribr_ir::DegreeKind::Alter => "alter",
+            transcribr_ir::DegreeKind::Subtract => "subtract",
+        };
+        write_text_element(w, "degree-type", kind)?;
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new("degree")))?;
+    }
+    if offset != 0 {
+        write_text_element(w, "offset", &offset.to_string())?;
+    }
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new("harmony")))?;
     Ok(())
 }
 
@@ -417,6 +682,8 @@ fn write_event(
                 write_time_modification(w, tuplet)?;
                 if note_head.slash {
                     write_text_element(w, "notehead", "slash")?;
+                } else if note_head.cross {
+                    write_text_element(w, "notehead", "x")?;
                 }
                 // The bracket is marked once per chord, on its first note.
                 let marks = bracket.filter(|(a, b)| note_index == 0 && (*a || *b));
