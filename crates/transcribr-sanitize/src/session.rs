@@ -148,7 +148,8 @@ pub enum Flag {
     /// Nothing read added up, so the notes are kept with durations
     /// guessed to fit.
     GuessedRhythm,
-    /// Nothing was recognized at all.
+    /// Nothing was recognized at all: on the whole sheet, or in a line
+    /// recognition missed, drawn in by hand.
     NothingRecognized,
 }
 
@@ -438,6 +439,9 @@ impl Session {
                             }
                             if raw.count_uncertain {
                                 flag(Flag::MultiRestCount);
+                            }
+                            if raw.unread {
+                                flag(Flag::NothingRecognized);
                             }
                         }
                     }

@@ -22,6 +22,8 @@ export interface Bar {
 export interface SystemBars {
   page: number;
   system: number;
+  /// Drawn in by hand: a line recognition missed.
+  added?: boolean;
   /// Each staff's top and bottom line, in page pixels.
   staves: [number, number][];
   bars: Bar[];
@@ -34,12 +36,58 @@ export interface Structure {
 /// A bar, by system and its place in it.
 export type BarKey = [system: number, bar: number];
 
-export const BAR_STYLES: [BarStyle, string][] = [
+/// A barline as drawn: the style closing the bar before it, and whether
+/// the bar after it starts a repeat.
+export type Barline = "regular" | "double" | "final" | "repeat_start" | "repeat_end" | "repeat_both";
+
+export const BARLINES: [Barline, string][] = [
   ["regular", "Single"],
   ["double", "Double"],
   ["final", "Final"],
+  ["repeat_start", "Start repeat"],
   ["repeat_end", "End repeat"],
+  ["repeat_both", "End + start repeat"],
 ];
+
+/// The bar after `key` in the piece (the next line's first after a
+/// line's last), or the first bar for `null`.
+export function after(s: Structure, key: BarKey | null): BarKey | null {
+  const all = keys(s);
+  if (!key) return all[0] ?? null;
+  const index = all.findIndex(([i, j]) => i === key[0] && j === key[1]);
+  return all[index + 1] ?? null;
+}
+
+/// The barline between bar `key` and the next bar in the piece (`null`:
+/// the one before the first bar).
+export function barlineAfter(s: Structure, key: BarKey | null): Barline {
+  const closing = key ? barAt(s, key).barline : "regular";
+  const next = after(s, key);
+  const starts = !!next && barAt(s, next).repeat_start;
+  if (closing === "repeat_end") return starts ? "repeat_both" : "repeat_end";
+  return starts ? "repeat_start" : closing;
+}
+
+/// The barline styles that fit there: nothing closes before the first
+/// bar, and nothing starts after the last.
+export function barlinesAfter(s: Structure, key: BarKey | null): [Barline, string][] {
+  const next = after(s, key);
+  return BARLINES.filter(([kind]) => {
+    if (!key) return kind === "regular" || kind === "repeat_start";
+    if (!next) return kind !== "repeat_start" && kind !== "repeat_both";
+    return true;
+  });
+}
+
+export function setBarlineAfter(s: Structure, key: BarKey | null, kind: Barline) {
+  const next = after(s, key);
+  if (key) {
+    const closing: BarStyle =
+      kind === "repeat_end" || kind === "repeat_both" ? "repeat_end" : kind === "repeat_start" ? "regular" : kind;
+    barAt(s, key).barline = closing;
+  }
+  if (next) barAt(s, next).repeat_start = kind === "repeat_start" || kind === "repeat_both";
+}
 
 export const TIMES: [number, number][] = [
   [2, 4], [3, 4], [4, 4], [5, 4], [6, 4], [7, 4],
@@ -118,6 +166,43 @@ export function join(s: Structure, [i, j]: BarKey): boolean {
   Object.assign(bar, { x1: next.x1, barline: next.barline, multi_rest: null, flags: [] });
   bars.splice(j + 1, 1);
   return true;
+}
+
+/// Draws in a line recognition missed: one bar over columns `x0..x1`,
+/// its staves dividing `y0..y1` evenly (as many as the other lines have),
+/// placed in reading order. Returns its index.
+export function addLine(s: Structure, page: number, x0: number, x1: number, y0: number, y1: number): number {
+  const count = Math.max(1, ...s.systems.filter((l) => !l.added).map((l) => l.staves.length));
+  const height = (y1 - y0) / count;
+  const staves = Array.from({ length: count }, (_, k): [number, number] => [
+    Math.round(y0 + k * height),
+    Math.round(y0 + (k + 1) * height) - 1,
+  ]);
+  const line: SystemBars = {
+    page,
+    system: 0,
+    added: true,
+    staves,
+    bars: [
+      {
+        x0,
+        x1,
+        time: null,
+        keys: staves.map(() => null),
+        multi_rest: null,
+        repeat_start: false,
+        barline: "regular",
+        flags: [],
+      },
+    ],
+  };
+  const before = (l: SystemBars) => l.page < page || (l.page === page && l.staves[0][0] <= y0);
+  let at = 0;
+  s.systems.forEach((l, i) => {
+    if (before(l)) at = i + 1;
+  });
+  s.systems.splice(at, 0, line);
+  return at;
 }
 
 const MAJOR = ["C♭", "G♭", "D♭", "A♭", "E♭", "B♭", "F", "C", "G", "D", "A", "E", "B", "F♯", "C♯"];

@@ -57,6 +57,9 @@ pub struct RawMeasure {
     pub uncertain: bool,
     /// The recognizer wasn't sure of the multi-bar rest's count.
     pub count_uncertain: bool,
+    /// Recognition didn't read it at all: it's in a line it missed,
+    /// drawn in by hand.
+    pub unread: bool,
     /// Where the measure is on its page, if known.
     pub bounds: Option<Bounds>,
     pub clef: Option<RawClef>,

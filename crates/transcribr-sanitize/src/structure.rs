@@ -23,9 +23,14 @@ pub struct Structure {
 /// One line of music.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SystemBars {
-    /// Its page (counting from 0) and its index on that page.
+    /// Its page (counting from 0) and its index there among the systems
+    /// recognized.
     pub page: usize,
     pub system: usize,
+    /// Drawn in by hand: a line recognition missed (`system` is unused).
+    /// Its bars have no notes until they're written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub added: bool,
     /// Each staff's top and bottom line in pixels, top staff first.
     pub staves: Vec<(u32, u32)>,
     /// Its bars, left to right.
@@ -195,6 +200,7 @@ impl Structure {
                 systems.push(SystemBars {
                     page,
                     system: index,
+                    added: false,
                     staves,
                     bars,
                 });
@@ -206,24 +212,52 @@ impl Structure {
     /// `pages` with the bars of every system here as given: each staff's
     /// notes and rests divided among them by where they are across the
     /// page, and the bars' times, keys, rest counts and barlines in place
-    /// of what was read. Every such bar counts as checked. Systems not
-    /// here, or given no bars, stay as they are.
+    /// of what was read. Every such bar counts as checked. Each page's
+    /// systems come in the order given here, lines drawn in by hand among
+    /// them; recognized systems not here, or given no bars, stay as they
+    /// are, in their place.
     pub fn apply(&self, pages: &[RawPage]) -> Vec<RawPage> {
-        let mut pages = pages.to_vec();
         // Each staff's key so far: every system starts by stating it, as
         // on the page.
         let mut keys: Vec<Option<i8>> = Vec::new();
+        // Each page's systems, with the recognized system each was.
+        let mut placed: Vec<Vec<(Option<usize>, RawSystem)>> = vec![Vec::new(); pages.len()];
         for bars in &self.systems {
-            if let Some(system) = pages
-                .get_mut(bars.page)
-                .and_then(|p| p.systems.get_mut(bars.system))
-            {
+            let Some(page) = pages.get(bars.page) else {
+                continue;
+            };
+            if bars.added {
                 if !bars.bars.is_empty() {
-                    *system = bars.cut(system, &mut keys);
+                    let drawn = bars.cut(&RawSystem::default(), &mut keys);
+                    placed[bars.page].push((None, drawn));
                 }
+            } else if let Some(system) = page.systems.get(bars.system) {
+                let system = if bars.bars.is_empty() {
+                    system.clone()
+                } else {
+                    bars.cut(system, &mut keys)
+                };
+                placed[bars.page].push((Some(bars.system), system));
             }
         }
         pages
+            .iter()
+            .zip(placed)
+            .map(|(page, mut placed)| {
+                for (index, system) in page.systems.iter().enumerate() {
+                    if !placed.iter().any(|(i, _)| *i == Some(index)) {
+                        let at = placed
+                            .iter()
+                            .position(|(i, _)| i.is_some_and(|i| i > index))
+                            .unwrap_or(placed.len());
+                        placed.insert(at, (Some(index), system.clone()));
+                    }
+                }
+                RawPage {
+                    systems: placed.into_iter().map(|(_, s)| s).collect(),
+                }
+            })
+            .collect()
     }
 
     /// How many bars of music this stands for, counting each multi-bar
@@ -243,10 +277,12 @@ impl SystemBars {
     fn cut(&self, system: &RawSystem, keys: &mut Vec<Option<i8>>) -> RawSystem {
         let mut bars: Vec<&Bar> = self.bars.iter().collect();
         bars.sort_by_key(|b| b.x0);
-        let staves = system
-            .staves
-            .len()
-            .max(bars.iter().map(|b| b.keys.len()).max().unwrap_or(0));
+        let count = if self.added {
+            self.staves.len().max(1)
+        } else {
+            system.staves.len()
+        };
+        let staves = count.max(bars.iter().map(|b| b.keys.len()).max().unwrap_or(0));
         keys.resize(keys.len().max(staves), None);
         // Each bar's key per staff: where it changes, and at the start.
         let bar_keys: Vec<Vec<Option<i8>>> = bars
@@ -266,11 +302,10 @@ impl SystemBars {
                     .collect()
             })
             .collect();
-        let staves = system
-            .staves
-            .iter()
-            .enumerate()
-            .map(|(k, staff)| {
+        let empty = RawStaff::default();
+        let staves = (0..count)
+            .map(|k| {
+                let staff = system.staves.get(k).unwrap_or(&empty);
                 let (y0, y1) = self.staves.get(k).copied().unwrap_or_default();
                 let mut measures: Vec<RawMeasure> = bars
                     .iter()
@@ -291,6 +326,7 @@ impl SystemBars {
                         time: bar.time.map(|(b, t)| (b as u32, t as u32)),
                         repeat_start: bar.repeat_start,
                         barline: bar.barline,
+                        unread: self.added,
                         ..RawMeasure::default()
                     })
                     .collect();
@@ -495,6 +531,70 @@ mod tests {
     );
 
     #[test]
+    fn a_missed_line_drawn_in_gets_bars_to_write() {
+        // Two lines, the second recognized lower on the page.
+        let mut pages = page(&[4, 4]);
+        let mut second = pages[0].systems[0].clone();
+        for m in &mut second.staves[0].measures {
+            m.bounds = m.bounds.map(|b| Bounds {
+                y0: 240,
+                y1: 280,
+                ..b
+            });
+            (m.clef, m.key, m.time) = (Some(RawClef::Treble), Some(0), None);
+        }
+        pages[0].systems.push(second);
+        let mut structure = Structure::of(&pages);
+
+        // The line between them was missed: drawn in, then split in two.
+        let bar = |x0, x1| Bar {
+            x0,
+            x1,
+            time: None,
+            keys: vec![None],
+            multi_rest: None,
+            repeat_start: false,
+            barline: BarStyle::Regular,
+            flags: Vec::new(),
+        };
+        structure.systems.insert(
+            1,
+            SystemBars {
+                page: 0,
+                system: 0,
+                added: true,
+                staves: vec![(140, 180)],
+                bars: vec![bar(0, 119), bar(120, 199)],
+            },
+        );
+        assert_eq!(structure.bar_count(), 6);
+        let session = session(&structure, &pages);
+        let measures = &session.parts[0].measures;
+        assert_eq!(measures.len(), 6);
+        let tops: Vec<u32> = measures
+            .iter()
+            .map(|m| m.location.unwrap().bounds.y0)
+            .collect();
+        assert_eq!(tops, vec![40, 40, 140, 140, 240, 240]);
+        assert!(measures[2].new_system && measures[4].new_system);
+        assert_eq!(
+            session.flagged(),
+            vec![(0, 2), (0, 3)],
+            "its bars are to be written"
+        );
+        assert!(measures[2].flags.contains(&Flag::NothingRecognized));
+        xml(&session.score());
+
+        // Without it, the page is as recognized.
+        structure.systems.remove(1);
+        assert_eq!(structure.apply(&pages)[0].systems.len(), 2);
+        assert_eq!(
+            xml(&Session::from_pages(&structure.apply(&pages)).score()),
+            xml(&Session::from_pages(&pages).score())
+        );
+    }
+
+    #[test]
     fn choices_outlive_a_correction_elsewhere() {
         let pages = page(&[4, 3]);
         let mut first = Session::from_pages(&pages);
@@ -609,7 +709,7 @@ mod tests {
         #[test]
         fn any_bars_make_a_score(
             pages in clean_pages(),
-            edits in prop::collection::vec((0usize..64, 0usize..5, 0u32..12), 0..12),
+            edits in prop::collection::vec((0usize..64, 0usize..6, 0u32..12), 0..12),
         ) {
             let mut structure = Structure::of(&pages);
             for (target, edit, n) in edits {
@@ -630,6 +730,31 @@ mod tests {
                         bars.insert(i + 1, second);
                     }
                     2 => bars[i].time = Some(((n % 7 + 1) as u8, [2, 4, 8][n as usize % 3])),
+                    // Draw in a line after it, of up to three bars.
+                    5 => {
+                        let page = structure.systems[target % systems].page;
+                        let width = WIDTH * 3 / (n % 3 + 1);
+                        let bars = (0..n % 3 + 1)
+                            .map(|b| Bar {
+                                x0: b * width,
+                                x1: b * width + width - 1,
+                                time: None,
+                                keys: Vec::new(),
+                                multi_rest: None,
+                                repeat_start: false,
+                                barline: BarStyle::Regular,
+                                flags: Vec::new(),
+                            })
+                            .collect();
+                        let line = SystemBars {
+                            page,
+                            system: 0,
+                            added: true,
+                            staves: vec![(500, 540)],
+                            bars,
+                        };
+                        structure.systems.insert(target % systems + 1, line);
+                    }
                     3 => bars[i].multi_rest = Some(n),
                     _ => {
                         bars[i].repeat_start = n % 2 == 0;

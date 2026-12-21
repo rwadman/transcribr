@@ -479,8 +479,11 @@ main {
   right: -7px;
 }
 
-.mark.start-repeat {
+.mark.start {
   left: -6px;
+}
+
+.mark.repeat_start {
   background:
     linear-gradient(to right, currentColor 0 3.5px, transparent 3.5px 5.5px, currentColor 5.5px 7px, transparent 7px),
     radial-gradient(circle at 10px 4px, currentColor 1.3px, transparent 1.5px),
@@ -495,11 +498,95 @@ main {
   background: linear-gradient(to right, transparent 2px, currentColor 2px 3.5px, transparent 3.5px 5.5px, currentColor 5.5px 9px, transparent 9px);
 }
 
+.mark.repeat_both {
+  width: 16px;
+  background:
+    radial-gradient(circle at 2px 4px, currentColor 1.3px, transparent 1.5px),
+    radial-gradient(circle at 2px 8px, currentColor 1.3px, transparent 1.5px),
+    radial-gradient(circle at 14px 4px, currentColor 1.3px, transparent 1.5px),
+    radial-gradient(circle at 14px 8px, currentColor 1.3px, transparent 1.5px),
+    linear-gradient(to right, transparent 5px, currentColor 5px 6.5px, transparent 6.5px 7.5px, currentColor 7.5px 8.5px, transparent 8.5px 9.5px, currentColor 9.5px 11px, transparent 11px);
+}
+
+.mark.end.repeat_both {
+  right: -9px;
+}
+
 .mark.repeat_end {
   background:
     radial-gradient(circle at 2px 4px, currentColor 1.3px, transparent 1.5px),
     radial-gradient(circle at 2px 8px, currentColor 1.3px, transparent 1.5px),
     linear-gradient(to right, transparent 5px, currentColor 5px 6.5px, transparent 6.5px 8.5px, currentColor 8.5px 12px);
+}
+
+/* A barline's handle: a strip over it to drag it sideways. */
+.barline-handle {
+  position: absolute;
+  width: 12px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+  z-index: 2;
+}
+
+.barline-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 5px;
+  border-left: 2px solid transparent;
+}
+
+.barline-handle:hover::after,
+.dragging-barline .barline-handle:hover::after {
+  border-color: var(--current);
+}
+
+/* While dragging, the pointer stays a resize arrow everywhere. */
+.dragging-barline,
+.dragging-barline * {
+  cursor: ew-resize !important;
+}
+
+/* Drawing in a missed line: the page takes the drag, not the bars. */
+.pages.drawing .page {
+  cursor: crosshair;
+}
+
+.pages.drawing .box,
+.pages.drawing .barline-handle {
+  pointer-events: none;
+}
+
+.draw-box {
+  position: absolute;
+  border: 2px dashed var(--current);
+  background: rgba(47, 111, 224, 0.08);
+  pointer-events: none;
+}
+
+.draw-hint {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  background: var(--accent);
+  color: var(--accent-text);
+  padding: 10px 16px;
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  z-index: 10;
+}
+
+.draw-hint kbd {
+  background: transparent;
+  color: inherit;
+  border-color: currentColor;
+}
+
+#add-line {
+  margin-top: 12px;
+  padding-left: 0;
 }
 
 .split-guide {

@@ -16,16 +16,20 @@ import {
   VALUES,
 } from "./rhythm.js";
 import {
-  BAR_STYLES,
+  addLine,
   Bar,
   BarKey,
+  BARLINES,
   barAt,
+  barlineAfter,
+  barlinesAfter,
   barCount,
   barNumbers as numberBars,
   inForce,
   join,
   keyName,
   keys as allBars,
+  setBarlineAfter,
   span,
   split,
   Structure,
@@ -109,7 +113,7 @@ const REASONS: Record<string, string> = {
   padded_voice: "Rhythm didn't add up; filled with rests",
   rest_fallback: "Couldn't read the notes; shown as a rest",
   guessed_rhythm: "Rhythm didn't add up; note lengths guessed",
-  nothing_recognized: "Nothing recognized",
+  nothing_recognized: "Nothing recognized here: write the rhythm yourself",
 };
 
 const reason = (flag: string) => REASONS[flag] ?? flag.replace(/_/g, " ");
@@ -137,6 +141,8 @@ let bars: Structure = { systems: [] };
 let currentBar: BarKey | null = null;
 /// Waiting for a click where a new barline goes in the current bar.
 let splitting = false;
+/// Waiting for a box to be dragged over a missed line.
+let drawing = false;
 
 // ---- DOM helpers ----
 
@@ -275,7 +281,7 @@ const pageElement = (page: number) => $("pages").querySelector<HTMLElement>(`[da
 /// The boxes over the pages: bars in the bars step, measures to pick
 /// readings for in the notes step.
 function renderOverlay() {
-  document.querySelectorAll(".box, .split-guide").forEach((box) => box.remove());
+  document.querySelectorAll(".box, .split-guide, .barline-handle").forEach((box) => box.remove());
   if (step === "bars") {
     renderBarBoxes();
     return;
@@ -492,6 +498,7 @@ const BAR_REASONS: Record<string, string> = {
 
 function enterBars() {
   step = "bars";
+  setDrawing(false);
   closeEditor();
   current = null;
   currentBar = null;
@@ -530,18 +537,80 @@ function renderBarBoxes() {
       const n = numbers[i][j];
       const label = span(bar) > 1 ? `${n}–${n + span(bar) - 1}` : String(n);
       box.append(el("span", { className: "bar-number" }, label));
-      if (bar.repeat_start) box.append(el("span", { className: "mark start-repeat", title: "Start repeat" }));
-      if (bar.barline !== "regular") {
-        const name = BAR_STYLES.find(([style]) => style === bar.barline)![1];
-        box.append(el("span", { className: `mark end ${bar.barline}`, title: `${name} barline` }));
-      }
+      // Its barlines: at a line break, a repeat's end is drawn at the end
+      // of the line and its start at the start of the next.
+      const last = j + 1 === system.bars.length;
+      let closing = barlineAfter(bars, [i, j]);
+      if (last) closing = closing === "repeat_both" ? "repeat_end" : closing === "repeat_start" ? "regular" : closing;
+      if (closing !== "regular") box.append(barlineMark("end", closing));
+      if (j === 0 && bar.repeat_start) box.append(barlineMark("start", "repeat_start"));
       box.addEventListener("click", (e) => clickBar([i, j], e));
       box.addEventListener("mousemove", (e) => moveGuide([i, j], e));
       box.addEventListener("mouseleave", () => ($("pages").querySelector<HTMLElement>(".split-guide")?.remove()));
       pageElement(system.page).append(box);
+
+      // The barline closing it, to drag: between this bar and the next,
+      // or the end of the line.
+      const next = system.bars[j + 1];
+      const x = next ? next.x0 : bar.x1;
+      const handle = el("div", { className: "barline-handle", title: "Drag to move this barline" });
+      Object.assign(handle.style, {
+        left: `${(x / size.width) * 100}%`,
+        top: box.style.top,
+        height: box.style.height,
+      });
+      handle.addEventListener("mousedown", (e) => dragBarline([i, j], e));
+      pageElement(system.page).append(handle);
     });
   });
   updateBarBoxes();
+}
+
+function barlineMark(side: "start" | "end", kind: string) {
+  const name = BARLINES.find(([k]) => k === kind)?.[1] ?? kind;
+  return el("span", { className: `mark ${side} ${kind}`, title: `${name} barline` });
+}
+
+/// Drags the barline closing a bar, between its neighbours. A click
+/// that doesn't move it selects the bar.
+function dragBarline(key: BarKey, e: MouseEvent) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const system = bars.systems[key[0]];
+  const bar = system.bars[key[1]];
+  const next = system.bars[key[1] + 1];
+  // Every bar keeps at least a couple of columns.
+  const min = bar.x0 + 2;
+  const max = next ? next.x1 - 1 : doc!.pages[system.page].width - 1;
+  let moved = false;
+  document.body.classList.add("dragging-barline");
+  const move = (ev: MouseEvent) => {
+    const x = Math.max(min, Math.min(max, pageX(system.page, ev)));
+    moved = true;
+    if (next) {
+      next.x0 = x;
+      bar.x1 = x - 1;
+    } else {
+      bar.x1 = x;
+    }
+    renderOverlay();
+  };
+  const up = () => {
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+    document.body.classList.remove("dragging-barline");
+    if (!moved) {
+      selectBar(key);
+      return;
+    }
+    bar.flags = [];
+    if (next) next.flags = [];
+    currentBar = key;
+    changed();
+  };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
 }
 
 function updateBarBoxes() {
@@ -681,15 +750,20 @@ function showBar(key: BarKey | null) {
   const count = $<HTMLInputElement>("bar-rest-count");
   count.disabled = !resting;
   count.value = resting ? String(bar.multi_rest) : "";
-  $<HTMLInputElement>("bar-repeat-start").checked = bar.repeat_start;
-  $("bar-barline").replaceChildren(
-    ...BAR_STYLES.map(([style, name]) => {
-      const b = el("button", { className: bar.barline === style ? "on" : "" }, name);
-      b.addEventListener("click", () => changeBar((x) => (x.barline = style)));
-      return b;
-    }),
-  );
+  // The barline before it is the one after the bar before it.
+  const previous = allBars(bars)[allBars(bars).findIndex((k) => sameBar(k, key)) - 1] ?? null;
+  for (const [id, at] of [["barline-before", previous], ["barline-after", key]] as const) {
+    const current = barlineAfter(bars, at);
+    $(id).replaceChildren(
+      ...barlinesAfter(bars, at).map(([kind, name]) => {
+        const b = el("button", { className: current === kind ? "on" : "" }, name);
+        b.addEventListener("click", () => changeBar(() => setBarlineAfter(bars, at, kind)));
+        return b;
+      }),
+    );
+  }
 
+  $("remove-line").hidden = !system.added;
   ($("bar-join-prev") as HTMLButtonElement).disabled = j === 0;
   ($("bar-join-next") as HTMLButtonElement).disabled = j + 1 >= system.bars.length;
   $("bar-split").classList.toggle("on", splitting);
@@ -709,7 +783,7 @@ function showLines() {
       const item = el(
         "button",
         { className: `line${unsure ? " unsure" : ""}` },
-        el("span", {}, `Page ${system.page + 1}, line ${line}`),
+        el("span", {}, `Page ${system.page + 1}, line ${line}${system.added ? " (drawn in)" : ""}`),
         el("span", { className: "hint" }, first === last ? `bar ${first}` : `bars ${first}–${last}`),
       );
       item.addEventListener("click", () => selectBar([i, 0]));
@@ -758,8 +832,75 @@ async function confirmBars() {
   enterNotes();
 }
 
+function setDrawing(on: boolean) {
+  drawing = on;
+  splitting = false;
+  $("pages").classList.toggle("drawing", on);
+  $("draw-hint").hidden = !on;
+  $("pages").querySelector(".split-guide")?.remove();
+}
+
+/// Draws a box over a missed line: it becomes a line of one bar.
+function drawLine(e: MouseEvent) {
+  const pageEl = (e.target as HTMLElement).closest<HTMLElement>(".page");
+  if (!drawing || !pageEl || e.button !== 0) return;
+  e.preventDefault();
+  const page = Number(pageEl.dataset.page);
+  const size = doc!.pages[page];
+  const pageY = (ev: MouseEvent) => {
+    const rect = pageEl.getBoundingClientRect();
+    return Math.round(((ev.clientY - rect.top) / rect.height) * size.height);
+  };
+  const start = { x: pageX(page, e), y: pageY(e) };
+  const box = el("div", { className: "draw-box" });
+  pageEl.append(box);
+  let end = start;
+  const place = () => {
+    const [x0, x1] = [Math.min(start.x, end.x), Math.max(start.x, end.x)];
+    const [y0, y1] = [Math.min(start.y, end.y), Math.max(start.y, end.y)];
+    Object.assign(box.style, {
+      left: `${(x0 / size.width) * 100}%`,
+      width: `${((x1 - x0) / size.width) * 100}%`,
+      top: `${(y0 / size.height) * 100}%`,
+      height: `${((y1 - y0) / size.height) * 100}%`,
+    });
+    return { x0, x1, y0, y1 };
+  };
+  place();
+  const move = (ev: MouseEvent) => {
+    end = { x: Math.max(0, Math.min(size.width - 1, pageX(page, ev))), y: Math.max(0, Math.min(size.height - 1, pageY(ev))) };
+    place();
+  };
+  const up = () => {
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+    box.remove();
+    const { x0, x1, y0, y1 } = place();
+    // Too small to be a line: a stray click.
+    if (x1 - x0 < 20 || y1 - y0 < 10) return;
+    setDrawing(false);
+    const line = addLine(bars, page, x0, x1, y0, y1);
+    currentBar = [line, 0];
+    changed();
+    selectBar([line, 0]);
+  };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
+}
+
+function removeLine() {
+  if (!currentBar || !bars.systems[currentBar[0]].added) return;
+  bars.systems.splice(currentBar[0], 1);
+  currentBar = null;
+  changed();
+}
+
 function barKey(e: KeyboardEvent): boolean {
-  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+  if (drawing && e.key === "Escape") {
+    setDrawing(false);
+  } else if (e.key === "l") {
+    setDrawing(!drawing);
+  } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
     const k = nextBar(e.key === "ArrowRight" ? 1 : -1);
     if (k) selectBar(k);
   } else if (e.key === "Escape") {
@@ -1050,15 +1191,15 @@ $("bar-rest-count").addEventListener("change", () => {
   const n = Math.round(Number($<HTMLInputElement>("bar-rest-count").value));
   changeBar((b) => (b.multi_rest = n >= 2 ? n : null));
 });
-$("bar-repeat-start").addEventListener("change", () =>
-  changeBar((b) => (b.repeat_start = $<HTMLInputElement>("bar-repeat-start").checked)),
-);
 $("bar-split").addEventListener("click", () => {
   splitting = !splitting;
   updateBarBoxes();
   showBar(currentBar);
 });
 $("bar-join-next").addEventListener("click", () => joinBars(currentBar));
+$("add-line").addEventListener("click", () => setDrawing(true));
+$("remove-line").addEventListener("click", removeLine);
+$("pages").addEventListener("mousedown", drawLine);
 $("bar-join-prev").addEventListener("click", () => {
   if (currentBar && currentBar[1] > 0) joinBars([currentBar[0], currentBar[1] - 1]);
 });
