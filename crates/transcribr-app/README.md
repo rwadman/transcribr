@@ -12,6 +12,12 @@ transcribr isn't sure of, and export MusicXML or open it in MuseScore 4.
   wasm inlined), which draws each reading from a one-measure MusicXML
   snippet.
 
+A bar's time and key signatures can be set in both steps: among its
+fields when checking the bars, and under the picture of the bar when
+checking the notes. A change holds until the next one; the notes are read
+again with it. After a new key, the bars already checked stay checked, in
+that key. After a new time, those it applies to have to be checked again.
+
 The app is its own Cargo workspace, so the library crates' CI doesn't
 need a webview. It builds into the main `target/` directory, where
 `transcribr --review sheet.pdf` finds it next to the CLI.
