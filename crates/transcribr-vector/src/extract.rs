@@ -3,6 +3,7 @@
 //! [`DPI`] with y growing downwards, the same frame the page is rendered
 //! in for showing it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use hayro::hayro_interpret::font::{Glyph as PdfGlyph, GlyphRun};
@@ -13,6 +14,8 @@ use hayro::hayro_interpret::{
     InterpreterCache, InterpreterSettings, SoftMask, TransformExt,
 };
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape};
+
+use crate::read::is_music;
 
 /// The resolution coordinates are given in, matching the page images.
 pub const DPI: f64 = 300.0;
@@ -109,9 +112,37 @@ pub fn extract(data: Vec<u8>) -> Result<Vec<VectorPage>, String> {
             },
         };
         hayro::hayro_interpret::interpret_page(page, &mut ctx, &mut collector);
+        drop_overprints(&mut collector.page.glyphs);
         pages.push(collector.page);
     }
     Ok(pages)
+}
+
+/// How far apart, in ems, two copies of a character can be and still be
+/// one character drawn twice. MuseScore's copies are 0.025 em apart; the
+/// narrowest letters of a text font, set side by side ("ll"), 0.2 em.
+const OVERPRINT: f64 = 0.06;
+
+/// Keeps one of each text character drawn more than once in the same
+/// place: a font without a bold of its own is made bold by drawing its
+/// text again a hair to the side. Music glyphs are left alone: two
+/// voices' noteheads can share a place.
+fn drop_overprints(glyphs: &mut Vec<Glyph>) {
+    let mut kept: HashMap<char, Vec<(f64, f64, f64)>> = HashMap::new(); // x, y, size
+    glyphs.retain(|g| {
+        if is_music(g.ch) {
+            return true;
+        }
+        let same = kept.entry(g.ch).or_default();
+        let near = OVERPRINT * g.size;
+        let copy = same.iter().any(|&(x, y, size)| {
+            (g.x - x).abs() < near && (g.y - y).abs() < near && (g.size - size).abs() < near
+        });
+        if !copy {
+            same.push((g.x, g.y, g.size));
+        }
+        !copy
+    });
 }
 
 /// The standard SMuFL character for a font's stylistic alternate of it.
@@ -281,5 +312,77 @@ mod tests {
         assert_eq!(standard('\u{F443}'), '\u{E083}');
         assert_eq!(standard('\u{E0A4}'), '\u{E0A4}');
         assert_eq!(standard('a'), 'a');
+    }
+
+    /// The text a one-page PDF draws with `content` (Helvetica as /F).
+    fn drawn(content: &str) -> String {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R \
+             /Resources << /Font << /F 5 0 R >> >> >>"
+                .to_string(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            ),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
+             /Encoding /WinAnsiEncoding >>"
+                .to_string(),
+        ];
+        let mut pdf = "%PDF-1.4\n".to_string();
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf += &format!("{} 0 obj\n{object}\nendobj\n", i + 1);
+        }
+        let xref = pdf.len();
+        pdf += "xref\n0 6\n0000000000 65535 f \n";
+        for offset in offsets {
+            pdf += &format!("{offset:010} 00000 n \n");
+        }
+        pdf += &format!("trailer << /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+        let pages = extract(pdf.into_bytes()).unwrap();
+        pages[0].glyphs.iter().map(|g| g.ch).collect()
+    }
+
+    #[test]
+    fn text_drawn_twice_for_boldness_is_read_once() {
+        // As MuseScore does it: again, 0.025 em to the left.
+        assert_eq!(
+            drawn(
+                "BT /F 20 Tf 100 200 Td (A) Tj -0.5 0 Td (A) Tj ET \
+                 BT /F 20 Tf 100 100 Td (a tempo) Tj -0.5 0 Td (a tempo) Tj ET"
+            ),
+            "Aa tempo"
+        );
+    }
+
+    #[test]
+    fn doubled_letters_stay() {
+        assert_eq!(
+            drawn("BT /F 20 Tf 100 200 Td (AA) Tj 0 -50 Td (Coffee, all) Tj ET"),
+            "AACoffee, all"
+        );
+        // Doubled letters that are themselves drawn twice.
+        assert_eq!(
+            drawn("BT /F 20 Tf 100 200 Td (AA ball) Tj -0.5 0 Td (AA ball) Tj ET"),
+            "AA ball"
+        );
+    }
+
+    #[test]
+    fn music_glyphs_in_one_place_stay() {
+        let head = |x| Glyph {
+            ch: '\u{E0A4}',
+            x,
+            y: 100.0,
+            size: 80.0,
+            width: Some(24.0),
+            bounds: None,
+        };
+        let mut glyphs = vec![head(50.0), head(50.0)];
+        drop_overprints(&mut glyphs);
+        assert_eq!(glyphs.len(), 2);
     }
 }
