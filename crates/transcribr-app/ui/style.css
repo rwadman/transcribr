@@ -716,6 +716,15 @@ main {
   font-size: 12px;
 }
 
+.voice-tabs .voice-add {
+  border-style: dashed;
+}
+
+.voice-tabs .voice-remove {
+  margin-left: auto;
+  color: var(--muted);
+}
+
 .voice-tabs button.on,
 .tools button.on {
   border-color: var(--accent);

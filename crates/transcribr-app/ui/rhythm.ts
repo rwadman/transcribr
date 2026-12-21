@@ -52,6 +52,8 @@ export interface Clef {
 /// Whole (0) to 64th (6): the values the MusicXML writer knows.
 export const VALUES = ["whole", "half", "quarter", "eighth", "sixteenth", "32nd", "64th"];
 const MAX_DOTS = 2;
+/// As many voices as a staff has in MuseScore.
+export const MAX_VOICES = 4;
 
 const gcd = (a: number, b: number): number => (b ? gcd(b, a % b) : Math.abs(a));
 
@@ -162,7 +164,11 @@ export class Draft {
 
   /// `reading` as note values; a measure rest becomes rests filling
   /// `length`. New notes with no neighbour get `pitch`.
-  constructor(reading: Reading, length: Fraction, private pitch: Pitch) {
+  constructor(
+    reading: Reading,
+    private length: Fraction,
+    private pitch: Pitch,
+  ) {
     this.voices = reading.voices.map((voice) => {
       const ids = voice.tuplets.map((t) => this.addTuplet({ actual: t.actual, normal: t.normal }));
       return voice.events.map((event, i) => {
@@ -228,6 +234,20 @@ export class Draft {
   setVoice(voice: number) {
     this.voice = voice;
     this.selected = 0;
+  }
+
+  /// A new voice of rests filling the measure, selected.
+  addVoice() {
+    if (this.voices.length >= MAX_VOICES) return;
+    this.voices.push(restsFilling(this.length));
+    this.setVoice(this.voices.length - 1);
+  }
+
+  /// Removes the selected voice, unless it's the only one.
+  removeVoice() {
+    if (this.voices.length < 2) return;
+    this.voices.splice(this.voice, 1);
+    this.setVoice(Math.min(this.voice, this.voices.length - 1));
   }
 
   select(index: number) {
@@ -312,8 +332,10 @@ export class Draft {
   }
 }
 
-/// Rests filling `length`, longest first.
+/// Rests filling `length`: one if it's a note value, else longest first.
 function restsFilling(length: Fraction): Note[] {
+  const whole = valueOf(length);
+  if (whole) return [{ rest: true, ...whole, pitches: [], tied: [], slash: false, tuplet: null }];
   const rests: Note[] = [];
   let left = frac(length.num, length.den);
   for (let value = 0; value < VALUES.length && left.num > 0; value++) {

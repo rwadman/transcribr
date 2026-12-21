@@ -10,6 +10,7 @@ import {
   describe,
   Fraction,
   glyph,
+  MAX_VOICES,
   middleLine,
   Reading,
   ReadingError,
@@ -958,13 +959,20 @@ function closeEditor() {
 /// Shows the draft, then asks the Rust side whether it fits and draws it.
 function renderEditor() {
   const d = draft!;
-  $("voice-tabs").hidden = d.voices.length < 2;
+  const add = el("button", { className: "voice-add", title: "Add a voice of rests to write in" }, "+ Voice");
+  add.disabled = d.voices.length >= MAX_VOICES;
+  add.addEventListener("click", () => edit(() => d.addVoice()));
+  const remove = el("button", { className: "voice-remove", title: `Remove voice ${d.voice + 1}` }, "Remove voice");
+  remove.hidden = d.voices.length < 2;
+  remove.addEventListener("click", () => edit(() => d.removeVoice()));
   $("voice-tabs").replaceChildren(
     ...d.voices.map((_, v) => {
       const tab = el("button", { className: v === d.voice ? "on" : "" }, `Voice ${v + 1}`);
       tab.addEventListener("click", () => edit(() => d.setVoice(v)));
       return tab;
     }),
+    add,
+    remove,
   );
 
   // Notes in a tuplet are grouped under its number.

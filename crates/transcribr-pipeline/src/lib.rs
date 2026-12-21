@@ -341,6 +341,32 @@ mod tests {
     }
 
     #[test]
+    fn a_voice_can_be_added_or_removed_by_hand() {
+        use transcribr_sanitize::{Fraction, ReadingEvent, ReadingVoice};
+        let mut session = Session::from_pages(&[page()]);
+        let mut reading = session.parts[0].measures[0].readings[0].clone();
+        assert_eq!(reading.voices.len(), 1);
+        // A second voice resting through the bar.
+        reading.voices.push(ReadingVoice {
+            events: vec![ReadingEvent::Rest {
+                duration: Fraction { num: 1, den: 1 },
+            }],
+            tuplets: Vec::new(),
+        });
+        let xml = draft_musicxml(&session, 0, 0, &reading).unwrap();
+        assert!(xml.contains("<backup>"), "{xml}");
+        assert!(xml.contains("<voice>2</voice>"), "{xml}");
+        let index = edit(&mut session, 0, 0, reading.clone()).unwrap();
+        assert_eq!(session.parts[0].measures[0].readings[index].voices.len(), 2);
+
+        // And taken away again.
+        reading.voices.remove(0);
+        let index = edit(&mut session, 0, 0, reading).unwrap();
+        let xml = reading_musicxml(&session, 0, 0, index).unwrap();
+        assert!(!xml.contains("<voice>2</voice>"), "{xml}");
+    }
+
+    #[test]
     fn snippets_carry_the_time_in_force() {
         let session = Session::from_pages(&[page()]);
         let xml = reading_musicxml(&session, 0, 3, 0).unwrap();
