@@ -542,6 +542,26 @@ main {
   border-color: var(--current);
 }
 
+/* A knob at its foot, so it shows it can be dragged. */
+.barline-handle::before {
+  content: "";
+  position: absolute;
+  bottom: -4px;
+  left: 2px;
+  width: 8px;
+  height: 8px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 1.5px solid var(--current);
+  opacity: 0.6;
+}
+
+.barline-handle:hover::before {
+  opacity: 1;
+  background: var(--current);
+}
+
 /* While dragging, the pointer stays a resize arrow everywhere. */
 .dragging-barline,
 .dragging-barline * {

@@ -549,18 +549,21 @@ function renderBarBoxes() {
       box.addEventListener("mouseleave", () => ($("pages").querySelector<HTMLElement>(".split-guide")?.remove()));
       pageElement(system.page).append(box);
 
-      // The barline closing it, to drag: between this bar and the next,
-      // or the end of the line.
+      // Its barlines, to drag: the one closing it (between it and the
+      // next bar, or ending the line), and the line's first.
       const next = system.bars[j + 1];
-      const x = next ? next.x0 : bar.x1;
-      const handle = el("div", { className: "barline-handle", title: "Drag to move this barline" });
-      Object.assign(handle.style, {
-        left: `${(x / size.width) * 100}%`,
-        top: box.style.top,
-        height: box.style.height,
-      });
-      handle.addEventListener("mousedown", (e) => dragBarline([i, j], e));
-      pageElement(system.page).append(handle);
+      const edges: ["start" | "end", number][] = [["end", next ? next.x0 : bar.x1]];
+      if (j === 0) edges.push(["start", bar.x0]);
+      for (const [edge, x] of edges) {
+        const handle = el("div", { className: "barline-handle", title: "Drag to move this barline" });
+        Object.assign(handle.style, {
+          left: `${(x / size.width) * 100}%`,
+          top: box.style.top,
+          height: box.style.height,
+        });
+        handle.addEventListener("mousedown", (e) => dragBarline([i, j], edge, e));
+        pageElement(system.page).append(handle);
+      }
     });
   });
   updateBarBoxes();
@@ -571,24 +574,29 @@ function barlineMark(side: "start" | "end", kind: string) {
   return el("span", { className: `mark ${side} ${kind}`, title: `${name} barline` });
 }
 
-/// Drags the barline closing a bar, between its neighbours. A click
-/// that doesn't move it selects the bar.
-function dragBarline(key: BarKey, e: MouseEvent) {
+/// Drags a barline of a bar sideways, between its neighbours: the one
+/// closing it, or (`start`, for a line's first bar) the one opening the
+/// line. A click that doesn't move it selects the bar.
+function dragBarline(key: BarKey, edge: "start" | "end", e: MouseEvent) {
   if (e.button !== 0) return;
   e.preventDefault();
   e.stopPropagation();
   const system = bars.systems[key[0]];
   const bar = system.bars[key[1]];
-  const next = system.bars[key[1] + 1];
+  const next = edge === "end" ? system.bars[key[1] + 1] : undefined;
   // Every bar keeps at least a couple of columns.
-  const min = bar.x0 + 2;
-  const max = next ? next.x1 - 1 : doc!.pages[system.page].width - 1;
+  const [min, max] =
+    edge === "start"
+      ? [0, bar.x1 - 2]
+      : [bar.x0 + 2, next ? next.x1 - 1 : doc!.pages[system.page].width - 1];
   let moved = false;
   document.body.classList.add("dragging-barline");
   const move = (ev: MouseEvent) => {
     const x = Math.max(min, Math.min(max, pageX(system.page, ev)));
     moved = true;
-    if (next) {
+    if (edge === "start") {
+      bar.x0 = x;
+    } else if (next) {
       next.x0 = x;
       bar.x1 = x - 1;
     } else {
