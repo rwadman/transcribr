@@ -83,6 +83,8 @@ const opened = {
   instruments: [],
   structure,
   bars_checked: false,
+  instrument_picked: false,
+  place: null,
 };
 
 // A one-bar score for every reading, so Verovio draws something.
@@ -160,13 +162,19 @@ window.__TAURI__ = {
             && shape(i) === shape(args.measure) && source(i) !== source(args.measure));
         case 'link': Object.assign(measures[args.measure], { same_as: source(args.to), reviewed: true }); return flagged();
         case 'unlink': Object.assign(measures[args.measure], { same_as: null }); return flagged();
+        case 'save_work': window.__saved = structuredClone(args); return '/work/Smoke.transcribr';
+        case 'set_unsaved': window.__unsaved = args.unsaved; return null;
+        case 'ask_unsaved': return window.__answer;
+        case 'close_window': return null;
         case 'choose': measures[args.measure].reviewed = true; return flagged();
         default: throw 'not in the smoke test: ' + cmd;
       }
     },
   },
-  event: { listen: async () => {} },
-  webview: { getCurrentWebview: () => ({ onDragDropEvent: async () => {} }) },
+  event: { listen: async (name, f) => { if (name === 'closing') window.__close = () => f({}); } },
+  webview: { getCurrentWebview: () => ({ onDragDropEvent: async (f) => {
+    window.__drop = (path) => f({ payload: { type: 'drop', paths: [path] } });
+  } }) },
 };
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -186,7 +194,7 @@ const mouse = (target, type, x, y) =>
 
 (async () => {
   try {
-    await until(() => $$('.bar-box').length > 0, 15000);
+    await until(() => $$('.bar-box').length > 0, 30000);
     await wait(100);
 
     // The Bars step.
@@ -197,6 +205,7 @@ const mouse = (target, type, x, y) =>
     check($$('.bar-box.flagged').length === 1, 'bars: one unsure bar');
     check(!$('#add-line').hidden && !$('#bars-done').hidden && $('#to-export').hidden, 'bars: header buttons');
 
+    check(!window.__unsaved, 'bars: nothing to save yet');
     $('.bar-box[data-key="0/1"]').click();
     await wait(100);
     check(text('#bar-title') === 'Bar 2', 'bars: bar 2 selected, title ' + text('#bar-title'));
@@ -262,8 +271,19 @@ const mouse = (target, type, x, y) =>
     await wait(100);
     check(text('#status').startsWith('8 bars on 2 lines'), 'bars: after removing it, ' + text('#status'));
 
+    // Saving sends the bars as they are now, checked or not.
+    $('.bar-box[data-key="1/2"]').click();
+    check(window.__unsaved === true, 'bars: changed bars are unsaved');
+    $('#save-work').click();
+    await wait(100);
+    check(window.__saved?.structure.systems[0].bars[2].flags.length === 0, 'bars: the bars as changed are saved');
+    check(JSON.stringify(window.__saved?.place) === '{"step":"bars","selected":[1,2]}',
+      'bars: the place is saved: ' + JSON.stringify(window.__saved?.place));
+    check(window.__unsaved === false, 'bars: once saved, nothing is unsaved');
+    check(text('#toast').startsWith('Saved Smoke.transcribr'), 'bars: saving says so: ' + text('#toast'));
+
     $('#bars-done').click();
-    await wait(1500);
+    await until(() => text('#measure-title') && $$('.box.lookalike').length > 0);
 
     // The notes step, on the bar to check (bar 4).
     check(__calls.includes('set_structure'), 'notes: the bars were sent');
@@ -305,8 +325,12 @@ const mouse = (target, type, x, y) =>
     // stays on the bar.
     const sent = __calls.filter((c) => c === 'set_structure').length;
     check($('#measure-signatures .key').value === '', 'notes: bar 3 has no key change');
+    $('#save-work').click();
+    await wait(100);
+    check(window.__unsaved === false, 'notes: saved before the key change');
     set('#measure-signatures .key', '1');
     await wait(300);
+    check(window.__unsaved === true, 'notes: a key change is unsaved');
     check(__calls.filter((c) => c === 'set_structure').length === sent + 1, 'notes: a key change is sent');
     check(text('#measure-title') === 'Bar 3', 'notes: it stays on bar 3, not ' + text('#measure-title'));
     check($('#measure-signatures .key').value === '1', 'notes: bar 3 shows its key');
@@ -328,6 +352,12 @@ const mouse = (target, type, x, y) =>
     await wait(100);
     check($('#editor').hidden, 'notes: Escape closes it');
 
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true }));
+    await wait(100);
+    check(JSON.stringify(window.__saved?.place) === '{"step":"notes","selected":[0,2]}',
+      'notes: ⌘S saves the place: ' + JSON.stringify(window.__saved?.place));
+    check($('#pick-hint').hidden, 'notes: ⌘S is not S');
+
     // Finishing a bar leads to the next unresolved one, flagged or not:
     // from bar 4 past the linked 5 and 6 to 7, then around to 2.
     $('.box[data-key="0/3"]').click();
@@ -345,6 +375,50 @@ const mouse = (target, type, x, y) =>
     check(text('#measure-title') === 'Bar 2', 'notes: it stays on bar 2, not ' + text('#measure-title'));
     check(text('#reasons') === 'Checked by you', 'notes: bar 2 is checked: ' + text('#reasons'));
     check(text('#status').startsWith('All bars checked'), 'notes: all checked, status ' + text('#status'));
+
+    // Leaving unsaved work asks first; saving it is enough to go on.
+    const called = (cmd) => __calls.filter((c) => c === cmd).length;
+    check(window.__unsaved === true, 'leaving: the choices are unsaved');
+    window.__answer = 'cancel';
+    window.__close();
+    window.__drop('/other.pdf');
+    await wait(200);
+    check(called('ask_unsaved') === 1, 'leaving: asks once at a time, not ' + called('ask_unsaved'));
+    check(called('close_window') === 0 && called('open_files') === 1, 'leaving: Cancel stays');
+    window.__answer = 'save';
+    const saves = called('save_work');
+    window.__close();
+    await wait(200);
+    check(called('save_work') === saves + 1 && called('close_window') === 1, 'leaving: Save saves, then closes');
+    check(window.__unsaved === false, 'leaving: nothing is unsaved then');
+    window.__close();
+    await wait(100);
+    check(called('ask_unsaved') === 2, 'leaving: nothing to ask then');
+
+    // A bar half written is unsaved too, until it's given up.
+    key('e');
+    await wait(100);
+    check(!window.__unsaved, 'leaving: opening the editor changes nothing');
+    key('a');
+    await wait(100);
+    check(window.__unsaved === true, 'leaving: a bar being written is unsaved');
+    key('Escape');
+    await wait(100);
+    check(!window.__unsaved, 'leaving: until it is cancelled');
+    key('1');
+    await wait(200);
+    window.__answer = 'discard';
+
+    // Saved work opens where it was left, in either step.
+    opened.bars_checked = true;
+    opened.place = { step: 'notes', selected: [0, 5] };
+    window.__drop('/work/Smoke.transcribr');
+    await until(() => text('#measure-title') === 'Bar 6');
+    check(text('#measure-title') === 'Bar 6', 'reopened: at bar 6, not ' + text('#measure-title'));
+    opened.place = { step: 'bars', selected: [1, 2] };
+    window.__drop('/work/Smoke.transcribr');
+    await until(() => !$('#bars-done').hidden && !$('#panel-bar').hidden);
+    check(!$('#bars-done').hidden && text('#bar-title') === 'Bar 7', 'reopened: in the bars step at bar 7, not ' + text('#bar-title'));
   } catch (e) {
     failures.push('the steps stopped: ' + (e.stack || e));
   }
@@ -417,7 +491,8 @@ if (!chrome) {
 const child = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--window-size=1400,1000", "--dump-dom", url], {
   stdio: "ignore",
 });
-const DEADLINE = 90_000;
+// Ample: on a busy machine, starting Verovio alone can take half a minute.
+const DEADLINE = 180_000;
 let deadline;
 const outcome = await Promise.race([result, new Promise((r) => (deadline = setTimeout(() => r(null), DEADLINE)))]);
 clearTimeout(deadline);

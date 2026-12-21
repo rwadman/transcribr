@@ -3,7 +3,8 @@
 #
 # Builds only the macOS .app bundle (no .dmg), replaces any installed copy
 # of it, and opens the new one. A copy that's already running is quit first:
-# otherwise `open` would just bring the old one to the front.
+# otherwise `open` would just bring the old one to the front. If it has
+# unsaved work, nothing is replaced.
 #
 # Usage: scripts/run-app.sh [sheet.pdf]
 
@@ -28,7 +29,12 @@ fi
 (cd "$APP_DIR" && cargo tauri build --bundles app)
 
 if pgrep -x transcribr-app >/dev/null; then
-    osascript -e 'tell application id "com.transcribr.desktop" to quit'
+    # It refuses to quit while it has unsaved work, and asks about it there.
+    if ! osascript -e 'tell application id "com.transcribr.desktop" to quit'; then
+        echo "error: transcribr is still running, probably because it has unsaved work." >&2
+        echo "Save it there, then run this again. The installed app wasn't changed." >&2
+        exit 1
+    fi
     while pgrep -x transcribr-app >/dev/null; do sleep 0.2; done
 fi
 

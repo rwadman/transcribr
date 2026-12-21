@@ -138,6 +138,11 @@ kbd {
   gap: 8px;
 }
 
+/* On the export screen, without the actions before it. */
+.actions[hidden] + #save-work {
+  margin-left: auto;
+}
+
 main {
   flex: 1;
   min-height: 0;
@@ -1108,6 +1113,10 @@ main {
   padding: 10px 16px;
   border-radius: 10px;
   box-shadow: var(--shadow);
+}
+
+.toast.done {
+  background: #2e6b3f;
 }
 
 button.primary kbd {

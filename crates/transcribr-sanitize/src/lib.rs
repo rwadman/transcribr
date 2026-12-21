@@ -30,20 +30,22 @@ pub use structure::{Bar, Structure, SystemBars};
 
 use transcribr_ir::{Clef, ClefSign, Measure, Pitch, Score, SpanRegistry, Time};
 
-/// Everything recognized on one page, top to bottom.
-#[derive(Clone, Debug, Default)]
+/// Everything recognized on one page, top to bottom. Like the review
+/// session, it is plain data (serde), so that work saved half done can
+/// still have its bars corrected later.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct RawPage {
     pub systems: Vec<RawSystem>,
 }
 
 /// One line of music: the staves that are played together, top to
 /// bottom. Staff `i` of every system belongs to part `i`.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct RawSystem {
     pub staves: Vec<RawStaff>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct RawStaff {
     pub measures: Vec<RawMeasure>,
 }
@@ -160,7 +162,8 @@ pub struct RawChord {
 /// the page but `count` measures in the score. Clef, key and time are
 /// what was read at the start of the measure (`None`: nothing shown, or
 /// nothing readable).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RawMeasure {
     /// Dynamics, hairpins, rehearsal and tempo marks, text.
     pub markings: Vec<RawMarking>,
@@ -190,7 +193,8 @@ pub struct RawMeasure {
     pub events: Vec<RawEvent>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RawClef {
     Treble,
     Treble8vb,

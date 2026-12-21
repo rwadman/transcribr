@@ -4,13 +4,15 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use serde::{Deserialize, Serialize};
 use transcribr_ir::{Clef, ClefSign, Event, Key, NoteHead, Pitch, Rational, Step, Tuplet, Voice};
 
 /// One thing in a measure's voice, as recognized: what it is, and the
 /// durations it could have, each with a cost (lower is likelier).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RawEvent {
     pub kind: RawEventKind,
+    #[serde(with = "durations")]
     pub durations: Vec<(Rational, f64)>,
     /// The tuplet (actual, normal) of a printed number this event sits
     /// under (5:4 under a "5"). Its durations that aren't plain note
@@ -25,7 +27,30 @@ pub struct RawEvent {
     pub x: u32,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// [`RawEvent::durations`] in a saved file: each a numerator, a
+/// denominator and a cost.
+mod durations {
+    use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
+    use transcribr_ir::Rational;
+
+    pub fn serialize<S: Serializer>(d: &[(Rational, f64)], s: S) -> Result<S::Ok, S::Error> {
+        let plain: Vec<(i64, i64, f64)> = d.iter().map(|(r, c)| (r.num(), r.den(), *c)).collect();
+        plain.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(Rational, f64)>, D::Error> {
+        Vec::<(i64, i64, f64)>::deserialize(d)?
+            .into_iter()
+            .map(|(num, den, cost)| match den > 0 {
+                true => Ok((Rational::new(num, den), cost)),
+                false => Err(D::Error::custom("a duration's denominator isn't positive")),
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RawEventKind {
     /// Noteheads sounding together.
     Notes(Vec<RawHead>),
@@ -37,7 +62,7 @@ pub enum RawEventKind {
 /// A notehead: its staff position (half staff spaces above the bottom
 /// line) and the accidental drawn before it, if any (-1 flat, 0
 /// natural, 1 sharp, ±2 double).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawHead {
     pub position: i32,
     pub accidental: Option<i8>,
