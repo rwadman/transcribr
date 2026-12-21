@@ -87,12 +87,21 @@ const opened = {
   place: null,
 };
 
-// A one-bar score for every reading, so Verovio draws something.
-const MUSICXML = `<?xml version="1.0" encoding="UTF-8"?>
+// The same for every reading: a bar with ties in and out, between the
+// bars they lead from and to.
+const ATTRIBUTES = `<attributes><divisions>1</divisions><key><fifths>1</fifths></key>
+<time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>`;
+const half = (step, tie = "", accidental = "") => `<note><pitch><step>${step}</step><octave>4</octave></pitch>
+<duration>2</duration>${tie && `<tie type="${tie}"/>`}<voice>1</voice><type>half</type>${accidental && `<accidental>${accidental}</accidental>`}
+${tie && `<notations><tied type="${tie}"/></notations>`}</note>`;
+const SNIPPET = {
+  measure: 2,
+  musicxml: `<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="4.0"><part-list><score-part id="P1"><part-name></part-name></score-part></part-list>
-<part id="P1"><measure number="1"><attributes><divisions>1</divisions><key><fifths>0</fifths></key>
-<time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
-<note><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure></part></score-partwise>`;
+<part id="P1"><measure number="1">${ATTRIBUTES}${half("E")}${half("G", "start")}</measure>
+<measure number="2">${ATTRIBUTES}${half("G", "stop")}${half("F", "start", "natural")}</measure>
+<measure number="3">${half("F", "stop")}${half("G")}</measure></part></score-partwise>`,
+};
 
 /// A blank grayscale PNG.
 function png(width, height) {
@@ -136,7 +145,7 @@ addEventListener('error', (e) => __errors.push('error: ' + e.message + ' (' + e.
 addEventListener('unhandledrejection', (e) => __errors.push('rejection: ' + (e.reason && (e.reason.stack || e.reason))));
 const opened = ${JSON.stringify(opened)};
 const PNG = Uint8Array.from(atob('${png(100, 140).toString("base64")}'), (c) => c.charCodeAt(0)).buffer;
-const MUSICXML = ${JSON.stringify(MUSICXML)};
+const SNIPPET = ${JSON.stringify(SNIPPET)};
 const measures = opened.session.parts[0].measures;
 const source = (i) => (measures[i].same_as ?? null) === null ? i : source(measures[i].same_as);
 const shape = (i) => JSON.stringify(measures[i].readings[0].voices.map((v) => v.events.map((e) => e.pitches)));
@@ -152,10 +161,11 @@ window.__TAURI__ = {
         case 'page_image': return PNG.slice(0);
         case 'set_structure':
           // The measures are where the bars are now.
-          args.structure.systems.flatMap((l) => l.bars).forEach((b, i) =>
-            Object.assign(measures[i].location.bounds, { x0: b.x0, x1: b.x1 }));
+          args.structure.systems.flatMap(({ bars, staves: [[y0, y1]] }) => bars.map(({ x0, x1 }) => ({ x0, y0, x1, y1 })))
+            .forEach((bounds, i) => Object.assign(measures[i].location.bounds, bounds));
+          window.__staves = args.structure.systems.map((l) => l.staves);
           return structuredClone({ ...opened, structure: args.structure, bars_checked: true });
-        case 'reading_musicxml': return MUSICXML;
+        case 'reading_musicxml': return SNIPPET;
         case 'draft_musicxml': throw { kind: 'short', voice: 0, by: { num: 1, den: 4 } };
         case 'lookalikes':
           return measures.map((_, i) => i).filter((i) => i !== args.measure && measures[i].readings[0].voices.length
@@ -243,6 +253,29 @@ const mouse = (target, type, x, y) =>
     await wait(100);
     check($('.bar-box[data-key="0/1"]').style.width !== before, 'bars: dragging a barline moves it');
 
+    // Drag the first line's bottom down: it gets taller, its top staying.
+    const line = () => $('.bar-box[data-key="0/0"]').style;
+    const [top, height] = [parseFloat(line().top), parseFloat(line().height)];
+    check($$('.line-handle').length === 4, 'bars: a handle over and under each line, not ' + $$('.line-handle').length);
+    const drag = (handle, by) => {
+      const h = handle.getBoundingClientRect();
+      const [x, y] = [h.x + h.width * 0.9, h.y + h.height / 2];
+      mouse(handle, 'mousedown', x, y);
+      if (by) mouse(document, 'mousemove', x, y + by);
+      mouse(document, 'mouseup', x, y + by);
+    };
+    drag($('.line-handle.bottom[data-line="0"]'), 30);
+    await wait(100);
+    check(parseFloat(line().height) > height * 1.2 && Math.abs(parseFloat(line().top) - top) < 0.2,
+      'bars: dragging the bottom of a line makes it taller: ' + line().top + ' ' + line().height);
+    drag($('.line-handle.top[data-line="0"]'), 20);
+    await wait(100);
+    check(parseFloat(line().top) > top + 0.5, 'bars: dragging its top moves that: ' + line().top);
+    drag($('.line-handle.bottom[data-line="0"]'), 0);
+    await wait(100);
+    check(text('#bar-title') === 'Bar 4', 'bars: a click on the edge is on the bar there: ' + text('#bar-title'));
+    $('.bar-box[data-key="0/1"]').click();
+
     $('#bar-join-next').click();
     await wait(100);
     check($$('.bar-box').length === 7, 'bars: joining leaves 7 bars');
@@ -287,12 +320,17 @@ const mouse = (target, type, x, y) =>
 
     // The notes step, on the bar to check (bar 4).
     check(__calls.includes('set_structure'), 'notes: the bars were sent');
+    check(__staves[0][0][1] !== 240 && __staves[1][0][1] === 540, 'notes: with the new height: ' + JSON.stringify(__staves));
     check(text('#measure-title') === 'Bar 4', 'notes: bar 4 to check, title ' + text('#measure-title'));
     check($('#crop').width > 0, 'notes: the crop is drawn');
     check($$('#readings li').length === 2, 'notes: two readings listed');
     await until(() => $$('#readings svg').length > 0 || /Couldn't draw/.test(text('#readings')), 30000);
     check($$('#readings svg').length > 0, 'notes: readings drawn as notation: ' + text('#readings'));
-    check(text('#same-body').includes('Looks like'), 'notes: lookalikes offered: ' + text('#same-body'));
+    const first = $('#readings svg');
+    check(first?.querySelectorAll('g.measure').length === 1 && first?.querySelectorAll('g.tie').length === 2,
+      'notes: a choice shows its bar only, with the ties in and out');
+    check(first?.querySelectorAll('g.accid use').length === 1, 'notes: and its accidental');
+    check(text('#same-body').includes('Looks similar'), 'notes: lookalikes offered: ' + text('#same-body'));
     // Bars 1, 3 and 6, and 5, which follows 1.
     check($$('.box.lookalike').length === 4, 'notes: 4 lookalikes highlighted, not ' + $$('.box.lookalike').length);
     const chip = button('#same-body .same-row', '3');
@@ -301,17 +339,33 @@ const mouse = (target, type, x, y) =>
     chip.dispatchEvent(new MouseEvent('mouseleave'));
     check(!$('.box[data-key="0/2"]').classList.contains('hovered'), 'notes: and stops');
     const auto = $('.box[data-key="0/4"]');
-    check(auto.classList.contains('linked') && auto.classList.contains('auto') && auto.dataset.same === '= 1',
-      'notes: bar 5 shows its automatic link to bar 1');
+    check(auto.title === 'Bar 5: plays the same as bar 1 (linked automatically), looks like bar 4',
+      'notes: bar 5 says why it is highlighted: ' + auto.title);
     const unrelated = $('.box[data-key="0/7"]');
-    check(!unrelated.classList.contains('linked') && !unrelated.dataset.same, 'notes: the link of bar 8, unrelated, is hidden');
+    check(!unrelated.classList.contains('linked') && !unrelated.querySelector('.relation'),
+      'notes: the link of bar 8, unrelated, is not highlighted');
+    const legend = () => $$('#legend .swatch').map((l) => l.className.replace('swatch ', '')).join(' ');
+    check(legend() === 'flagged current lookalike', 'notes: the legend explains the highlights there are: ' + legend());
     const numbers = $$('.box .bar-number').map((n) => n.textContent).join(' ');
     check(numbers === '1 3 4 5 6', 'notes: the related bars are numbered, not: ' + numbers);
 
     button('#same-body', 'Link all').click();
     await wait(200);
     check($$('.box.linked').length === 4, 'notes: after Link all, 4 linked bars, not ' + $$('.box.linked').length);
-    check(text('#same-body').includes('Followed by'), 'notes: the bar lists its followers');
+    check(text('#same-body').includes('Plays the same'), 'notes: the bar lists its followers');
+    check($$('.box .relation').every((n) => n.textContent === 'same'), 'notes: they say so on the page');
+    check(legend().endsWith('current linked'), 'notes: the legend follows: ' + legend());
+
+    // S and A pick bars on the page; the buttons show the keys.
+    const picks = () => $$('#same-body [data-pick]')
+      .map((b) => b.querySelector('kbd').textContent + (b.classList.contains('on') ? ' on' : '')).join(', ');
+    check(picks() === 'S, A', 'notes: the buttons show their keys: ' + picks());
+    key('a');
+    check(!$('#pick-hint').hidden && picks() === 'S, A on', 'notes: A adds bars: ' + picks());
+    key('S');
+    check(!$('#pick-hint').hidden && picks() === 'S on, A', 'notes: S picks what it is the same as: ' + picks());
+    key('s');
+    check($('#pick-hint').hidden && picks() === 'S, A', 'notes: S again stops: ' + picks());
 
     $('.box[data-key="0/2"]').click();
     await wait(200);

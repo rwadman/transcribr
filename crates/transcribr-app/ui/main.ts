@@ -3,7 +3,7 @@
 // picking among its readings, export. All the music work is done by the
 // Rust commands; this only shows it.
 
-import { renderMusicXml } from "./notation.js";
+import { renderSnippet, Snippet } from "./notation.js";
 import {
   Clef,
   Draft,
@@ -33,12 +33,16 @@ import {
   join,
   keyName,
   keys as allBars,
+  lineEdges,
+  margin,
   parseTime,
   setBarlineAfter,
   signatures,
   span,
   split,
+  stretched,
   Structure,
+  SystemBars,
   timeName,
   TIMES,
 } from "./structure.js";
@@ -150,7 +154,7 @@ let current: Key | null = null;
 let pageImages: HTMLImageElement[] = [];
 /// Bar numbers (counting multi-bar rests) of each part's measures.
 let barNumbers: number[][] = [];
-/// Rendered notation by "part/measure/reading".
+/// Rendered notation by "part/measure/reading", until a change.
 const notation = new Map<string, Promise<string>>();
 /// The rhythm being written for the current measure, if any.
 let draft: Draft | null = null;
@@ -233,6 +237,9 @@ function tellUnsaved() {
 
 function markChanged() {
   changes++;
+  // A tie into a bar is drawn with it, so one bar's music shows in the
+  // next one's choices too.
+  notation.clear();
   tellUnsaved();
 }
 
@@ -374,7 +381,7 @@ const pageElement = (page: number) => $("pages").querySelector<HTMLElement>(`[da
 /// The boxes over the pages: bars in the bars step, measures to pick
 /// readings for in the notes step.
 function renderOverlay() {
-  document.querySelectorAll(".box, .split-guide, .barline-handle").forEach((box) => box.remove());
+  document.querySelectorAll(".box, .split-guide, .barline-handle, .line-handle").forEach((box) => box.remove());
   if (step === "bars") {
     renderBarBoxes();
     return;
@@ -401,37 +408,66 @@ function renderOverlay() {
   updateBoxes();
 }
 
-/// The bars related to the current one: those playing the same music
-/// as it (itself among them) and those looking like it. Only these show
-/// their links while a bar is selected, numbered.
-function relatedToCurrent(): Set<number> {
+/// The bars playing the same music as the current one, itself among
+/// them.
+function groupOfCurrent(): Set<number> {
   if (!current) return new Set();
   const [p] = current;
   const source = sourceOf(current);
-  const group = doc!.session.parts[p].measures.map((_, m) => m).filter((m) => sourceOf([p, m]) === source);
-  const related = new Set([...group, ...lookalikesOfCurrent]);
-  return related.size > 1 ? related : new Set();
+  return new Set(doc!.session.parts[p].measures.map((_, m) => m).filter((m) => sourceOf([p, m]) === source));
 }
 
+/// Checked, itself or by the bar whose music it plays.
+const isDone = (k: Key) => !isFlagged(k) && (measureAt(k).reviewed || measureAt([k[0], sourceOf(k)]).reviewed);
+
+/// Highlights the bars. The fill says how far a bar is: orange to check,
+/// green checked. The outline, always blue, is about the selected bar:
+/// it, the bars playing the same, and (dashed) those that look like it.
+/// The related ones are numbered and say which they are.
 function updateBoxes() {
-  const related = relatedToCurrent();
+  const group = groupOfCurrent();
+  const related = group.size + lookalikesOfCurrent.length > 1;
   document.querySelectorAll<HTMLElement>(".box:not(.bar-box)").forEach((box) => {
     const [p, i] = box.dataset.key!.split("/").map(Number);
-    const m = measureAt([p, i]);
-    box.classList.toggle("flagged", isFlagged([p, i]));
-    box.classList.toggle("reviewed", m.reviewed);
-    box.classList.toggle("current", same(current, [p, i]));
-    const near = !!current && current[0] === p && related.has(i);
+    const isCurrent = same(current, [p, i]);
+    const here = !!current && current[0] === p;
+    const linked = here && !isCurrent && group.has(i);
+    const lookalike = here && lookalikesOfCurrent.includes(i);
+    const [toCheck, done] = [isFlagged([p, i]), isDone([p, i])];
+    box.classList.toggle("flagged", toCheck);
+    box.classList.toggle("reviewed", done);
+    box.classList.toggle("current", isCurrent);
+    box.classList.toggle("linked", linked);
+    box.classList.toggle("lookalike", lookalike);
+    box.querySelectorAll(".bar-number, .relation").forEach((n) => n.remove());
+    const n = barNumbers[p][i];
+    if (related && (isCurrent || linked || lookalike)) box.append(el("span", { className: "bar-number" }, String(n)));
+    if (linked || lookalike) box.append(el("span", { className: "relation" }, linked ? "same" : "similar"));
     const to = sourceOf([p, i]);
-    const shown = to !== i && (!current || near);
-    box.classList.toggle("linked", shown);
-    box.classList.toggle("auto", shown && !!m.auto_linked);
-    box.classList.toggle("lookalike", !!current && current[0] === p && lookalikesOfCurrent.includes(i));
-    if (shown) box.dataset.same = `= ${barNumbers[p][to]}`;
-    else delete box.dataset.same;
-    box.querySelector(".bar-number")?.remove();
-    if (near) box.append(el("span", { className: "bar-number" }, String(barNumbers[p][i])));
+    const why = [
+      toCheck ? "to check" : done ? "checked" : "",
+      to !== i ? `plays the same as bar ${barNumbers[p][to]}${measureAt([p, i]).auto_linked ? " (linked automatically)" : ""}` : "",
+      lookalike ? `looks like bar ${barNumbers[p][current![1]]}` : "",
+    ].filter(Boolean);
+    box.title = `Bar ${n}${why.length ? `: ${why.join(", ")}` : ""}`;
   });
+  updateLegend();
+}
+
+/// What the highlights on the page mean: those there are.
+function updateLegend() {
+  const kinds: [string, string][] = [
+    ["flagged", "To check"],
+    ["reviewed", "Checked"],
+    ["current", "Selected"],
+    ["linked", "Plays the same as the selected bar"],
+    ["lookalike", "Looks similar to it"],
+  ];
+  $("legend").replaceChildren(
+    ...kinds
+      .filter(([kind]) => $("pages").querySelector(`.box.${kind}`))
+      .map(([kind, label]) => el("span", { className: "legend-item" }, el("i", { className: `swatch ${kind}` }), label)),
+  );
 }
 
 function updateStatus() {
@@ -497,7 +533,7 @@ function showMeasure(key: Key | null) {
   const reasons = [...m.flags, ...m.readings[m.chosen].flags];
   $("reasons").replaceChildren(
     ...(m.reviewed
-      ? [el("li", { className: "ok" }, "Checked by you")]
+      ? [el("li", { className: "done" }, "Checked by you")]
       : reasons.length
         ? [...new Set(reasons)].map((f) => el("li", {}, reason(f)))
         : [el("li", { className: "ok" }, "Looks fine")]),
@@ -546,7 +582,7 @@ function renderReading([p, i]: Key, r: number): Promise<string> {
   const id = `${p}/${i}/${r}`;
   let svg = notation.get(id);
   if (!svg) {
-    svg = invoke<string>("reading_musicxml", { part: p, measure: i, reading: r }).then(renderMusicXml);
+    svg = invoke<Snippet>("reading_musicxml", { part: p, measure: i, reading: r }).then(renderSnippet);
     notation.set(id, svg);
     svg.catch(() => notation.delete(id));
   }
@@ -665,10 +701,10 @@ function renderBarBoxes() {
   const numbers = numberBars(bars);
   bars.systems.forEach((system, i) => {
     const size = doc!.pages[system.page];
-    const staff = system.staves[0][1] - system.staves[0][0];
+    const pad = margin(system);
+    renderLineHandles(i);
     system.bars.forEach((bar, j) => {
       const b = lineBounds(i, bar);
-      const pad = staff * 0.45;
       const box = el("div", { className: "box bar-box" });
       Object.assign(box.style, {
         left: `${(b.x0 / size.width) * 100}%`,
@@ -714,6 +750,65 @@ function renderBarBoxes() {
     });
   });
   updateBarBoxes();
+}
+
+/// Handles along the top and bottom of a line, to drag for its height.
+function renderLineHandles(line: number) {
+  const system = bars.systems[line];
+  if (system.bars.length === 0) return;
+  const size = doc!.pages[system.page];
+  const [x0, x1] = [system.bars[0].x0, system.bars[system.bars.length - 1].x1];
+  lineEdges(system).forEach((y, k) => {
+    const edge = k === 0 ? "top" : "bottom";
+    const handle = el("div", { className: `line-handle ${edge}`, title: "Drag to make this line taller or shorter" });
+    handle.dataset.line = String(line);
+    Object.assign(handle.style, {
+      left: `${(x0 / size.width) * 100}%`,
+      width: `${((x1 - x0 + 1) / size.width) * 100}%`,
+      top: `${(y / size.height) * 100}%`,
+    });
+    handle.addEventListener("mousedown", (e) => dragLineEdge(line, edge, e));
+    pageElement(system.page).append(handle);
+  });
+}
+
+/// Drags the top or bottom of a line, its other edge staying where it
+/// is. A click that doesn't move it is on the bar there.
+function dragLineEdge(line: number, edge: "top" | "bottom", e: MouseEvent) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const system = bars.systems[line];
+  const before: SystemBars = { ...system, staves: system.staves };
+  const [top, bottom] = lineEdges(before);
+  const least = 16 * system.staves.length;
+  const start = pageY(system.page, e);
+  let moved = false;
+  document.body.classList.add("dragging-line");
+  const move = (ev: MouseEvent) => {
+    const by = pageY(system.page, ev) - start;
+    if (!moved && by === 0) return;
+    moved = true;
+    system.staves =
+      edge === "top"
+        ? stretched(before, Math.max(0, Math.min(bottom - least, top + by)), bottom)
+        : stretched(before, top, Math.min(doc!.pages[system.page].height - 1, Math.max(top + least, bottom + by)));
+    renderOverlay();
+  };
+  const up = (ev: MouseEvent) => {
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+    document.body.classList.remove("dragging-line");
+    if (moved) {
+      changed();
+      return;
+    }
+    const x = pageX(system.page, ev);
+    const at = system.bars.findIndex((bar) => x <= bar.x1);
+    clickBar([line, at < 0 ? system.bars.length - 1 : at], ev);
+  };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
 }
 
 function barlineMark(side: "start" | "end", kind: string) {
@@ -775,12 +870,19 @@ function updateBarBoxes() {
     box.classList.toggle("current", sameBar(currentBar, [i, j]));
     box.classList.toggle("splitting", splitting && sameBar(currentBar, [i, j]));
   });
+  updateLegend();
 }
 
 /// The page column under the pointer.
 function pageX(page: number, e: MouseEvent): number {
   const rect = pageElement(page).getBoundingClientRect();
   return Math.round(((e.clientX - rect.left) / rect.width) * doc!.pages[page].width);
+}
+
+/// The page row under the pointer.
+function pageY(page: number, e: MouseEvent): number {
+  const rect = pageElement(page).getBoundingClientRect();
+  return Math.round(((e.clientY - rect.top) / rect.height) * doc!.pages[page].height);
 }
 
 function clickBar(key: BarKey, e: MouseEvent) {
@@ -808,7 +910,7 @@ function moveGuide(key: BarKey, e: MouseEvent) {
   }
   const size = doc!.pages[system.page];
   const b = lineBounds(key[0], barAt(bars, key));
-  const pad = (system.staves[0][1] - system.staves[0][0]) * 0.45;
+  const pad = margin(system);
   Object.assign(guide.style, {
     left: `${(pageX(system.page, e) / size.width) * 100}%`,
     top: `${((b.y0 - pad) / size.height) * 100}%`,
@@ -1086,11 +1188,7 @@ function drawLine(e: MouseEvent) {
   e.preventDefault();
   const page = Number(pageEl.dataset.page);
   const size = doc!.pages[page];
-  const pageY = (ev: MouseEvent) => {
-    const rect = pageEl.getBoundingClientRect();
-    return Math.round(((ev.clientY - rect.top) / rect.height) * size.height);
-  };
-  const start = { x: pageX(page, e), y: pageY(e) };
+  const start = { x: pageX(page, e), y: pageY(page, e) };
   const box = el("div", { className: "draw-box" });
   pageEl.append(box);
   let end = start;
@@ -1107,7 +1205,7 @@ function drawLine(e: MouseEvent) {
   };
   place();
   const move = (ev: MouseEvent) => {
-    end = { x: Math.max(0, Math.min(size.width - 1, pageX(page, ev))), y: Math.max(0, Math.min(size.height - 1, pageY(ev))) };
+    end = { x: Math.max(0, Math.min(size.width - 1, pageX(page, ev))), y: Math.max(0, Math.min(size.height - 1, pageY(page, ev))) };
     place();
   };
   const up = () => {
@@ -1183,8 +1281,9 @@ function followersOf([p, i]: Key): number[] {
   return doc!.session.parts[p].measures.map((_, m) => m).filter((m) => m !== i && sourceOf([p, m]) === i);
 }
 
-function chip(label: string, title: string, onclick: () => void, className = "") {
+function chip(label: string, title: string, onclick: () => void, className = "", key = "") {
   const b = el("button", { className: `chip-link ${className}`, title }, label);
+  if (key) b.append(" ", el("kbd", {}, key));
   b.addEventListener("click", onclick);
   return b;
 }
@@ -1196,6 +1295,17 @@ function barChip(p: number, m: number, label: string, title: string, onclick: ()
   const box = () => document.querySelector<HTMLElement>(`.box[data-key="${p}/${m}"]`);
   b.addEventListener("mouseenter", () => box()?.classList.add("hovered"));
   b.addEventListener("mouseleave", () => box()?.classList.remove("hovered"));
+  return b;
+}
+
+/// The button to pick a link on the page, on while doing so.
+function pickButton(mode: "source" | "followers") {
+  const [label, title, key] =
+    mode === "source"
+      ? ["Same as…", "This bar plays the same as another: click it on the page (S)", "S"]
+      : ["Add bars…", "Click bars on the page that play the same as this one (A)", "A"];
+  const b = chip(label, title, () => setPicking(picking === mode ? null : mode), picking === mode ? "on" : "", key);
+  b.dataset.pick = mode;
   return b;
 }
 
@@ -1217,6 +1327,7 @@ async function showSameBars(key: Key) {
         { className: "same-actions" },
         chip(`Show bar ${bar(to)}`, "Go to the bar it plays", () => select([p, to])),
         chip("Unlink", "Play its own music again", () => unlinkBar(key)),
+        pickButton("source"),
       ),
     );
     return;
@@ -1237,10 +1348,11 @@ async function showSameBars(key: Key) {
       el(
         "div",
         { className: "same-row" },
-        el("span", { className: "same-label" }, "Followed by"),
-        ...followers.map((m) =>
-          barChip(p, m, `${bar(m)} ✕`, `Unlink bar ${bar(m)}`, () => unlinkBar([p, m]), measureAt([p, m]).auto_linked ? "on auto" : "on"),
-        ),
+        el("span", { className: "same-label" }, "Plays the same"),
+        ...followers.map((m) => {
+          const auto = measureAt([p, m]).auto_linked ? " (linked automatically: they read the same)" : "";
+          return barChip(p, m, `${bar(m)} ✕`, `Unlink bar ${bar(m)}${auto}`, () => unlinkBar([p, m]), "linked");
+        }),
       ),
       el("p", { className: "same-note" }, "What you pick here goes for them too."),
     );
@@ -1250,10 +1362,10 @@ async function showSameBars(key: Key) {
       el(
         "div",
         { className: "same-row" },
-        el("span", { className: "same-label" }, "Looks like"),
-        ...lookalikes.map((m) => barChip(p, m, `${bar(m)} +`, `Make bar ${bar(m)} play the same as this one`, () => linkBars(p, [m]))),
+        el("span", { className: "same-label" }, "Looks similar"),
+        ...lookalikes.map((m) => barChip(p, m, `${bar(m)} +`, `Make bar ${bar(m)} play the same as this one`, () => linkBars(p, [m]), "lookalike")),
         ...(lookalikes.length > 1
-          ? [chip("Link all", "Make them all play the same as this one", () => linkBars(p, lookalikes), "all")]
+          ? [chip("Link all", "Make them all play the same as this one", () => linkBars(p, lookalikes))]
           : []),
       ),
     );
@@ -1262,8 +1374,8 @@ async function showSameBars(key: Key) {
     el(
       "div",
       { className: "same-actions" },
-      chip("Same as…", "This bar plays the same as another: click it on the page (S)", () => setPicking("source")),
-      chip("Add bars…", "Click bars on the page that play the same as this one (A)", () => setPicking("followers")),
+      pickButton("source"),
+      pickButton("followers"),
     ),
   );
   body.replaceChildren(...rows);
@@ -1280,7 +1392,7 @@ async function linkBars(p: number, measures: number[]) {
       toast(`Can't link bar ${barNumbers[p][m]}: ${e}`);
       continue;
     }
-    Object.assign(measureAt([p, m]), { same_as: sourceOf(target), reviewed: true });
+    Object.assign(measureAt([p, m]), { same_as: sourceOf(target), auto_linked: false, reviewed: true });
     markChanged();
   }
   refreshLinks();
@@ -1304,10 +1416,13 @@ function refreshLinks() {
   if (current) showMeasure(current);
 }
 
+const pickMode = (key: string) => (key.toLowerCase() === "s" ? "source" : "followers");
+
 function setPicking(mode: "source" | "followers" | null) {
   picking = mode && step === "notes" && current !== null ? mode : null;
   $("pages").classList.toggle("picking", picking !== null);
   $("pick-hint").hidden = picking === null;
+  document.querySelectorAll<HTMLElement>("[data-pick]").forEach((b) => b.classList.toggle("on", b.dataset.pick === picking));
   if (!picking || !current) return;
   const bar = barNumbers[current[0]][current[1]];
   $("pick-text").textContent =
@@ -1342,7 +1457,7 @@ async function pickBar(key: Key) {
     toast(`Can't link those: ${e}`);
     return;
   }
-  Object.assign(measureAt(target), { same_as: sourceOf(key), reviewed: true });
+  Object.assign(measureAt(target), { same_as: sourceOf(key), auto_linked: false, reviewed: true });
   markChanged();
   onward();
 }
@@ -1466,15 +1581,12 @@ async function checkDraft() {
   const music = $("draft-notation");
   const use = $<HTMLButtonElement>("edit-use");
   try {
-    const xml = await invoke<string>("draft_musicxml", { part, measure, reading: draft!.reading() });
-    const svg = await renderMusicXml(xml);
+    const snippet = await invoke<Snippet>("draft_musicxml", { part, measure, reading: draft!.reading() });
+    const svg = await renderSnippet(snippet);
     if (ticket !== drawn) return;
     fit.textContent = "Adds up ✓";
     fit.className = "fit ok";
     music.innerHTML = svg;
-    // A tie into the measure is drawn from the one before, which is
-    // there only for that.
-    if (xml.split("<measure ").length > 2) music.querySelector("g.measure")?.classList.add("before");
     music.classList.remove("stale");
     use.disabled = false;
   } catch (e) {
@@ -1510,7 +1622,6 @@ async function useDraft() {
   m.readings[edited.reading] = { ...draft.reading(), cost: 0, flags: [], by_hand: true };
   m.chosen = edited.reading;
   m.reviewed = true;
-  notation.delete(`${part}/${measure}/${edited.reading}`);
   flagged = edited.flagged;
   markChanged();
   closeEditor();
@@ -1753,11 +1864,11 @@ document.addEventListener("keydown", (e) => {
   if (picking && e.key === "Escape") {
     setPicking(null);
     e.preventDefault();
-  } else if ((e.key === "s" || e.key === "a") && current && sourceOf(current) === current[1]) {
-    const mode = e.key === "s" ? "source" : "followers";
+  } else if (/^[sa]$/i.test(e.key) && document.querySelector(`[data-pick="${pickMode(e.key)}"]`)) {
+    const mode = pickMode(e.key);
     setPicking(picking === mode ? null : mode);
     e.preventDefault();
-  } else if (e.key === "e" && current && sourceOf(current) === current[1]) {
+  } else if (e.key.toLowerCase() === "e" && current && sourceOf(current) === current[1]) {
     openEditor();
     e.preventDefault();
   } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {

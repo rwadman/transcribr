@@ -230,6 +230,23 @@ export function join(s: Structure, [i, j]: BarKey): boolean {
   return true;
 }
 
+/// How far a line's box reaches above and below its staves.
+export const margin = (line: SystemBars) => (line.staves[0][1] - line.staves[0][0]) * 0.45;
+
+/// The top and bottom of a line's box.
+export function lineEdges(line: SystemBars): [number, number] {
+  const pad = margin(line);
+  return [line.staves[0][0] - pad, line.staves[line.staves.length - 1][1] + pad];
+}
+
+/// The staves of `line` with its box from `top` to `bottom` instead: they
+/// keep their places in it.
+export function stretched(line: SystemBars, top: number, bottom: number): [number, number][] {
+  const [y0, y1] = lineEdges(line);
+  const at = (y: number) => Math.round(top + ((y - y0) * (bottom - top)) / (y1 - y0));
+  return line.staves.map(([a, b]): [number, number] => [at(a), at(b)]);
+}
+
 /// Draws in a line recognition missed: one bar over columns `x0..x1`,
 /// its staves dividing `y0..y1` evenly (as many as the other lines have),
 /// placed in reading order. Returns its index.
