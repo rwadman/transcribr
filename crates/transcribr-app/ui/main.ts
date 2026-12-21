@@ -328,19 +328,36 @@ function renderOverlay() {
   updateBoxes();
 }
 
+/// The bars related to the current one: those playing the same music
+/// as it (itself among them) and those looking like it. Only these show
+/// their links while a bar is selected, numbered.
+function relatedToCurrent(): Set<number> {
+  if (!current) return new Set();
+  const [p] = current;
+  const source = sourceOf(current);
+  const group = doc!.session.parts[p].measures.map((_, m) => m).filter((m) => sourceOf([p, m]) === source);
+  const related = new Set([...group, ...lookalikesOfCurrent]);
+  return related.size > 1 ? related : new Set();
+}
+
 function updateBoxes() {
+  const related = relatedToCurrent();
   document.querySelectorAll<HTMLElement>(".box:not(.bar-box)").forEach((box) => {
     const [p, i] = box.dataset.key!.split("/").map(Number);
     const m = measureAt([p, i]);
     box.classList.toggle("flagged", isFlagged([p, i]));
     box.classList.toggle("reviewed", m.reviewed);
     box.classList.toggle("current", same(current, [p, i]));
+    const near = !!current && current[0] === p && related.has(i);
     const to = sourceOf([p, i]);
-    box.classList.toggle("linked", to !== i);
-    box.classList.toggle("auto", to !== i && !!m.auto_linked);
+    const shown = to !== i && (!current || near);
+    box.classList.toggle("linked", shown);
+    box.classList.toggle("auto", shown && !!m.auto_linked);
     box.classList.toggle("lookalike", !!current && current[0] === p && lookalikesOfCurrent.includes(i));
-    if (to !== i) box.dataset.same = `= ${barNumbers[p][to]}`;
+    if (shown) box.dataset.same = `= ${barNumbers[p][to]}`;
     else delete box.dataset.same;
+    box.querySelector(".bar-number")?.remove();
+    if (near) box.append(el("span", { className: "bar-number" }, String(barNumbers[p][i])));
   });
 }
 
@@ -1019,6 +1036,8 @@ async function showSameBars(key: Key) {
   const bar = (m: number) => barNumbers[p][m];
   const to = sourceOf(key);
   if (to !== i) {
+    lookalikesOfCurrent = [];
+    updateBoxes();
     const how = measureAt(key).auto_linked ? " Linked automatically: they read the same." : "";
     body.replaceChildren(
       el("p", {}, `Plays the same as bar ${bar(to)}.${how}`),

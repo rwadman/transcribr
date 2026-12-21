@@ -33,8 +33,9 @@ const EMPTY = { cost: 0, voices: [], flags: [] };
 const GUESSED = RIFF.map((e, i) => ({ ...e, duration: [{ num: 1, den: 2 }, { num: 1, den: 8 }, { num: 1, den: 8 }, { num: 1, den: 4 }][i] }));
 
 // Bars 1, 3 and 6 are the riff read surely; 4 the riff with its rhythm
-// guessed (to check); 5 follows 1, linked automatically.
-const kinds = ["riff", "other", "riff", "unsure", "follows", "riff", "other", "other"];
+// guessed (to check); 5 follows 1, linked automatically; 8 follows 2,
+// a link unrelated to the riff.
+const kinds = ["riff", "other", "riff", "unsure", "follows", "riff", "other", "echo"];
 const measures = kinds.map((kind, i) => {
   const line = Math.floor(i / 4);
   const x0 = 100 + (i % 4) * 200;
@@ -47,7 +48,7 @@ const measures = kinds.map((kind, i) => {
     multi_rest: false,
     flags: [],
     readings:
-      kind === "other"
+      kind === "other" || kind === "echo"
         ? [reading(OTHER), EMPTY]
         : kind === "unsure"
           ? [reading(GUESSED, ["guessed_rhythm"]), EMPTY]
@@ -55,6 +56,7 @@ const measures = kinds.map((kind, i) => {
     chosen: 0,
     reviewed: false,
     ...(kind === "follows" ? { same_as: 0, auto_linked: true } : {}),
+    ...(kind === "echo" ? { same_as: 1, auto_linked: true } : {}),
   };
 });
 const structure = {
@@ -258,6 +260,10 @@ const mouse = (target, type, x, y) =>
     const auto = $('.box[data-key="0/4"]');
     check(auto.classList.contains('linked') && auto.classList.contains('auto') && auto.dataset.same === '= 1',
       'notes: bar 5 shows its automatic link to bar 1');
+    const unrelated = $('.box[data-key="0/7"]');
+    check(!unrelated.classList.contains('linked') && !unrelated.dataset.same, 'notes: the link of bar 8, unrelated, is hidden');
+    const numbers = $$('.box .bar-number').map((n) => n.textContent).join(' ');
+    check(numbers === '1 3 4 5 6', 'notes: the related bars are numbered, not: ' + numbers);
 
     button('#same-body', 'Link all').click();
     await wait(200);

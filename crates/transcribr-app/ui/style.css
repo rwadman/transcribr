@@ -739,6 +739,15 @@ main {
   box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.35);
 }
 
+/* While a bar is selected, the bars related to it are numbered. */
+.box.linked .bar-number {
+  color: var(--done);
+}
+
+.box.lookalike .bar-number {
+  color: var(--same);
+}
+
 .chip-link.auto {
   border-style: dotted;
 }
