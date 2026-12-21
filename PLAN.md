@@ -215,7 +215,8 @@ crates/
                         Cargo workspace; plain TypeScript UI, Verovio for
                         notation). Drop a PDF, or one for each part, check the
                         flagged measures by picking among their readings,
-                        export one score or open it in MuseScore.
+                        export one score or open it in MuseScore. Work in
+                        progress saves to a `.transcribr` file.
 ```
 
 Main crates: `image`, `imageproc`, `lopdf`, `pdfium-render`, `quick-xml`,

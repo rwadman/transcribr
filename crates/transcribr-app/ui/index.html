@@ -21,6 +21,7 @@
         <button id="to-export" class="primary">Finish</button>
         <button id="bars-done" class="primary" title="Read the notes into these bars">Bars look right →</button>
       </nav>
+      <button id="save-work" title="Save your work so far, to go on with later (⌘S)" hidden>Save progress</button>
     </header>
 
     <main>
@@ -28,7 +29,7 @@
         <div class="drop" id="drop">
           <div class="drop-icon" aria-hidden="true">♪</div>
           <h1>Drop a PDF of a part or score here</h1>
-          <p>Or scanned pages (PNG, JPEG or TIFF). Drop several PDFs to make one score of the parts of a piece. transcribr reads the music, then shows you the bars it isn't sure of so you can pick what the page says.</p>
+          <p>Or scanned pages (PNG, JPEG or TIFF), or work you saved earlier. Drop several PDFs to make one score of the parts of a piece. transcribr reads the music, then shows you the bars it isn't sure of so you can pick what the page says.</p>
           <button id="open" class="primary">Choose files…</button>
         </div>
       </section>
@@ -44,7 +45,10 @@
           <h3>Parts</h3>
           <ol id="part-list"></ol>
         </aside>
-        <div class="pages" id="pages"></div>
+        <div class="sheet">
+          <div class="legend" id="legend" aria-label="What the highlights mean"></div>
+          <div class="pages" id="pages"></div>
+        </div>
         <aside class="panel" id="panel">
           <div class="panel-empty" id="panel-empty">
             <h2>Click a highlighted bar</h2>
@@ -52,7 +56,7 @@
           </div>
           <div class="panel-empty" id="panel-bars-empty" hidden>
             <h2>First, check the bars</h2>
-            <p>The notes are read into these bars, so get them right first: how many there are, their barlines, and the time and key signatures (shown by a bar's number where they change). Orange bars are the ones transcribr isn't sure of. Click a bar to change it. If a whole line wasn't found, use <b>+ Missed line</b> to draw it in.</p>
+            <p>The notes are read into these bars, so get them right first: how many there are, their barlines, and the time and key signatures (shown by a bar's number where they change). Orange bars are the ones transcribr isn't sure of. Click a bar to change it. Drag a barline sideways to move it, or the top or bottom of a line to change its height. If a whole line wasn't found, use <b>+ Missed line</b> to draw it in.</p>
             <div id="differences"></div>
             <ol class="lines" id="lines"></ol>
           </div>

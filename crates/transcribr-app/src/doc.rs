@@ -5,29 +5,35 @@
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use transcribr_pipeline::compare::Outline;
 use transcribr_pipeline::{Instrument, RecognizedPage};
 use transcribr_sanitize::{Bar, ChoiceError, RawPage, Reading, Session, Structure};
 
+use crate::work::{Place, Step};
+
 pub struct Doc {
     pub inputs: Vec<PathBuf>,
     /// What recognition read, which the session is built from.
-    raw: Vec<RawPage>,
+    pub raw: Vec<RawPage>,
     /// The bars, as recognized or as last corrected.
-    structure: Structure,
+    pub structure: Structure,
     /// The bars have been checked: the session is built from them.
-    bars_checked: bool,
+    pub bars_checked: bool,
     pub session: Session,
     /// Each page as PNG: the scan, straightened as recognition
     /// straightened it, so the measure boxes fit it.
     pub pages: Vec<Vec<u8>>,
-    sizes: Vec<PageSize>,
+    pub sizes: Vec<PageSize>,
+    /// The instrument was picked by hand rather than guessed.
+    pub instrument_picked: bool,
+    /// Where someone was in the review when they left it.
+    pub place: Option<Place>,
     /// The bars have been changed since the session was built from them.
-    stale: bool,
+    pub stale: bool,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct PageSize {
     pub width: u32,
     pub height: u32,
@@ -44,6 +50,9 @@ pub struct Opened {
     /// Instruments to choose from, for a single-part sheet (empty for a
     /// full score, whose parts aren't named yet).
     pub instruments: Vec<&'static str>,
+    pub instrument_picked: bool,
+    /// Where to go on, in a part left earlier.
+    pub place: Option<Place>,
 }
 
 impl Doc {
@@ -70,6 +79,8 @@ impl Doc {
             session,
             pages,
             sizes,
+            instrument_picked: false,
+            place: None,
             stale: false,
         }
     }
@@ -86,6 +97,8 @@ impl Doc {
             } else {
                 Vec::new()
             },
+            instrument_picked: self.instrument_picked,
+            place: self.place,
         }
     }
 
@@ -123,12 +136,15 @@ impl Doc {
 
     /// Takes the bars as they are while still being checked: they are
     /// there to go on with later, and other parts are compared with them.
-    pub fn keep_bars(&mut self, structure: Structure) {
-        if structure != self.structure {
+    /// Returns whether they are others than before.
+    pub fn keep_bars(&mut self, structure: Structure) -> bool {
+        let changed = structure != self.structure;
+        if changed {
             self.structure = structure;
             self.bars_checked = false;
             self.stale = true;
         }
+        changed
     }
 
     /// Bars changed but not finished with still count when the score is
@@ -202,6 +218,11 @@ impl Doc {
     }
 
     fn refresh_from_bars(&mut self) {
+        // The bars are to be checked again, from the start.
+        self.place = self.place.map(|_| Place {
+            step: Step::Bars,
+            selected: None,
+        });
         self.stale = true;
         self.bars_checked = false;
         self.refresh();
@@ -230,6 +251,7 @@ impl Doc {
             None => None,
         };
         self.session.instrument = instrument.map(|i| i.name.to_string());
+        self.instrument_picked = true;
         Ok(instrument.map(|i| i.name))
     }
 

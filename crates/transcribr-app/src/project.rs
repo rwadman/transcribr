@@ -10,6 +10,7 @@ use transcribr_pipeline::compare::{self, Disagreement, Outline};
 use transcribr_pipeline::instrument::{names, parse, score_order};
 
 use crate::doc::Doc;
+use crate::work;
 
 #[derive(Default)]
 pub struct Project {
@@ -17,6 +18,8 @@ pub struct Project {
     current: usize,
     /// Where the score was last saved, if nothing has changed since.
     saved: Option<PathBuf>,
+    /// The file the work was last saved to or opened from.
+    pub file: Option<PathBuf>,
 }
 
 /// What the window is told about the score.
@@ -56,7 +59,8 @@ pub struct Output {
 }
 
 /// Which of `paths` belong together: each PDF is a part, and images are
-/// the pages of one, as a scanner makes them.
+/// the pages of one, as a scanner makes them. Saved work is on its own,
+/// with the parts it has.
 pub fn group(paths: Vec<PathBuf>) -> Vec<Vec<PathBuf>> {
     let mut groups: Vec<Vec<PathBuf>> = Vec::new();
     let mut images: Option<usize> = None;
@@ -65,7 +69,7 @@ pub fn group(paths: Vec<PathBuf>) -> Vec<Vec<PathBuf>> {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
         match images {
-            _ if is_pdf => groups.push(vec![path]),
+            _ if is_pdf || work::is_work(&path) => groups.push(vec![path]),
             Some(at) => groups[at].push(path),
             None => {
                 images = Some(groups.len());
@@ -77,6 +81,29 @@ pub fn group(paths: Vec<PathBuf>) -> Vec<Vec<PathBuf>> {
 }
 
 impl Project {
+    /// The parts of saved work, at least one, in their order.
+    pub fn new(docs: Vec<Doc>, current: usize) -> Project {
+        let current = current.min(docs.len() - 1);
+        Project {
+            docs,
+            current,
+            ..Project::default()
+        }
+    }
+
+    pub fn docs(&self) -> &[Doc] {
+        &self.docs
+    }
+
+    pub fn into_docs(self) -> Vec<Doc> {
+        self.docs
+    }
+
+    /// Which of [`Project::docs`] is being worked on.
+    pub fn current_index(&self) -> usize {
+        self.current
+    }
+
     /// Adds parts, each at its instrument's place in a score, and selects
     /// the topmost of them.
     pub fn add(&mut self, docs: Vec<Doc>) {
@@ -170,9 +197,15 @@ impl Project {
         self.saved.clone().filter(|p| p.is_file())
     }
 
-    /// The folder of the first part's file.
+    /// The folder to offer for saving in: the sheets', or if that is
+    /// gone, the saved work's.
     pub fn folder(&self) -> Option<PathBuf> {
-        Some(self.docs.first()?.inputs.first()?.parent()?.to_path_buf())
+        let sheets = self.docs.iter().filter_map(|d| d.inputs.first());
+        sheets
+            .chain(&self.file)
+            .filter_map(|f| f.parent())
+            .find(|dir| dir.is_dir())
+            .map(PathBuf::from)
     }
 
     /// Each part's file name, and how much of the start is the same.

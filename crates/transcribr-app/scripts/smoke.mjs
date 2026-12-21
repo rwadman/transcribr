@@ -82,14 +82,25 @@ const opened = {
   instruments: [],
   structure,
   bars_checked: false,
+  instrument_picked: false,
+  place: null,
 };
 
-// A one-bar score for every reading, so Verovio draws something.
-const MUSICXML = `<?xml version="1.0" encoding="UTF-8"?>
+// The same for every reading: a bar with ties in and out, between the
+// bars they lead from and to.
+const ATTRIBUTES = `<attributes><divisions>1</divisions><key><fifths>1</fifths></key>
+<time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>`;
+const half = (step, tie = "", accidental = "") => `<note><pitch><step>${step}</step><octave>4</octave></pitch>
+<duration>2</duration>${tie && `<tie type="${tie}"/>`}<voice>1</voice><type>half</type>${accidental && `<accidental>${accidental}</accidental>`}
+${tie && `<notations><tied type="${tie}"/></notations>`}</note>`;
+const SNIPPET = {
+  measure: 2,
+  musicxml: `<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="4.0"><part-list><score-part id="P1"><part-name></part-name></score-part></part-list>
-<part id="P1"><measure number="1"><attributes><divisions>1</divisions><key><fifths>0</fifths></key>
-<time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
-<note><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure></part></score-partwise>`;
+<part id="P1"><measure number="1">${ATTRIBUTES}${half("E")}${half("G", "start")}</measure>
+<measure number="2">${ATTRIBUTES}${half("G", "stop")}${half("F", "start", "natural")}</measure>
+<measure number="3">${half("F", "stop")}${half("G")}</measure></part></score-partwise>`,
+};
 
 /// A blank grayscale PNG.
 function png(width, height) {
@@ -133,7 +144,7 @@ addEventListener('error', (e) => __errors.push('error: ' + e.message + ' (' + e.
 addEventListener('unhandledrejection', (e) => __errors.push('rejection: ' + (e.reason && (e.reason.stack || e.reason))));
 const opened = ${JSON.stringify(opened)};
 const PNG = Uint8Array.from(atob('${png(100, 140).toString("base64")}'), (c) => c.charCodeAt(0)).buffer;
-const MUSICXML = ${JSON.stringify(MUSICXML)};
+const SNIPPET = ${JSON.stringify(SNIPPET)};
 const measures = opened.session.parts[0].measures;
 const source = (i) => (measures[i].same_as ?? null) === null ? i : source(measures[i].same_as);
 const shape = (i) => JSON.stringify(measures[i].readings[0].voices.map((v) => v.events.map((e) => e.pitches)));
@@ -172,7 +183,11 @@ window.__TAURI__ = {
         case 'pick_files': return ['/Smoke-Bass.pdf', '/bad.pdf'];
         case 'parts': return view();
         case 'disagreements': return differences();
-        case 'keep_bars': docs[selected].doc.structure = structuredClone(args.structure); return;
+        case 'keep_part':
+          window.__kept = structuredClone(args);
+          if (args.structure) docs[selected].doc.structure = structuredClone(args.structure);
+          docs[selected].doc.place = args.place;
+          return;
         case 'select_part': selected = args.index; return show();
         case 'move_part': {
           const now = docs[selected];
@@ -185,24 +200,31 @@ window.__TAURI__ = {
         case 'page_image': return PNG.slice(0);
         case 'set_structure':
           // The measures are where the bars are now.
-          args.structure.systems.flatMap((l) => l.bars).forEach((b, i) =>
-            Object.assign(measures[i].location.bounds, { x0: b.x0, x1: b.x1 }));
+          args.structure.systems.flatMap(({ bars, staves: [[y0, y1]] }) => bars.map(({ x0, x1 }) => ({ x0, y0, x1, y1 })))
+            .forEach((bounds, i) => Object.assign(measures[i].location.bounds, bounds));
+          window.__staves = args.structure.systems.map((l) => l.staves);
           Object.assign(opened, { structure: args.structure, bars_checked: true });
           return structuredClone(opened);
-        case 'reading_musicxml': return MUSICXML;
+        case 'reading_musicxml': return SNIPPET;
         case 'draft_musicxml': throw { kind: 'short', voice: 0, by: { num: 1, den: 4 } };
         case 'lookalikes':
           return measures.map((_, i) => i).filter((i) => i !== args.measure && measures[i].readings[0].voices.length
             && shape(i) === shape(args.measure) && source(i) !== source(args.measure));
         case 'link': Object.assign(measures[args.measure], { same_as: source(args.to), reviewed: true }); return flagged();
         case 'unlink': Object.assign(measures[args.measure], { same_as: null }); return flagged();
+        case 'save_work': window.__saved = structuredClone(window.__kept); return '/work/Smoke.transcribr';
+        case 'set_unsaved': window.__unsaved = args.unsaved; return null;
+        case 'ask_unsaved': return window.__answer;
+        case 'close_window': return null;
         case 'choose': measures[args.measure].reviewed = true; return flagged();
         default: throw 'not in the smoke test: ' + cmd;
       }
     },
   },
-  event: { listen: async () => {} },
-  webview: { getCurrentWebview: () => ({ onDragDropEvent: async () => {} }) },
+  event: { listen: async (name, f) => { if (name === 'closing') window.__close = () => f({}); } },
+  webview: { getCurrentWebview: () => ({ onDragDropEvent: async (f) => {
+    window.__drop = (path) => f({ payload: { type: 'drop', paths: [path] } });
+  } }) },
 };
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -222,7 +244,7 @@ const mouse = (target, type, x, y) =>
 
 (async () => {
   try {
-    await until(() => $$('.bar-box').length > 0, 15000);
+    await until(() => $$('.bar-box').length > 0, 30000);
     await wait(100);
 
     // The Bars step.
@@ -233,6 +255,7 @@ const mouse = (target, type, x, y) =>
     check($$('.bar-box.flagged').length === 1, 'bars: one unsure bar');
     check(!$('#add-line').hidden && !$('#bars-done').hidden && $('#to-export').hidden, 'bars: header buttons');
 
+    check(!window.__unsaved, 'bars: nothing to save yet');
     $('.bar-box[data-key="0/1"]').click();
     await wait(100);
     check(text('#bar-title') === 'Bar 2', 'bars: bar 2 selected, title ' + text('#bar-title'));
@@ -270,6 +293,29 @@ const mouse = (target, type, x, y) =>
     await wait(100);
     check($('.bar-box[data-key="0/1"]').style.width !== before, 'bars: dragging a barline moves it');
 
+    // Drag the first line's bottom down: it gets taller, its top staying.
+    const line = () => $('.bar-box[data-key="0/0"]').style;
+    const [top, height] = [parseFloat(line().top), parseFloat(line().height)];
+    check($$('.line-handle').length === 4, 'bars: a handle over and under each line, not ' + $$('.line-handle').length);
+    const drag = (handle, by) => {
+      const h = handle.getBoundingClientRect();
+      const [x, y] = [h.x + h.width * 0.9, h.y + h.height / 2];
+      mouse(handle, 'mousedown', x, y);
+      if (by) mouse(document, 'mousemove', x, y + by);
+      mouse(document, 'mouseup', x, y + by);
+    };
+    drag($('.line-handle.bottom[data-line="0"]'), 30);
+    await wait(100);
+    check(parseFloat(line().height) > height * 1.2 && Math.abs(parseFloat(line().top) - top) < 0.2,
+      'bars: dragging the bottom of a line makes it taller: ' + line().top + ' ' + line().height);
+    drag($('.line-handle.top[data-line="0"]'), 20);
+    await wait(100);
+    check(parseFloat(line().top) > top + 0.5, 'bars: dragging its top moves that: ' + line().top);
+    drag($('.line-handle.bottom[data-line="0"]'), 0);
+    await wait(100);
+    check(text('#bar-title') === 'Bar 4', 'bars: a click on the edge is on the bar there: ' + text('#bar-title'));
+    $('.bar-box[data-key="0/1"]').click();
+
     $('#bar-join-next').click();
     await wait(100);
     check($$('.bar-box').length === 7, 'bars: joining leaves 7 bars');
@@ -298,17 +344,33 @@ const mouse = (target, type, x, y) =>
     await wait(100);
     check(text('#status').startsWith('8 bars on 2 lines'), 'bars: after removing it, ' + text('#status'));
 
+    // Saving sends the bars as they are now, checked or not.
+    $('.bar-box[data-key="1/2"]').click();
+    check(window.__unsaved === true, 'bars: changed bars are unsaved');
+    $('#save-work').click();
+    await wait(100);
+    check(window.__saved?.structure.systems[0].bars[2].flags.length === 0, 'bars: the bars as changed are saved');
+    check(JSON.stringify(window.__saved?.place) === '{"step":"bars","selected":[1,2]}',
+      'bars: the place is saved: ' + JSON.stringify(window.__saved?.place));
+    check(window.__unsaved === false, 'bars: once saved, nothing is unsaved');
+    check(text('#toast').startsWith('Saved Smoke.transcribr'), 'bars: saving says so: ' + text('#toast'));
+
     $('#bars-done').click();
-    await wait(1500);
+    await until(() => text('#measure-title') && $$('.box.lookalike').length > 0);
 
     // The notes step, on the bar to check (bar 4).
     check(__calls.includes('set_structure'), 'notes: the bars were sent');
+    check(__staves[0][0][1] !== 240 && __staves[1][0][1] === 540, 'notes: with the new height: ' + JSON.stringify(__staves));
     check(text('#measure-title') === 'Bar 4', 'notes: bar 4 to check, title ' + text('#measure-title'));
     check($('#crop').width > 0, 'notes: the crop is drawn');
     check($$('#readings li').length === 2, 'notes: two readings listed');
     await until(() => $$('#readings svg').length > 0 || /Couldn't draw/.test(text('#readings')), 30000);
     check($$('#readings svg').length > 0, 'notes: readings drawn as notation: ' + text('#readings'));
-    check(text('#same-body').includes('Looks like'), 'notes: lookalikes offered: ' + text('#same-body'));
+    const first = $('#readings svg');
+    check(first?.querySelectorAll('g.measure').length === 1 && first?.querySelectorAll('g.tie').length === 2,
+      'notes: a choice shows its bar only, with the ties in and out');
+    check(first?.querySelectorAll('g.accid use').length === 1, 'notes: and its accidental');
+    check(text('#same-body').includes('Looks similar'), 'notes: lookalikes offered: ' + text('#same-body'));
     // Bars 1, 3 and 6, and 5, which follows 1.
     check($$('.box.lookalike').length === 4, 'notes: 4 lookalikes highlighted, not ' + $$('.box.lookalike').length);
     const chip = button('#same-body .same-row', '3');
@@ -317,17 +379,33 @@ const mouse = (target, type, x, y) =>
     chip.dispatchEvent(new MouseEvent('mouseleave'));
     check(!$('.box[data-key="0/2"]').classList.contains('hovered'), 'notes: and stops');
     const auto = $('.box[data-key="0/4"]');
-    check(auto.classList.contains('linked') && auto.classList.contains('auto') && auto.dataset.same === '= 1',
-      'notes: bar 5 shows its automatic link to bar 1');
+    check(auto.title === 'Bar 5: plays the same as bar 1 (linked automatically), looks like bar 4',
+      'notes: bar 5 says why it is highlighted: ' + auto.title);
     const unrelated = $('.box[data-key="0/7"]');
-    check(!unrelated.classList.contains('linked') && !unrelated.dataset.same, 'notes: the link of bar 8, unrelated, is hidden');
+    check(!unrelated.classList.contains('linked') && !unrelated.querySelector('.relation'),
+      'notes: the link of bar 8, unrelated, is not highlighted');
+    const legend = () => $$('#legend .swatch').map((l) => l.className.replace('swatch ', '')).join(' ');
+    check(legend() === 'flagged current lookalike', 'notes: the legend explains the highlights there are: ' + legend());
     const numbers = $$('.box .bar-number').map((n) => n.textContent).join(' ');
     check(numbers === '1 3 4 5 6', 'notes: the related bars are numbered, not: ' + numbers);
 
     button('#same-body', 'Link all').click();
     await wait(200);
     check($$('.box.linked').length === 4, 'notes: after Link all, 4 linked bars, not ' + $$('.box.linked').length);
-    check(text('#same-body').includes('Followed by'), 'notes: the bar lists its followers');
+    check(text('#same-body').includes('Plays the same'), 'notes: the bar lists its followers');
+    check($$('.box .relation').every((n) => n.textContent === 'same'), 'notes: they say so on the page');
+    check(legend().endsWith('current linked'), 'notes: the legend follows: ' + legend());
+
+    // S and A pick bars on the page; the buttons show the keys.
+    const picks = () => $$('#same-body [data-pick]')
+      .map((b) => b.querySelector('kbd').textContent + (b.classList.contains('on') ? ' on' : '')).join(', ');
+    check(picks() === 'S, A', 'notes: the buttons show their keys: ' + picks());
+    key('a');
+    check(!$('#pick-hint').hidden && picks() === 'S, A on', 'notes: A adds bars: ' + picks());
+    key('S');
+    check(!$('#pick-hint').hidden && picks() === 'S on, A', 'notes: S picks what it is the same as: ' + picks());
+    key('s');
+    check($('#pick-hint').hidden && picks() === 'S, A', 'notes: S again stops: ' + picks());
 
     $('.box[data-key="0/2"]').click();
     await wait(200);
@@ -341,8 +419,12 @@ const mouse = (target, type, x, y) =>
     // stays on the bar.
     const sent = __calls.filter((c) => c === 'set_structure').length;
     check($('#measure-signatures .key').value === '', 'notes: bar 3 has no key change');
+    $('#save-work').click();
+    await wait(100);
+    check(window.__unsaved === false, 'notes: saved before the key change');
     set('#measure-signatures .key', '1');
     await wait(300);
+    check(window.__unsaved === true, 'notes: a key change is unsaved');
     check(__calls.filter((c) => c === 'set_structure').length === sent + 1, 'notes: a key change is sent');
     check(text('#measure-title') === 'Bar 3', 'notes: it stays on bar 3, not ' + text('#measure-title'));
     check($('#measure-signatures .key').value === '1', 'notes: bar 3 shows its key');
@@ -363,6 +445,12 @@ const mouse = (target, type, x, y) =>
     key('Escape');
     await wait(100);
     check($('#editor').hidden, 'notes: Escape closes it');
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 's', metaKey: true, bubbles: true }));
+    await wait(100);
+    check(JSON.stringify(window.__saved?.place) === '{"step":"notes","selected":[0,2]}',
+      'notes: ⌘S saves the place: ' + JSON.stringify(window.__saved?.place));
+    check($('#pick-hint').hidden, 'notes: ⌘S is not S');
 
     // Finishing a bar leads to the next unresolved one, flagged or not:
     // from bar 4 past the linked 5 and 6 to 7, then around to 2.
@@ -439,6 +527,53 @@ const mouse = (target, type, x, y) =>
     button('.part-actions', 'Really').click();
     await wait(400);
     check(docs.length === 1 && $('#parts').hidden, 'parts: removed');
+
+    // Leaving unsaved work asks first; saving it is enough to go on.
+    const called = (cmd) => __calls.filter((c) => c === cmd).length;
+    check(window.__unsaved === true, 'leaving: the changes to the parts are unsaved');
+    window.__answer = 'cancel';
+    window.__close();
+    const opens = called('open_files');
+    window.__drop('/other.pdf');
+    check($('#drop-choice').open, 'leaving: a sheet dropped on the score asks what it is');
+    $('#drop-new').click();
+    await wait(200);
+    check(called('ask_unsaved') === 1, 'leaving: asks once at a time, not ' + called('ask_unsaved'));
+    check(called('close_window') === 0 && called('open_files') === opens, 'leaving: Cancel stays');
+    window.__answer = 'save';
+    const saves = called('save_work');
+    window.__close();
+    await wait(200);
+    check(called('save_work') === saves + 1 && called('close_window') === 1, 'leaving: Save saves, then closes');
+    check(window.__unsaved === false, 'leaving: nothing is unsaved then');
+    window.__close();
+    await wait(100);
+    check(called('ask_unsaved') === 2, 'leaving: nothing to ask then');
+
+    // A bar half written is unsaved too, until it's given up.
+    key('e');
+    await wait(100);
+    check(!window.__unsaved, 'leaving: opening the editor changes nothing');
+    key('a');
+    await wait(100);
+    check(window.__unsaved === true, 'leaving: a bar being written is unsaved');
+    key('Escape');
+    await wait(100);
+    check(!window.__unsaved, 'leaving: until it is cancelled');
+    key('1');
+    await wait(200);
+    window.__answer = 'discard';
+
+    // Saved work opens where it was left, in either step.
+    opened.bars_checked = true;
+    opened.place = { step: 'notes', selected: [0, 5] };
+    window.__drop('/work/Smoke.transcribr');
+    await until(() => text('#measure-title') === 'Bar 6');
+    check(text('#measure-title') === 'Bar 6', 'reopened: at bar 6, not ' + text('#measure-title'));
+    opened.place = { step: 'bars', selected: [1, 2] };
+    window.__drop('/work/Smoke.transcribr');
+    await until(() => !$('#bars-done').hidden && !$('#panel-bar').hidden);
+    check(!$('#bars-done').hidden && text('#bar-title') === 'Bar 7', 'reopened: in the bars step at bar 7, not ' + text('#bar-title'));
   } catch (e) {
     failures.push('the steps stopped: ' + (e.stack || e));
   }
@@ -511,7 +646,8 @@ if (!chrome) {
 const child = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--window-size=1400,1000", "--dump-dom", url], {
   stdio: "ignore",
 });
-const DEADLINE = 90_000;
+// Ample: on a busy machine, starting Verovio alone can take half a minute.
+const DEADLINE = 180_000;
 let deadline;
 const outcome = await Promise.race([result, new Promise((r) => (deadline = setTimeout(() => r(null), DEADLINE)))]);
 clearTimeout(deadline);

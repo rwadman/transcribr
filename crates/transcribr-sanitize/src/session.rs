@@ -99,6 +99,20 @@ pub struct Location {
     pub bounds: Bounds,
 }
 
+impl Location {
+    /// The same place on the page, though its line may have been made
+    /// taller or shorter: the same columns, each box's middle within the
+    /// other's height.
+    fn same_place(&self, other: &Location) -> bool {
+        let (a, b) = (self.bounds, other.bounds);
+        let middle_in = |a: Bounds, b: Bounds| (2 * b.y0..=2 * b.y1).contains(&(a.y0 + a.y1));
+        self.page == other.page
+            && (a.x0, a.x1) == (b.x0, b.x1)
+            && middle_in(a, b)
+            && middle_in(b, a)
+    }
+}
+
 /// A box in pixels, edges included.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bounds {
@@ -912,7 +926,8 @@ impl Session {
 
     /// Takes the choices made in `earlier`, a session of the same pages
     /// before the bars were corrected, for every measure that is still the
-    /// same: in the same place, with the same recognized readings. A
+    /// same: in the same place (its line may have been made taller or
+    /// shorter), with the same recognized readings. A
     /// reading written by hand comes along. Where only the key changed,
     /// the readings are the same ones in the new key, and one written by
     /// hand is put in it too.
@@ -920,52 +935,50 @@ impl Session {
         let recognized = |m: &SessionMeasure| -> Vec<Reading> {
             m.readings.iter().filter(|r| !r.by_hand).cloned().collect()
         };
+        let same_place = |a: &SessionMeasure, b: &SessionMeasure| matches!((a.location, b.location), (Some(a), Some(b)) if a.same_place(&b));
         for (part, old) in self.parts.iter_mut().zip(&earlier.parts) {
             let (keys, old_keys) = (part.keys(), old.keys());
             // A link carries over if what it links to is still there, by
             // its place on the page.
             let now_at = |earlier: usize, length: Fraction| {
-                let location = old.measures.get(earlier)?.location?;
+                let to = old.measures.get(earlier)?;
                 part.measures
                     .iter()
-                    .position(|n| n.location == Some(location) && n.length == length)
+                    .position(|n| same_place(n, to) && n.length == length)
             };
-            let kept: Vec<_> = part
-                .measures
-                .iter()
-                .enumerate()
-                .filter_map(|(i, m)| {
-                    let (at, same) = old.measures.iter().enumerate().find(|(_, o)| {
-                        o.reviewed
-                            && o.location.is_some()
-                            && o.location == m.location
-                            && o.length == m.length
-                    })?;
-                    let (from, to) = (old_keys[at], keys[i]);
-                    let mut readings = recognized(m);
-                    let unchanged = if from == to {
-                        recognized(same) == readings
-                    } else {
-                        let (was, is) = (recognized(same), &readings);
-                        was.len() == is.len()
-                            && was.iter().zip(is).all(|(a, b)| a.same_but_for_key(b))
-                    };
-                    if !unchanged {
-                        return None;
-                    }
-                    // Written by hand: always after the recognized ones.
-                    readings.extend(same.readings.iter().filter(|r| r.by_hand).map(|r| {
-                        let mut r = r.clone();
-                        r.change_key(from, to);
-                        r
-                    }));
-                    let link = same
-                        .same_as
-                        .and_then(|to| now_at(to, m.length))
-                        .filter(|&to| to != i);
-                    Some((i, readings, same.chosen, link))
-                })
-                .collect();
+            let kept: Vec<_> =
+                part.measures
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, m)| {
+                        let (at, same) = old.measures.iter().enumerate().find(|(_, o)| {
+                            o.reviewed && same_place(o, m) && o.length == m.length
+                        })?;
+                        let (from, to) = (old_keys[at], keys[i]);
+                        let mut readings = recognized(m);
+                        let unchanged = if from == to {
+                            recognized(same) == readings
+                        } else {
+                            let (was, is) = (recognized(same), &readings);
+                            was.len() == is.len()
+                                && was.iter().zip(is).all(|(a, b)| a.same_but_for_key(b))
+                        };
+                        if !unchanged {
+                            return None;
+                        }
+                        // Written by hand: always after the recognized ones.
+                        readings.extend(same.readings.iter().filter(|r| r.by_hand).map(|r| {
+                            let mut r = r.clone();
+                            r.change_key(from, to);
+                            r
+                        }));
+                        let link = same
+                            .same_as
+                            .and_then(|to| now_at(to, m.length))
+                            .filter(|&to| to != i);
+                        Some((i, readings, same.chosen, link))
+                    })
+                    .collect();
             for (i, readings, chosen, link) in kept {
                 let m = &mut part.measures[i];
                 m.readings = readings;
@@ -978,7 +991,7 @@ impl Session {
                 m.keep_apart |= old
                     .measures
                     .iter()
-                    .any(|o| o.keep_apart && o.location.is_some() && o.location == m.location);
+                    .any(|o| o.keep_apart && same_place(o, m));
             }
         }
     }

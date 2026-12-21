@@ -3,7 +3,7 @@
 // picking among its readings, export. All the music work is done by the
 // Rust commands; this only shows it.
 
-import { renderMusicXml } from "./notation.js";
+import { renderSnippet, Snippet } from "./notation.js";
 import {
   Clef,
   Draft,
@@ -45,12 +45,16 @@ import {
   join,
   keyName,
   keys as allBars,
+  lineEdges,
+  margin,
   parseTime,
   setBarlineAfter,
   signatures,
   span,
   split,
+  stretched,
   Structure,
+  SystemBars,
   timeName,
   TIMES,
 } from "./structure.js";
@@ -92,6 +96,16 @@ interface Opened {
   structure: Structure;
   /// The bars have been checked and the notes read into them.
   bars_checked: boolean;
+  instrument_picked: boolean;
+  /// Where to go on, in work saved earlier.
+  place: Place | null;
+}
+
+/// The step someone was at, and the bar selected there: a BarKey in the
+/// bars step, a Key in the notes step.
+interface Place {
+  step: "bars" | "notes";
+  selected: [number, number] | null;
 }
 
 interface Edited {
@@ -157,7 +171,7 @@ let project: ProjectView = { title: "", parts: [] };
 /// Where the part differs from the others, by its bars as last sent.
 let differences: Difference[] = [];
 /// Going to another part, or changing the list of them.
-let switching = false;
+let switching: Promise<void> | null = null;
 /// The instrument was picked by hand rather than guessed.
 let instrumentPicked = false;
 let flagged: Key[] = [];
@@ -166,7 +180,7 @@ let current: Key | null = null;
 let pageImages: HTMLImageElement[] = [];
 /// Bar numbers (counting multi-bar rests) of each part's measures.
 let barNumbers: number[][] = [];
-/// Rendered notation by "part/measure/reading".
+/// Rendered notation by "part/measure/reading", until a change.
 const notation = new Map<string, Promise<string>>();
 /// The rhythm being written for the current measure, if any.
 let draft: Draft | null = null;
@@ -187,6 +201,12 @@ let lookalikesOfCurrent: number[] = [];
 /// ("source"), or bars to make (or stop being) the same as it
 /// ("followers").
 let picking: "source" | "followers" | null = null;
+
+/// Changes made to the open score, and how many of them are saved.
+let changes = 0;
+let savedChanges = 0;
+/// The rhythm being written, as it was when the editor opened.
+let draftStart = "";
 
 // ---- DOM helpers ----
 
@@ -210,16 +230,60 @@ function show(screen: Screen) {
     $(s).hidden = s !== screen;
   }
   $("review-actions").hidden = screen !== "review";
+  $("save-work").hidden = screen !== "review" && screen !== "export";
+  tellUnsaved();
   updateStatus();
 }
 
 let toastTimer = 0;
-function toast(message: string) {
+function toast(message: string, kind: "error" | "done" = "error") {
   const t = $("toast");
+  t.classList.toggle("done", kind === "done");
   t.textContent = message;
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => (t.hidden = true), 7000);
+}
+
+// ---- Unsaved work ----
+
+/// A bar is being written, and differs from what the editor opened with.
+const writing = () => draft !== null && JSON.stringify(draft.reading()) !== draftStart;
+
+/// Another piece is being opened: the one before it has been given up,
+/// unless that fails.
+let replacing = false;
+const unsaved = () => !replacing && (changes !== savedChanges || writing());
+
+let toldUnsaved = false;
+/// Lets the Rust side know whether to ask before the window closes.
+function tellUnsaved() {
+  if (unsaved() === toldUnsaved) return;
+  toldUnsaved = !toldUnsaved;
+  invoke("set_unsaved", { unsaved: toldUnsaved });
+}
+
+function markChanged() {
+  changes++;
+  // A tie into a bar is drawn with it, so one bar's music shows in the
+  // next one's choices too.
+  notation.clear();
+  tellUnsaved();
+}
+
+let asking = false;
+/// Whether the open score can be left: there's nothing to save, or it
+/// has been saved, or it isn't wanted.
+async function mayLeave(): Promise<boolean> {
+  if (!unsaved()) return true;
+  if (asking) return false;
+  asking = true;
+  try {
+    const answer = await invoke<"save" | "discard" | "cancel">("ask_unsaved", { writing: writing() });
+    return answer === "discard" || (answer === "save" && (await saveWork()));
+  } finally {
+    asking = false;
+  }
 }
 
 const same = (a: Key | null, b: Key | null) => !!a && !!b && a[0] === b[0] && a[1] === b[1];
@@ -230,22 +294,28 @@ const measureAt = (k: Key) => doc!.session.parts[k[0]].measures[k[1]];
 
 /// Opens files as a new piece, or as more parts of this one.
 async function openFiles(paths: string[], add = false) {
-  if (paths.length === 0) return;
+  if (paths.length === 0 || (!add && !(await mayLeave()))) return;
   const back = (["review", "export"] as Screen[]).find((s) => !$(s).hidden) ?? "start";
   clearTimeout(partsTimer);
   if (add) await sendBars();
-  $("loading-title").textContent =
-    paths.length === 1 ? `Reading ${baseName(paths[0])}…` : `Reading ${paths.length} files…`;
-  $("loading-detail").textContent = "Finding staves, bars and notes";
+  replacing = !add;
+  const saved = paths.every((p) => /\.transcribr$/i.test(p));
+  const what = paths.length === 1 ? baseName(paths[0]) : `${paths.length} files`;
+  $("loading-title").textContent = `${saved ? "Opening" : "Reading"} ${what}…`;
+  $("loading-detail").textContent = saved ? "" : "Finding staves, bars and notes";
   show("loading");
   let opened: OpenedFiles;
   try {
     opened = await invoke<OpenedFiles>("open_files", { paths, add });
   } catch (e) {
+    replacing = false;
     show(back);
     toast(`Couldn't read that file: ${e}`);
     return;
   }
+  if (add) changes++;
+  else changes = savedChanges = 0;
+  replacing = false;
   // A failure from here on is the window's, not the file's.
   try {
     await load(opened);
@@ -263,15 +333,23 @@ async function pickAndOpen(add: boolean) {
 
 /// Shows the part the Rust side has selected.
 async function load(opened: Opened) {
-  instrumentPicked = false;
+  closeEditor();
+  instrumentPicked = opened.instrument_picked;
   pageImages.forEach((img) => URL.revokeObjectURL(img.src));
   pageImages = await Promise.all(opened.pages.map((_, i) => loadPage(i)));
   await refreshParts();
   takeOpened(opened);
   renderPages();
   $("pages").scrollTop = 0;
-  if (opened.bars_checked) enterNotes();
-  else enterBars();
+  // A part, like saved work, goes on where it was left.
+  const { place } = opened;
+  if (place ? place.step === "notes" : opened.bars_checked) {
+    enterNotes(place?.selected);
+  } else {
+    enterBars();
+    const at = place?.selected;
+    if (at && bars.systems[at[0]]?.bars[at[1]]) selectBar(at);
+  }
 }
 
 // ---- The parts of the score ----
@@ -347,15 +425,16 @@ function partItem(part: PartView, index: number) {
 /// One change to the parts at a time: each may show another part.
 async function changeParts(what: string, f: () => Promise<void>) {
   if (switching) return;
-  switching = true;
-  try {
-    await sendBars();
-    await f();
-  } catch (e) {
-    toast(`Couldn't ${what}: ${e}`);
-  } finally {
-    switching = false;
-  }
+  switching = (async () => {
+    try {
+      await sendBars();
+      await f();
+    } catch (e) {
+      toast(`Couldn't ${what}: ${e}`);
+    }
+  })();
+  await switching;
+  switching = null;
 }
 
 const selectPart = (index: number) =>
@@ -365,14 +444,22 @@ const selectPart = (index: number) =>
   });
 
 const movePart = (from: number, to: number) =>
-  changeParts("move it", async () => showParts(await invoke<ProjectView>("move_part", { from, to })));
+  changeParts("move it", async () => {
+    showParts(await invoke<ProjectView>("move_part", { from, to }));
+    markChanged();
+  });
 
 const joinPart = (index: number) =>
-  changeParts("join them", async () => load(await invoke<Opened>("join_part", { index })));
+  changeParts("join them", async () => {
+    const opened = await invoke<Opened>("join_part", { index });
+    markChanged();
+    await load(opened);
+  });
 
 const removePart = (index: number) =>
   changeParts("remove it", async () => {
     const view = await invoke<ProjectView>("remove_part", { index });
+    markChanged();
     await load(await invoke<Opened>("select_part", { index: view.parts.findIndex((p) => p.current) }));
   });
 
@@ -380,6 +467,7 @@ const setPartInstrument = (part: number, name: string) =>
   changeParts("change the instrument", async () => {
     doc!.session.instrument = await invoke<string | null>("set_instrument", { part, name: name || null });
     instrumentPicked = true;
+    markChanged();
     await refreshParts();
     showDifferences();
   });
@@ -406,11 +494,14 @@ function partsChanged() {
   }, 150);
 }
 
-/// The bars being checked, as they are now, to the Rust side: they're
-/// there when the part is shown again.
+/// Where this part was left, and the bars being checked as they are now,
+/// to the Rust side: they're there when the part is shown again.
 async function sendBars() {
   clearTimeout(partsTimer);
-  if (doc && step === "bars") await invoke("keep_bars", { structure: bars });
+  if (!doc) return;
+  const inBars = step === "bars";
+  const place: Place = { step, selected: inBars ? currentBar : current };
+  await invoke("keep_part", { structure: inBars ? bars : null, place });
 }
 
 /// The differences at a bar (`null`: all of them).
@@ -467,8 +558,9 @@ function takeOpened(opened: Opened) {
   });
 }
 
-/// The notes step: the bars recognition is unsure of, one by one.
-function enterNotes() {
+/// The notes step: the bars recognition is unsure of, one by one, from
+/// `at` if given.
+function enterNotes(at?: Key | null) {
   step = "notes";
   splitting = false;
   currentBar = null;
@@ -477,12 +569,13 @@ function enterNotes() {
   renderOverlay();
   showMeasure(null);
   // With several parts, the score isn't done when one of them is.
-  if (flagged.length === 0 && !together()) {
+  const next = flagged[0] ?? (together() ? unresolved()[0] : undefined);
+  const first = at && doc!.session.parts[at[0]]?.measures[at[1]] ? at : next;
+  if (!first && !together()) {
     showExport();
     return;
   }
   show("review");
-  const first = flagged[0] ?? unresolved()[0];
   if (first) select(first);
 }
 
@@ -519,7 +612,7 @@ const pageElement = (page: number) => $("pages").querySelector<HTMLElement>(`[da
 /// The boxes over the pages: bars in the bars step, measures to pick
 /// readings for in the notes step.
 function renderOverlay() {
-  document.querySelectorAll(".box, .split-guide, .barline-handle").forEach((box) => box.remove());
+  document.querySelectorAll(".box, .split-guide, .barline-handle, .line-handle").forEach((box) => box.remove());
   if (step === "bars") {
     renderBarBoxes();
     return;
@@ -546,37 +639,67 @@ function renderOverlay() {
   updateBoxes();
 }
 
-/// The bars related to the current one: those playing the same music
-/// as it (itself among them) and those looking like it. Only these show
-/// their links while a bar is selected, numbered.
-function relatedToCurrent(): Set<number> {
+/// The bars playing the same music as the current one, itself among
+/// them.
+function groupOfCurrent(): Set<number> {
   if (!current) return new Set();
   const [p] = current;
   const source = sourceOf(current);
-  const group = doc!.session.parts[p].measures.map((_, m) => m).filter((m) => sourceOf([p, m]) === source);
-  const related = new Set([...group, ...lookalikesOfCurrent]);
-  return related.size > 1 ? related : new Set();
+  return new Set(doc!.session.parts[p].measures.map((_, m) => m).filter((m) => sourceOf([p, m]) === source));
 }
 
+/// Checked, itself or by the bar whose music it plays.
+const isDone = (k: Key) => !isFlagged(k) && (measureAt(k).reviewed || measureAt([k[0], sourceOf(k)]).reviewed);
+
+/// Highlights the bars. The fill says how far a bar is: orange to check,
+/// green checked. The outline, always blue, is about the selected bar:
+/// it, the bars playing the same, and (dashed) those that look like it.
+/// The related ones are numbered and say which they are.
 function updateBoxes() {
-  const related = relatedToCurrent();
+  const group = groupOfCurrent();
+  const related = group.size + lookalikesOfCurrent.length > 1;
   document.querySelectorAll<HTMLElement>(".box:not(.bar-box)").forEach((box) => {
     const [p, i] = box.dataset.key!.split("/").map(Number);
-    const m = measureAt([p, i]);
-    box.classList.toggle("flagged", isFlagged([p, i]));
-    box.classList.toggle("reviewed", m.reviewed);
-    box.classList.toggle("current", same(current, [p, i]));
-    const near = !!current && current[0] === p && related.has(i);
+    const isCurrent = same(current, [p, i]);
+    const here = !!current && current[0] === p;
+    const linked = here && !isCurrent && group.has(i);
+    const lookalike = here && lookalikesOfCurrent.includes(i);
+    const [toCheck, done] = [isFlagged([p, i]), isDone([p, i])];
+    box.classList.toggle("flagged", toCheck);
+    box.classList.toggle("reviewed", done);
+    box.classList.toggle("current", isCurrent);
+    box.classList.toggle("linked", linked);
+    box.classList.toggle("lookalike", lookalike);
+    box.querySelectorAll(".bar-number, .relation").forEach((n) => n.remove());
+    const n = barNumbers[p][i];
+    if (related && (isCurrent || linked || lookalike)) box.append(el("span", { className: "bar-number" }, String(n)));
+    if (linked || lookalike) box.append(el("span", { className: "relation" }, linked ? "same" : "similar"));
     const to = sourceOf([p, i]);
-    const shown = to !== i && (!current || near);
-    box.classList.toggle("linked", shown);
-    box.classList.toggle("auto", shown && !!m.auto_linked);
-    box.classList.toggle("lookalike", !!current && current[0] === p && lookalikesOfCurrent.includes(i));
-    if (shown) box.dataset.same = `= ${barNumbers[p][to]}`;
-    else delete box.dataset.same;
-    box.querySelector(".bar-number")?.remove();
-    if (near) box.append(el("span", { className: "bar-number" }, String(barNumbers[p][i])));
+    const why = [
+      toCheck ? "to check" : done ? "checked" : "",
+      to !== i ? `plays the same as bar ${barNumbers[p][to]}${measureAt([p, i]).auto_linked ? " (linked automatically)" : ""}` : "",
+      lookalike ? `looks like bar ${barNumbers[p][current![1]]}` : "",
+    ].filter(Boolean);
+    box.title = `Bar ${n}${why.length ? `: ${why.join(", ")}` : ""}`;
   });
+  updateLegend();
+}
+
+/// What the highlights on the page mean: those there are.
+function updateLegend() {
+  const kinds: [string, string][] = [
+    ["flagged", "To check"],
+    ["reviewed", "Checked"],
+    ["current", "Selected"],
+    ["linked", "Plays the same as the selected bar"],
+    ["lookalike", "Looks similar to it"],
+    ["differs", "Unlike the other parts"],
+  ];
+  $("legend").replaceChildren(
+    ...kinds
+      .filter(([kind]) => $("pages").querySelector(`.box.${kind}`))
+      .map(([kind, label]) => el("span", { className: "legend-item" }, el("i", { className: `swatch ${kind}` }), label)),
+  );
 }
 
 function updateStatus(compare = true) {
@@ -643,7 +766,7 @@ function showMeasure(key: Key | null) {
   const reasons = [...m.flags, ...m.readings[m.chosen].flags];
   $("reasons").replaceChildren(
     ...(m.reviewed
-      ? [el("li", { className: "ok" }, "Checked by you")]
+      ? [el("li", { className: "done" }, "Checked by you")]
       : reasons.length
         ? [...new Set(reasons)].map((f) => el("li", {}, reason(f)))
         : [el("li", { className: "ok" }, "Looks fine")]),
@@ -692,7 +815,7 @@ function renderReading([p, i]: Key, r: number): Promise<string> {
   const id = `${p}/${i}/${r}`;
   let svg = notation.get(id);
   if (!svg) {
-    svg = invoke<string>("reading_musicxml", { part: p, measure: i, reading: r }).then(renderMusicXml);
+    svg = invoke<Snippet>("reading_musicxml", { part: p, measure: i, reading: r }).then(renderSnippet);
     notation.set(id, svg);
     svg.catch(() => notation.delete(id));
   }
@@ -740,6 +863,7 @@ async function choose(key: Key, reading: number) {
   const m = measureAt(key);
   m.chosen = reading;
   m.reviewed = true;
+  markChanged();
   onward();
 }
 
@@ -810,10 +934,10 @@ function renderBarBoxes() {
   const numbers = numberBars(bars);
   bars.systems.forEach((system, i) => {
     const size = doc!.pages[system.page];
-    const staff = system.staves[0][1] - system.staves[0][0];
+    const pad = margin(system);
+    renderLineHandles(i);
     system.bars.forEach((bar, j) => {
       const b = lineBounds(i, bar);
-      const pad = staff * 0.45;
       const box = el("div", { className: "box bar-box" });
       Object.assign(box.style, {
         left: `${(b.x0 / size.width) * 100}%`,
@@ -859,6 +983,65 @@ function renderBarBoxes() {
     });
   });
   updateBarBoxes();
+}
+
+/// Handles along the top and bottom of a line, to drag for its height.
+function renderLineHandles(line: number) {
+  const system = bars.systems[line];
+  if (system.bars.length === 0) return;
+  const size = doc!.pages[system.page];
+  const [x0, x1] = [system.bars[0].x0, system.bars[system.bars.length - 1].x1];
+  lineEdges(system).forEach((y, k) => {
+    const edge = k === 0 ? "top" : "bottom";
+    const handle = el("div", { className: `line-handle ${edge}`, title: "Drag to make this line taller or shorter" });
+    handle.dataset.line = String(line);
+    Object.assign(handle.style, {
+      left: `${(x0 / size.width) * 100}%`,
+      width: `${((x1 - x0 + 1) / size.width) * 100}%`,
+      top: `${(y / size.height) * 100}%`,
+    });
+    handle.addEventListener("mousedown", (e) => dragLineEdge(line, edge, e));
+    pageElement(system.page).append(handle);
+  });
+}
+
+/// Drags the top or bottom of a line, its other edge staying where it
+/// is. A click that doesn't move it is on the bar there.
+function dragLineEdge(line: number, edge: "top" | "bottom", e: MouseEvent) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const system = bars.systems[line];
+  const before: SystemBars = { ...system, staves: system.staves };
+  const [top, bottom] = lineEdges(before);
+  const least = 16 * system.staves.length;
+  const start = pageY(system.page, e);
+  let moved = false;
+  document.body.classList.add("dragging-line");
+  const move = (ev: MouseEvent) => {
+    const by = pageY(system.page, ev) - start;
+    if (!moved && by === 0) return;
+    moved = true;
+    system.staves =
+      edge === "top"
+        ? stretched(before, Math.max(0, Math.min(bottom - least, top + by)), bottom)
+        : stretched(before, top, Math.min(doc!.pages[system.page].height - 1, Math.max(top + least, bottom + by)));
+    renderOverlay();
+  };
+  const up = (ev: MouseEvent) => {
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+    document.body.classList.remove("dragging-line");
+    if (moved) {
+      changed();
+      return;
+    }
+    const x = pageX(system.page, ev);
+    const at = system.bars.findIndex((bar) => x <= bar.x1);
+    clickBar([line, at < 0 ? system.bars.length - 1 : at], ev);
+  };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
 }
 
 function barlineMark(side: "start" | "end", kind: string) {
@@ -921,12 +1104,19 @@ function updateBarBoxes() {
     box.classList.toggle("differs", differencesAt([i, j]).length > 0);
     box.classList.toggle("splitting", splitting && sameBar(currentBar, [i, j]));
   });
+  updateLegend();
 }
 
 /// The page column under the pointer.
 function pageX(page: number, e: MouseEvent): number {
   const rect = pageElement(page).getBoundingClientRect();
   return Math.round(((e.clientX - rect.left) / rect.width) * doc!.pages[page].width);
+}
+
+/// The page row under the pointer.
+function pageY(page: number, e: MouseEvent): number {
+  const rect = pageElement(page).getBoundingClientRect();
+  return Math.round(((e.clientY - rect.top) / rect.height) * doc!.pages[page].height);
 }
 
 function clickBar(key: BarKey, e: MouseEvent) {
@@ -954,7 +1144,7 @@ function moveGuide(key: BarKey, e: MouseEvent) {
   }
   const size = doc!.pages[system.page];
   const b = lineBounds(key[0], barAt(bars, key));
-  const pad = (system.staves[0][1] - system.staves[0][0]) * 0.45;
+  const pad = margin(system);
   Object.assign(guide.style, {
     left: `${(pageX(system.page, e) / size.width) * 100}%`,
     top: `${((b.y0 - pad) / size.height) * 100}%`,
@@ -977,6 +1167,7 @@ function selectBar(key: BarKey | null) {
 
 /// After a change to the bars: redraw them and the current one.
 function changed() {
+  markChanged();
   renderOverlay();
   showBar(currentBar);
   updateStatus();
@@ -1171,6 +1362,7 @@ async function readInto(structure: Structure) {
   const checked = () => doc!.session.parts.flatMap((p) => p.measures).filter((m) => m.reviewed).length;
   const before = checked();
   takeOpened(await invoke<Opened>("set_structure", { structure }));
+  markChanged();
   const lost = before - checked();
   if (lost > 0) {
     toast(`${lost} bar${lost === 1 ? "" : "s"} you'd checked changed with this: check ${lost === 1 ? "it" : "them"} again.`);
@@ -1233,11 +1425,7 @@ function drawLine(e: MouseEvent) {
   e.preventDefault();
   const page = Number(pageEl.dataset.page);
   const size = doc!.pages[page];
-  const pageY = (ev: MouseEvent) => {
-    const rect = pageEl.getBoundingClientRect();
-    return Math.round(((ev.clientY - rect.top) / rect.height) * size.height);
-  };
-  const start = { x: pageX(page, e), y: pageY(e) };
+  const start = { x: pageX(page, e), y: pageY(page, e) };
   const box = el("div", { className: "draw-box" });
   pageEl.append(box);
   let end = start;
@@ -1254,7 +1442,7 @@ function drawLine(e: MouseEvent) {
   };
   place();
   const move = (ev: MouseEvent) => {
-    end = { x: Math.max(0, Math.min(size.width - 1, pageX(page, ev))), y: Math.max(0, Math.min(size.height - 1, pageY(ev))) };
+    end = { x: Math.max(0, Math.min(size.width - 1, pageX(page, ev))), y: Math.max(0, Math.min(size.height - 1, pageY(page, ev))) };
     place();
   };
   const up = () => {
@@ -1330,8 +1518,9 @@ function followersOf([p, i]: Key): number[] {
   return doc!.session.parts[p].measures.map((_, m) => m).filter((m) => m !== i && sourceOf([p, m]) === i);
 }
 
-function chip(label: string, title: string, onclick: () => void, className = "") {
+function chip(label: string, title: string, onclick: () => void, className = "", key = "") {
   const b = el("button", { className: `chip-link ${className}`, title }, label);
+  if (key) b.append(" ", el("kbd", {}, key));
   b.addEventListener("click", onclick);
   return b;
 }
@@ -1343,6 +1532,17 @@ function barChip(p: number, m: number, label: string, title: string, onclick: ()
   const box = () => document.querySelector<HTMLElement>(`.box[data-key="${p}/${m}"]`);
   b.addEventListener("mouseenter", () => box()?.classList.add("hovered"));
   b.addEventListener("mouseleave", () => box()?.classList.remove("hovered"));
+  return b;
+}
+
+/// The button to pick a link on the page, on while doing so.
+function pickButton(mode: "source" | "followers") {
+  const [label, title, key] =
+    mode === "source"
+      ? ["Same as…", "This bar plays the same as another: click it on the page (S)", "S"]
+      : ["Add bars…", "Click bars on the page that play the same as this one (A)", "A"];
+  const b = chip(label, title, () => setPicking(picking === mode ? null : mode), picking === mode ? "on" : "", key);
+  b.dataset.pick = mode;
   return b;
 }
 
@@ -1364,6 +1564,7 @@ async function showSameBars(key: Key) {
         { className: "same-actions" },
         chip(`Show bar ${bar(to)}`, "Go to the bar it plays", () => select([p, to])),
         chip("Unlink", "Play its own music again", () => unlinkBar(key)),
+        pickButton("source"),
       ),
     );
     return;
@@ -1384,10 +1585,11 @@ async function showSameBars(key: Key) {
       el(
         "div",
         { className: "same-row" },
-        el("span", { className: "same-label" }, "Followed by"),
-        ...followers.map((m) =>
-          barChip(p, m, `${bar(m)} ✕`, `Unlink bar ${bar(m)}`, () => unlinkBar([p, m]), measureAt([p, m]).auto_linked ? "on auto" : "on"),
-        ),
+        el("span", { className: "same-label" }, "Plays the same"),
+        ...followers.map((m) => {
+          const auto = measureAt([p, m]).auto_linked ? " (linked automatically: they read the same)" : "";
+          return barChip(p, m, `${bar(m)} ✕`, `Unlink bar ${bar(m)}${auto}`, () => unlinkBar([p, m]), "linked");
+        }),
       ),
       el("p", { className: "same-note" }, "What you pick here goes for them too."),
     );
@@ -1397,10 +1599,10 @@ async function showSameBars(key: Key) {
       el(
         "div",
         { className: "same-row" },
-        el("span", { className: "same-label" }, "Looks like"),
-        ...lookalikes.map((m) => barChip(p, m, `${bar(m)} +`, `Make bar ${bar(m)} play the same as this one`, () => linkBars(p, [m]))),
+        el("span", { className: "same-label" }, "Looks similar"),
+        ...lookalikes.map((m) => barChip(p, m, `${bar(m)} +`, `Make bar ${bar(m)} play the same as this one`, () => linkBars(p, [m]), "lookalike")),
         ...(lookalikes.length > 1
-          ? [chip("Link all", "Make them all play the same as this one", () => linkBars(p, lookalikes), "all")]
+          ? [chip("Link all", "Make them all play the same as this one", () => linkBars(p, lookalikes))]
           : []),
       ),
     );
@@ -1409,8 +1611,8 @@ async function showSameBars(key: Key) {
     el(
       "div",
       { className: "same-actions" },
-      chip("Same as…", "This bar plays the same as another: click it on the page (S)", () => setPicking("source")),
-      chip("Add bars…", "Click bars on the page that play the same as this one (A)", () => setPicking("followers")),
+      pickButton("source"),
+      pickButton("followers"),
     ),
   );
   body.replaceChildren(...rows);
@@ -1427,7 +1629,8 @@ async function linkBars(p: number, measures: number[]) {
       toast(`Can't link bar ${barNumbers[p][m]}: ${e}`);
       continue;
     }
-    Object.assign(measureAt([p, m]), { same_as: sourceOf(target), reviewed: true });
+    Object.assign(measureAt([p, m]), { same_as: sourceOf(target), auto_linked: false, reviewed: true });
+    markChanged();
   }
   refreshLinks();
 }
@@ -1440,6 +1643,7 @@ async function unlinkBar(key: Key) {
     return;
   }
   measureAt(key).same_as = null;
+  markChanged();
   refreshLinks();
 }
 
@@ -1449,10 +1653,13 @@ function refreshLinks() {
   if (current) showMeasure(current);
 }
 
+const pickMode = (key: string) => (key.toLowerCase() === "s" ? "source" : "followers");
+
 function setPicking(mode: "source" | "followers" | null) {
   picking = mode && step === "notes" && current !== null ? mode : null;
   $("pages").classList.toggle("picking", picking !== null);
   $("pick-hint").hidden = picking === null;
+  document.querySelectorAll<HTMLElement>("[data-pick]").forEach((b) => b.classList.toggle("on", b.dataset.pick === picking));
   if (!picking || !current) return;
   const bar = barNumbers[current[0]][current[1]];
   $("pick-text").textContent =
@@ -1487,7 +1694,8 @@ async function pickBar(key: Key) {
     toast(`Can't link those: ${e}`);
     return;
   }
-  Object.assign(measureAt(target), { same_as: sourceOf(key), reviewed: true });
+  Object.assign(measureAt(target), { same_as: sourceOf(key), auto_linked: false, reviewed: true });
+  markChanged();
   onward();
 }
 
@@ -1514,6 +1722,7 @@ function openEditor() {
     });
   }
   draft = new Draft(structuredClone(m.readings[m.chosen]), m.length, middleLine(clef), key, tiedFrom);
+  draftStart = JSON.stringify(draft.reading());
   $("choose").hidden = true;
   $("measure-signatures").hidden = true;
   $("editor").hidden = false;
@@ -1526,10 +1735,12 @@ function closeEditor() {
   $("choose").hidden = false;
   $("measure-signatures").hidden = false;
   $("editor").hidden = true;
+  tellUnsaved();
 }
 
 /// Shows the draft, then asks the Rust side whether it fits and draws it.
 function renderEditor() {
+  tellUnsaved();
   const d = draft!;
   const add = el("button", { className: "voice-add", title: "Add a voice of rests to write in" }, "+ Voice");
   add.disabled = d.voices.length >= MAX_VOICES;
@@ -1607,15 +1818,12 @@ async function checkDraft() {
   const music = $("draft-notation");
   const use = $<HTMLButtonElement>("edit-use");
   try {
-    const xml = await invoke<string>("draft_musicxml", { part, measure, reading: draft!.reading() });
-    const svg = await renderMusicXml(xml);
+    const snippet = await invoke<Snippet>("draft_musicxml", { part, measure, reading: draft!.reading() });
+    const svg = await renderSnippet(snippet);
     if (ticket !== drawn) return;
     fit.textContent = "Adds up ✓";
     fit.className = "fit ok";
     music.innerHTML = svg;
-    // A tie into the measure is drawn from the one before, which is
-    // there only for that.
-    if (xml.split("<measure ").length > 2) music.querySelector("g.measure")?.classList.add("before");
     music.classList.remove("stale");
     use.disabled = false;
   } catch (e) {
@@ -1651,8 +1859,8 @@ async function useDraft() {
   m.readings[edited.reading] = { ...draft.reading(), cost: 0, flags: [], by_hand: true };
   m.chosen = edited.reading;
   m.reviewed = true;
-  notation.delete(`${part}/${measure}/${edited.reading}`);
   flagged = edited.flagged;
+  markChanged();
   closeEditor();
   onward();
 }
@@ -1767,6 +1975,7 @@ async function setInstrument() {
       name: select.value || null,
     });
     instrumentPicked = true;
+    markChanged();
     showInstrument();
     $("export-result").textContent = "";
   } catch (e) {
@@ -1799,6 +2008,34 @@ async function save() {
     toast(String(e));
   } finally {
     button.disabled = false;
+  }
+}
+
+let savingWork = false;
+/// Saves the work so far to a file that opens where it was left.
+/// Returns whether it did.
+async function saveWork(): Promise<boolean> {
+  // One at a time: the first may still be asking where.
+  if (savingWork || !doc || replacing) return false;
+  savingWork = true;
+  try {
+    // Between two parts, the bars here may not be the selected one's.
+    await switching;
+    const saving = changes;
+    await sendBars();
+    const path = await invoke<string | null>("save_work");
+    if (path) {
+      savedChanges = saving;
+      tellUnsaved();
+      const unfinished = draft ? " The bar you're writing is saved once you use it." : "";
+      toast(`Saved ${baseName(path)}. Open it to go on from here.${unfinished}`, "done");
+    }
+    return path !== null;
+  } catch (e) {
+    toast(String(e));
+    return false;
+  } finally {
+    savingWork = false;
   }
 }
 
@@ -1858,6 +2095,7 @@ $("bar-join-prev").addEventListener("click", () => {
 });
 $("to-export").addEventListener("click", showExport);
 $("save").addEventListener("click", save);
+$("save-work").addEventListener("click", saveWork);
 $("instrument").addEventListener("change", setInstrument);
 $("musescore").addEventListener("click", openInMuseScore);
 $("edit-rhythm").addEventListener("click", openEditor);
@@ -1889,7 +2127,8 @@ $("back-to-review").addEventListener("click", () => {
 /// Files dropped on an open piece: more parts of it, or another one?
 let dropped: string[] = [];
 function dropFiles(paths: string[]) {
-  if (!doc) {
+  // Saved work is a piece of its own; to add its parts, use Add part.
+  if (!doc || paths.every((p) => /\.transcribr$/i.test(p))) {
     openFiles(paths);
     return;
   }
@@ -1911,6 +2150,11 @@ for (const [id, act] of [
 }
 
 document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === "s") {
+    e.preventDefault();
+    saveWork();
+    return;
+  }
   if ($("review").hidden || e.altKey || $<HTMLDialogElement>("drop-choice").open) return;
   // ⌘↑↓ moves a note an octave while writing a bar; other shortcuts
   // with ⌘ or Ctrl are the system's.
@@ -1928,11 +2172,11 @@ document.addEventListener("keydown", (e) => {
   if (picking && e.key === "Escape") {
     setPicking(null);
     e.preventDefault();
-  } else if ((e.key === "s" || e.key === "a") && current && sourceOf(current) === current[1]) {
-    const mode = e.key === "s" ? "source" : "followers";
+  } else if (/^[sa]$/i.test(e.key) && document.querySelector(`[data-pick="${pickMode(e.key)}"]`)) {
+    const mode = pickMode(e.key);
     setPicking(picking === mode ? null : mode);
     e.preventDefault();
-  } else if (e.key === "e" && current && sourceOf(current) === current[1]) {
+  } else if (e.key.toLowerCase() === "e" && current && sourceOf(current) === current[1]) {
     openEditor();
     e.preventDefault();
   } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
@@ -1951,6 +2195,11 @@ document.addEventListener("keydown", (e) => {
 
 tauri.event.listen<{ message: string }>("progress", (e) => {
   $("loading-detail").textContent = e.payload.message;
+});
+
+// Closing was put off: there is unsaved work.
+tauri.event.listen("closing", async () => {
+  if (await mayLeave()) await invoke("close_window");
 });
 
 tauri.webview.getCurrentWebview().onDragDropEvent((e) => {

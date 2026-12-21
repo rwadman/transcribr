@@ -18,9 +18,28 @@ checking the notes. A change holds until the next one; the notes are read
 again with it. After a new key, the bars already checked stay checked, in
 that key. After a new time, those it applies to have to be checked again.
 
+On the page, a bar's fill says how far it is (orange to check, green
+checked) and its blue outline what it has to do with the selected bar:
+solid if it plays the same, dashed if it looks similar. The legend over
+the page names the ones there are.
+
 The app is its own Cargo workspace, so the library crates' CI doesn't
 need a webview. It builds into the main `target/` directory, where
 `transcribr --review sheet.pdf` finds it next to the CLI.
+
+## Saved work
+
+"Save progress" (⌘S) writes a `.transcribr` file, which opens like a
+sheet does and goes on where it was left, with all its parts. It is a zip
+of `work.json` (for each part what recognition read, the bars, the review
+session and the place in it) and the page images, so the sheets aren't
+needed again and nothing is recognized anew. A score of one part is saved
+as version 1, which older versions of the app can open; several parts are
+version 2. A change to those types that an older file can't be read with
+needs a new version in `src/work.rs`, and a way to read the old one.
+
+Closing the window, quitting and opening another sheet ask first if there
+is unsaved work (`src/quit.rs` has why quitting takes more on macOS).
 
 ## Running
 
@@ -35,6 +54,22 @@ the app in `TRANSCRIBR_APP`, next to the `transcribr` binary, on the
 `PATH`, and in `/Applications/transcribr.app`. "Open in MuseScore" finds
 MuseScore the way `scripts/mscore-smoke-test.sh` does: `MSCORE_BIN`,
 `mscore` on the `PATH`, then the default MuseScore 4 install location.
+
+## Windows
+
+The "Windows build" workflow (`.github/workflows/windows.yml`) builds an
+installer for 64-bit Windows, installs it on the runner and checks that
+the window opens:
+
+```bash
+gh workflow run windows.yml --ref main
+gh run download <run-id> -n transcribr-windows-x64
+```
+
+The installer isn't signed, so SmartScreen warns when it's started: "More
+info", then "Run anyway". It installs for the current user, and fetches
+WebView2 if Windows lacks it. The learned detector isn't included; to use
+it for scans and photos, copy `detector.onnx` to `%APPDATA%\transcribr\`.
 
 ## Checks
 

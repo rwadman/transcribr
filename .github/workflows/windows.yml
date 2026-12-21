@@ -1,0 +1,119 @@
+name: Windows build
+
+# Builds the desktop app's Windows installer (x64), installs it on the
+# runner and starts it. The installer is the run's
+# `transcribr-windows-x64` artifact. Start a build with
+# `gh workflow run windows.yml --ref <branch>`; pull requests run it only
+# when they change how the app is packaged.
+
+on:
+  workflow_dispatch:
+  # On main, for the build cache: pull requests can only reuse main's.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/windows.yml
+      - Cargo.lock
+      - crates/transcribr-app/Cargo.lock
+  pull_request:
+    paths:
+      - .github/workflows/windows.yml
+      - crates/transcribr-app/tauri.conf.json
+      - crates/transcribr-app/build.rs
+
+env:
+  CARGO_TERM_COLOR: always
+  TAURI_CLI_VERSION: 2.12.3
+
+jobs:
+  test:
+    name: library tests (x64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      # xtask is a development tool that needs Unix.
+      - name: Test the library crates
+        run: cargo test --workspace --exclude xtask
+
+  installer:
+    name: installer (x64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/transcribr-app -> ../../target
+          cache-on-failure: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: crates/transcribr-app/package-lock.json
+
+      - name: Build the installer
+        working-directory: crates/transcribr-app
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npx --yes "@tauri-apps/cli@$env:TAURI_CLI_VERSION" build --bundles nsis
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transcribr-windows-x64
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
+
+      - name: Install the app and start it
+        run: |
+          $setup = Get-Item target\release\bundle\nsis\*-setup.exe
+          $install = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
+          if ($install.ExitCode) { throw "the installer failed: $($install.ExitCode)" }
+          $folder = "$env:LOCALAPPDATA\transcribr"
+          $app = Start-Process "$folder\transcribr-app.exe" -PassThru
+          $deadline = (Get-Date).AddSeconds(60)
+          do {
+            Start-Sleep 1
+            $app.Refresh()
+            if ($app.HasExited) { throw "the app exited: $($app.ExitCode)" }
+          } until ($app.MainWindowTitle -eq 'transcribr' -or (Get-Date) -gt $deadline)
+          if ($app.MainWindowTitle -ne 'transcribr') { throw 'the window did not open' }
+          Start-Sleep 10  # time for the page to load
+          $app.Refresh()
+          if ($app.HasExited) { throw "the app exited: $($app.ExitCode)" }
+
+          # ONNX Runtime needs the Visual C++ runtime. The runner has it
+          # installed, most users' machines don't, so it must come from the
+          # app's own folder.
+          $runtime = $app.Modules | Where-Object ModuleName -match '^(msvcp|vcruntime|concrt)\d'
+          $runtime | Format-Table ModuleName, FileName -Wrap
+          if (-not $runtime) { throw 'found no Visual C++ runtime in the app: has the check gone stale?' }
+          if ($runtime | Where-Object { (Split-Path $_.FileName) -ne $folder }) {
+            throw 'the app uses a Visual C++ runtime it does not bring along'
+          }
+
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $shot = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+          [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen(0, 0, 0, 0, $shot.Size)
+          $shot.Save("$pwd\window.png")
+          Stop-Process $app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: window-screenshot
+          path: window.png

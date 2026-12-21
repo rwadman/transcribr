@@ -1,7 +1,15 @@
-// Draws one-measure MusicXML snippets as SVG with Verovio (its wasm
+// Draws single measures of MusicXML as SVG with Verovio (its wasm
 // build, loaded once, the first time it's needed).
 
+/// A measure to draw: MusicXML, and which of its measures it is (from 1).
+/// Any others are there for the ties across its barlines.
+export interface Snippet {
+  musicxml: string;
+  measure: number;
+}
+
 interface Toolkit {
+  select(selection: Record<string, unknown>): boolean;
   setOptions(options: Record<string, unknown>): void;
   loadData(data: string): boolean;
   renderToSVG(page: number): string;
@@ -34,10 +42,12 @@ function load(): Promise<Toolkit> {
   });
 }
 
-/// The measure in `musicxml` as SVG.
-export async function renderMusicXml(musicxml: string): Promise<string> {
+/// The measure as SVG; a tie from or to another is left open, as at a
+/// line break.
+export async function renderSnippet({ musicxml, measure }: Snippet): Promise<string> {
   toolkit ??= load();
   const tk = await toolkit;
+  tk.select({ measureRange: String(measure) });
   if (!tk.loadData(musicxml)) throw new Error("Verovio couldn't read it");
   return tk.renderToSVG(1);
 }

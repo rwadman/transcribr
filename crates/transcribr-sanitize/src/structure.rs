@@ -776,6 +776,29 @@ mod tests {
     }
 
     #[test]
+    fn choices_outlive_a_change_of_a_line_s_height() {
+        let pages = page(&[4, 4]);
+        let mut first = Session::from_pages(&pages);
+        first.choose(0, 0, 0).unwrap();
+        first.link(0, 1, 0).unwrap();
+        let mut structure = Structure::of(&pages);
+        assert_eq!(structure.systems[0].staves, vec![(40, 80)]);
+        structure.systems[0].staves = vec![(30, 95)];
+        let mut second = session(&structure, &pages);
+        second.keep_choices(&first);
+        let measures = &second.parts[0].measures;
+        assert_eq!(measures[0].location.unwrap().bounds.y1, 95);
+        assert!(measures[0].reviewed && measures[1].reviewed);
+        assert_eq!(measures[1].same_as, Some(0));
+
+        // Somewhere else on the page, it isn't the same line.
+        structure.systems[0].staves = vec![(140, 180)];
+        let mut moved = session(&structure, &pages);
+        moved.keep_choices(&first);
+        assert!(!moved.parts[0].measures[0].reviewed);
+    }
+
+    #[test]
     fn choices_outlive_a_corrected_key() {
         // Bars on C5, F5, F5, B4, really in G major: the key was missed.
         let mut pages = page(&[4, 4]);
