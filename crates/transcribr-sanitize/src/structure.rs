@@ -522,6 +522,29 @@ mod tests {
         assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
     }
 
+    #[test]
+    fn links_outlive_a_correction_elsewhere() {
+        let pages = page(&[4, 4, 4, 3]);
+        let mut first = Session::from_pages(&pages);
+        first.link(0, 2, 0).unwrap();
+        // The last bar is 3/4, and the first two become one bar of 8/4:
+        // bar 3 (now the second) still follows bar 1.
+        let mut structure = Structure::of(&pages);
+        structure.systems[0].bars[3].time = Some((3, 4));
+        let mut second = session(&structure, &pages);
+        second.keep_choices(&first);
+        assert_eq!(second.parts[0].measures[2].same_as, Some(0));
+
+        let bars = &mut structure.systems[0].bars;
+        bars[0].x1 = bars[1].x1;
+        bars.remove(1);
+        bars[0].time = Some((8, 4));
+        let mut third = session(&structure, &pages);
+        third.keep_choices(&second);
+        // Its source is gone: no link.
+        assert_eq!(third.parts[0].measures[1].same_as, None);
+    }
+
     /// A bar's multi-bar rest count and time change, then each staff's
     /// events in each bar, and the key.
     type CleanSystem = (

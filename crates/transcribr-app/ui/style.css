@@ -698,6 +698,65 @@ main {
   margin: 8px 0 0;
 }
 
+/* Bars that are the same */
+
+.box.linked {
+  background: var(--done-fill);
+  border-color: rgba(47, 143, 91, 0.6);
+  border-style: dashed;
+}
+
+.box.linked::after {
+  content: attr(data-same);
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  font: 600 10px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  color: var(--done);
+  background: var(--surface);
+  border-radius: 3px;
+  padding: 0 3px;
+}
+
+.pages.picking .box {
+  cursor: copy;
+}
+
+.linked,
+.same {
+  margin-top: 16px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.linked p,
+.same p {
+  margin: 0 0 8px;
+}
+
+.linked {
+  border-color: rgba(47, 143, 91, 0.6);
+}
+
+.linked-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* Links between bars: who follows the current one. */
+.followers {
+  color: var(--done);
+  font-size: 12px;
+  margin: 6px 0 0;
+}
+
+#same-as {
+  display: block;
+  padding-left: 0;
+}
+
 /* Writing the rhythm by hand */
 
 #edit-rhythm {

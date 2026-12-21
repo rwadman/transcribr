@@ -197,6 +197,51 @@ fn edit(
     })
 }
 
+/// Makes a measure play the same as another; returns the measures still
+/// flagged.
+#[tauri::command]
+fn link(
+    state: State<'_, AppState>,
+    part: usize,
+    measure: usize,
+    to: usize,
+) -> Result<Vec<(usize, usize)>, String> {
+    state.with_doc(|doc| {
+        doc.session
+            .link(part, measure, to)
+            .map_err(|e| e.to_string())?;
+        doc.saved_is_current = false;
+        Ok(doc.session.flagged())
+    })
+}
+
+/// Makes a measure play its own reading again; returns the measures
+/// still flagged.
+#[tauri::command]
+fn unlink(
+    state: State<'_, AppState>,
+    part: usize,
+    measure: usize,
+) -> Result<Vec<(usize, usize)>, String> {
+    state.with_doc(|doc| {
+        doc.session
+            .unlink(part, measure)
+            .map_err(|e| e.to_string())?;
+        doc.saved_is_current = false;
+        Ok(doc.session.flagged())
+    })
+}
+
+/// The other measures of a part that look like this one.
+#[tauri::command]
+fn lookalikes(
+    state: State<'_, AppState>,
+    part: usize,
+    measure: usize,
+) -> Result<Vec<usize>, String> {
+    state.with_doc(|doc| Ok(doc.session.lookalikes(part, measure)))
+}
+
 /// Takes the bars as checked: the session is rebuilt from them. Returns
 /// the document as newly opened.
 #[tauri::command]
@@ -310,6 +355,9 @@ fn main() {
             draft_musicxml,
             edit,
             set_structure,
+            link,
+            unlink,
+            lookalikes,
             set_instrument,
             export,
             open_in_musescore,

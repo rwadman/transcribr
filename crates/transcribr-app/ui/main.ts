@@ -55,6 +55,8 @@ interface Measure {
   readings: Reading[];
   chosen: number;
   reviewed: boolean;
+  /// Plays the same as this measure of its part.
+  same_as?: number | null;
 }
 
 interface Session {
@@ -144,6 +146,8 @@ let currentBar: BarKey | null = null;
 let splitting = false;
 /// Waiting for a box to be dragged over a missed line.
 let drawing = false;
+/// Waiting for a click on the bar the current one is the same as.
+let picking = false;
 
 // ---- DOM helpers ----
 
@@ -302,7 +306,7 @@ function renderOverlay() {
         height: `${((b.y1 - b.y0 + 1 + 2 * pad) / size.height) * 100}%`,
       });
       box.dataset.key = `${p}/${i}`;
-      box.addEventListener("click", () => select([p, i]));
+      box.addEventListener("click", () => (picking ? linkTo([p, i]) : select([p, i])));
       pageElement(m.location.page).append(box);
     }),
   );
@@ -316,6 +320,10 @@ function updateBoxes() {
     box.classList.toggle("flagged", isFlagged([p, i]));
     box.classList.toggle("reviewed", m.reviewed);
     box.classList.toggle("current", same(current, [p, i]));
+    const to = sourceOf([p, i]);
+    box.classList.toggle("linked", to !== i);
+    if (to !== i) box.dataset.same = `= ${barNumbers[p][to]}`;
+    else delete box.dataset.same;
   });
 }
 
@@ -350,6 +358,7 @@ function updateStatus() {
 
 function select(key: Key) {
   closeEditor();
+  setPicking(false);
   current = key;
   updateBoxes();
   showMeasure(key);
@@ -383,6 +392,28 @@ function showMeasure(key: Key | null) {
         : [el("li", { className: "ok" }, "Looks fine")]),
   );
   drawCrop(m);
+
+  // Playing another bar's music: that's all there is to it.
+  const to = sourceOf(key);
+  $("linked").hidden = to === i;
+  $("choose").hidden = to !== i;
+  $("same").hidden = true;
+  if (to !== i) {
+    $("followers").hidden = true;
+    $("linked-text").textContent = `Plays the same as bar ${barNumbers[p][to]}.`;
+    $("readings").replaceChildren();
+    return;
+  }
+  showLookalikes(key);
+  const followers = doc!.session.parts[p].measures
+    .map((_, m) => m)
+    .filter((m) => m !== i && sourceOf([p, m]) === i)
+    .map((m) => barNumbers[p][m]);
+  $("followers").hidden = followers.length === 0;
+  $("followers").textContent =
+    followers.length === 1
+      ? `Bar ${followers[0]} plays the same as this one: what you pick here goes for it too.`
+      : `Bars ${followers.join(", ")} play the same as this one: what you pick here goes for them too.`;
 
   $("readings").replaceChildren(
     ...m.readings.map((r, ri) => {
@@ -499,6 +530,7 @@ const BAR_REASONS: Record<string, string> = {
 };
 
 function enterBars() {
+  setPicking(false);
   step = "bars";
   setDrawing(false);
   closeEditor();
@@ -935,6 +967,96 @@ function barKey(e: KeyboardEvent): boolean {
   return true;
 }
 
+// ---- Bars that are the same ----
+
+/// The measure whose music a measure plays: the one it's the same as,
+/// through any chain, or itself.
+function sourceOf([p, i]: Key): number {
+  const measures = doc!.session.parts[p].measures;
+  let at = i;
+  for (let n = 0; n < measures.length; n++) {
+    const next = measures[at].same_as;
+    if (next === null || next === undefined || !measures[next]) return at;
+    at = next;
+  }
+  return i;
+}
+
+/// Offers to link the bars that look like this one.
+async function showLookalikes(key: Key) {
+  let found: number[];
+  try {
+    found = await invoke<number[]>("lookalikes", { part: key[0], measure: key[1] });
+  } catch {
+    return;
+  }
+  if (!same(current, key) || found.length === 0) return;
+  const names = found.map((m) => barNumbers[key[0]][m]);
+  const list = names.length === 1 ? `bar ${names[0]}` : `bars ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  $("same-text").textContent = `This looks like ${list}. Once this bar is right, they can play the same.`;
+  $("same-link").textContent = found.length === 1 ? "Make it the same as this bar" : `Make all ${found.length} the same as this bar`;
+  $("same-link").onclick = () => linkLookalikes(key, found);
+  $("same").hidden = false;
+}
+
+async function linkLookalikes(key: Key, measures: number[]) {
+  for (const m of measures) {
+    try {
+      flagged = await invoke<Key[]>("link", { part: key[0], measure: m, to: key[1] });
+    } catch (e) {
+      toast(String(e));
+      continue;
+    }
+    const linked = measureAt([key[0], m]);
+    linked.same_as = sourceOf(key);
+    linked.reviewed = true;
+  }
+  updateBoxes();
+  updateStatus();
+  showMeasure(key);
+  toast(`${measures.length} bar${measures.length === 1 ? "" : "s"} now play${measures.length === 1 ? "s" : ""} the same as bar ${barNumbers[key[0]][key[1]]}.`);
+}
+
+function setPicking(on: boolean) {
+  picking = on && step === "notes" && current !== null;
+  $("pages").classList.toggle("picking", picking);
+  $("pick-hint").hidden = !picking;
+}
+
+/// The current bar plays the same as `to`, picked on the page.
+async function linkTo(to: Key) {
+  const key = current;
+  setPicking(false);
+  if (!key || to[0] !== key[0]) {
+    toast("Pick a bar of the same part.");
+    return;
+  }
+  try {
+    flagged = await invoke<Key[]>("link", { part: key[0], measure: key[1], to: to[1] });
+  } catch (e) {
+    toast(`Can't link those: ${e}`);
+    return;
+  }
+  const m = measureAt(key);
+  m.same_as = sourceOf(to);
+  m.reviewed = true;
+  onward();
+}
+
+async function unlink() {
+  if (!current) return;
+  try {
+    flagged = await invoke<Key[]>("unlink", { part: current[0], measure: current[1] });
+  } catch (e) {
+    toast(String(e));
+    return;
+  }
+  measureAt(current).same_as = null;
+  updateBoxes();
+  updateStatus();
+  showMeasure(current);
+}
+
 // ---- Writing the rhythm by hand ----
 
 function openEditor() {
@@ -1226,6 +1348,11 @@ $("save").addEventListener("click", save);
 $("instrument").addEventListener("change", setInstrument);
 $("musescore").addEventListener("click", openInMuseScore);
 $("edit-rhythm").addEventListener("click", openEditor);
+$("same-as").addEventListener("click", () => setPicking(!picking));
+$("unlink").addEventListener("click", unlink);
+$("linked-show").addEventListener("click", () => {
+  if (current) select([current[0], sourceOf(current)]);
+});
 $("edit-cancel").addEventListener("click", closeEditor);
 $("edit-use").addEventListener("click", useDraft);
 $("values").replaceChildren(
@@ -1263,7 +1390,13 @@ document.addEventListener("keydown", (e) => {
     if (editorKey(e)) e.preventDefault();
     return;
   }
-  if (e.key === "e" && current) {
+  if (picking && e.key === "Escape") {
+    setPicking(false);
+    e.preventDefault();
+  } else if (e.key === "s" && current) {
+    setPicking(!picking);
+    e.preventDefault();
+  } else if (e.key === "e" && current && sourceOf(current) === current[1]) {
     openEditor();
     e.preventDefault();
   } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
