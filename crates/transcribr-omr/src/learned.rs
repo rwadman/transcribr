@@ -282,12 +282,15 @@ fn beams_at(beams: &[&Found], stem: Stem, sp: f64) -> u8 {
 /// `barlines` (found in the pixels, left to right) together with those
 /// the detector found across `staff` that they lack: on a scan, broken
 /// strokes and noise hide many from the pixel test. A barline at the
-/// staff's start, `left`, opens the system and isn't a measure's.
+/// staff's start, `left`, opens the system and isn't a measure's; one
+/// past its end, `right`, isn't on the staff at all (the edge of a
+/// scanned page, say), as for the pixel test.
 pub fn with_barlines(
     mut barlines: Vec<Barline>,
     staff: &Staff,
     found: &[Found],
     left: u32,
+    right: u32,
 ) -> Vec<Barline> {
     let sp = staff.staff_space;
     let dots: Vec<&Found> = found
@@ -300,7 +303,7 @@ pub fn with_barlines(
         if f.y0 > staff.top() + 0.6 * sp || f.y1 < staff.bottom() - 0.6 * sp {
             continue;
         }
-        if f.x1 <= left as f64 + sp {
+        if f.x1 <= left as f64 + sp || f.x0 > right as f64 + sp {
             continue;
         }
         let near = barlines
@@ -491,6 +494,30 @@ mod tests {
                 (RestKind::Eighth, false, true)
             ]
         );
+    }
+
+    #[test]
+    fn barlines_found_join_those_read_only_on_the_staff() {
+        let staff = staff();
+        let pixels = vec![Barline {
+            x0: 200,
+            x1: 201,
+            repeat_start: false,
+        }];
+        let all = [
+            // Missed by the pixel test.
+            found("barline", 120.0, 120.0, 2.0, 44.0),
+            // The same as one the pixels found.
+            found("barline", 202.0, 120.0, 2.0, 44.0),
+            // The system's opening line, at the staff's start.
+            found("barline", 52.0, 120.0, 2.0, 44.0),
+            // The edge of a scanned page, past the staff's end: taken as
+            // a barline, its column would join this staff to the next.
+            found("barline", 380.0, 120.0, 2.0, 400.0),
+        ];
+        let barlines = with_barlines(pixels, &staff, &all, 50, 300);
+        let at: Vec<u32> = barlines.iter().map(|b| b.x0).collect();
+        assert_eq!(at, vec![119, 200]);
     }
 
     #[test]

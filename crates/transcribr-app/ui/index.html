@@ -13,9 +13,12 @@
       <div class="doc-title" id="doc-title"></div>
       <div class="status" id="status"></div>
       <nav class="actions" id="review-actions" hidden>
-        <button id="prev" title="Previous measure to check (←)">← Previous</button>
-        <button id="next" title="Next measure to check (→)">Next →</button>
+        <button id="to-bars" title="Back to checking the bars">← Bars</button>
+        <button id="add-line" title="Draw in a line of music that wasn't found (L)">+ Missed line</button>
+        <button id="prev" title="Previous bar to check">← Previous</button>
+        <button id="next" title="Next bar to check">Next →</button>
         <button id="to-export" class="primary">Finish</button>
+        <button id="bars-done" class="primary" title="Read the notes into these bars">Bars look right →</button>
       </nav>
     </header>
 
@@ -42,6 +45,48 @@
             <h2>Click a highlighted bar</h2>
             <p>Orange bars are the ones transcribr isn't sure of. Pick the reading that matches the page, or use <kbd>→</kbd> to go through them in order.</p>
           </div>
+          <div class="panel-empty" id="panel-bars-empty" hidden>
+            <h2>First, check the bars</h2>
+            <p>The notes are read into these bars, so get them right first: how many there are, their barlines, and the time and key signatures. Orange bars are the ones transcribr isn't sure of. Click a bar to change it. If a whole line wasn't found, use <b>+ Missed line</b> to draw it in.</p>
+            <ol class="lines" id="lines"></ol>
+          </div>
+          <div class="panel-bar" id="panel-bar" hidden>
+            <div class="measure-head">
+              <h2 id="bar-title"></h2>
+              <span class="measure-where" id="bar-where"></span>
+            </div>
+            <ul class="reasons" id="bar-reasons"></ul>
+            <div class="crop-wrap"><canvas id="bar-crop"></canvas></div>
+            <div class="bar-fields">
+              <label class="field">
+                <span class="field-label">Time signature</span>
+                <select id="bar-time"></select>
+              </label>
+              <div id="bar-keys"></div>
+              <div class="field">
+                <span class="field-label">Rest</span>
+                <label class="check">
+                  <input type="checkbox" id="bar-rest" /> Multi-bar rest of
+                  <input type="number" id="bar-rest-count" min="2" max="999" /> bars
+                </label>
+              </div>
+              <div class="field">
+                <span class="field-label">Barline before</span>
+                <div class="segmented" id="barline-before"></div>
+              </div>
+              <div class="field">
+                <span class="field-label">Barline after</span>
+                <div class="segmented" id="barline-after"></div>
+              </div>
+            </div>
+            <div class="bar-actions">
+              <button id="bar-split" title="Add a barline in this bar (B)">Add a barline <kbd>B</kbd></button>
+              <button id="bar-join-prev" title="Remove the barline before this bar">Join with previous</button>
+              <button id="bar-join-next" title="Remove the barline after this bar (J)">Join with next <kbd>J</kbd></button>
+              <button id="remove-line" title="Remove this line you drew in">Remove this line</button>
+            </div>
+            <p class="split-hint" id="bar-split-hint" hidden>Click in the bar where the barline goes. <kbd>Esc</kbd> cancels.</p>
+          </div>
           <div class="panel-measure" id="panel-measure" hidden>
             <div class="measure-head">
               <h2 id="measure-title"></h2>
@@ -49,8 +94,40 @@
             </div>
             <ul class="reasons" id="reasons"></ul>
             <div class="crop-wrap"><canvas id="crop"></canvas></div>
-            <h3>Which matches the page?</h3>
-            <ol class="readings" id="readings"></ol>
+            <div class="same-bars" id="same-bars">
+              <h3>Same bars</h3>
+              <div id="same-body"></div>
+            </div>
+            <div id="choose">
+              <h3>Which matches the page?</h3>
+              <ol class="readings" id="readings"></ol>
+              <button id="edit-rhythm" class="link" title="Write the rhythm yourself (E)">None of them? Write the rhythm yourself <kbd>E</kbd></button>
+            </div>
+            <div class="editor" id="editor" hidden>
+              <h3>Your rhythm</h3>
+              <div class="voice-tabs" id="voice-tabs"></div>
+              <div class="chips" id="chips"></div>
+              <div class="tools" id="tools">
+                <div class="tool-row" id="values"></div>
+                <div class="tool-row">
+                  <button id="t-dot" title="Dot (.)">Dot <kbd>.</kbd></button>
+                  <button id="t-rest" title="Note or rest (0)">Rest <kbd>0</kbd></button>
+                  <button id="t-tie" title="Tie to the next note (+)">Tie <kbd>+</kbd></button>
+                  <button id="t-triplet" title="Make a triplet, or undo one (T)">Triplet <kbd>T</kbd></button>
+                </div>
+                <div class="tool-row">
+                  <button id="t-add" title="Add a note after this one (N)">Add note <kbd>N</kbd></button>
+                  <button id="t-remove" title="Remove this note (⌫)">Remove <kbd>⌫</kbd></button>
+                </div>
+              </div>
+              <p class="fit" id="fit" role="status"></p>
+              <div class="notation draft" id="draft-notation"></div>
+              <p class="editor-note">Pitches stay as read; fix them in MuseScore.</p>
+              <div class="editor-actions">
+                <button id="edit-cancel">Cancel <kbd>Esc</kbd></button>
+                <button id="edit-use" class="primary">Use this rhythm <kbd>↵</kbd></button>
+              </div>
+            </div>
           </div>
         </aside>
       </section>
@@ -79,6 +156,8 @@
     </main>
 
     <div class="toast" id="toast" role="alert" hidden></div>
+    <div class="draw-hint" id="pick-hint" hidden><span id="pick-text"></span> <kbd>Esc</kbd> <span id="pick-done"></span></div>
+    <div class="draw-hint" id="draw-hint" hidden>Drag a box over the missed line, from the top of its first staff to the bottom of its last. <kbd>Esc</kbd> cancels.</div>
     <div class="drop-hint" id="drop-hint" hidden>Drop to open</div>
   </body>
 </html>

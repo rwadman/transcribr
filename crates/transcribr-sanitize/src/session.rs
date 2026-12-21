@@ -61,7 +61,9 @@ pub struct SessionMeasure {
     pub multi_rest: bool,
     /// Why recognition is unsure of this measure, whatever the reading.
     pub flags: Vec<Flag>,
-    /// The readings, most likely first; never empty.
+    /// The readings, most likely first, then an empty bar (a measure
+    /// rest) if none of them is, then one written by hand if someone
+    /// wrote one; never empty.
     pub readings: Vec<Reading>,
     /// The reading taken: 0 unless someone chose another.
     pub chosen: usize,
@@ -76,6 +78,16 @@ pub struct SessionMeasure {
     /// Dynamics, hairpins, rehearsal and tempo marks, text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markings: Vec<crate::RawMarking>,
+    /// Plays the same as this measure of its part (by index): it takes
+    /// that measure's reading, whatever is chosen there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub same_as: Option<usize>,
+    /// `same_as` was set by [`Session::link_lookalikes`], not by a person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_linked: bool,
+    /// Someone unlinked it: it is never linked automatically again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_apart: bool,
 }
 
 /// A page (in the order given, counting from 0) and a box on it, in
@@ -123,7 +135,8 @@ pub enum Flag {
     /// Nothing read added up, so the notes are kept with durations
     /// guessed to fit.
     GuessedRhythm,
-    /// Nothing was recognized at all.
+    /// Nothing was recognized at all: on the whole sheet, or in a line
+    /// recognition missed, drawn in by hand.
     NothingRecognized,
 }
 
@@ -136,6 +149,9 @@ pub struct Reading {
     pub voices: Vec<ReadingVoice>,
     /// Why this reading is uncertain.
     pub flags: Vec<Flag>,
+    /// Written by hand ([`Session::edit`]) rather than recognized.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -232,6 +248,25 @@ pub struct Choice {
     pub reading: usize,
 }
 
+/// Why a reading written by hand doesn't fit its measure. Voices and
+/// events count from 0.
+#[derive(Error, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReadingError {
+    #[error("voice {voice} is {}/{} of a whole note short", .by.num, .by.den)]
+    Short { voice: usize, by: Fraction },
+    #[error("voice {voice} is {}/{} of a whole note too long", .by.num, .by.den)]
+    Long { voice: usize, by: Fraction },
+    #[error("voice {voice}, event {event} has no length, or a note without a pitch")]
+    BadEvent { voice: usize, event: usize },
+    #[error("voice {voice} has a tuplet that is empty, out of range or overlapping")]
+    BadTuplet { voice: usize },
+    /// A length that can't be written as a note value. The writer finds
+    /// this, not [`SessionMeasure::check`].
+    #[error("a note or rest has a length that can't be written")]
+    Unwritable,
+}
+
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum ChoiceError {
     #[error("no part {0}")]
@@ -243,6 +278,19 @@ pub enum ChoiceError {
         part: usize,
         measure: usize,
         reading: usize,
+    },
+    #[error("part {part}, measure {measure}: {error}")]
+    Invalid {
+        part: usize,
+        measure: usize,
+        error: ReadingError,
+    },
+    #[error("part {part}: measure {measure} can't be the same as measure {to}: {reason}")]
+    Unlinkable {
+        part: usize,
+        measure: usize,
+        to: usize,
+        reason: &'static str,
     },
 }
 
@@ -393,12 +441,138 @@ impl SessionMeasure {
     pub fn flagged(&self) -> bool {
         !self.reviewed && (!self.flags.is_empty() || !self.reading().flags.is_empty())
     }
+
+    /// Whether `reading` fits this measure: every event has a length
+    /// (and a note a pitch), every voice adds up to the measure's length,
+    /// and its tuplets lie within it. No voices at all is a measure rest.
+    pub fn check(&self, reading: &Reading) -> Result<(), ReadingError> {
+        let length = self.length.to_rational().unwrap_or(Rational::ZERO);
+        for (v, voice) in reading.voices.iter().enumerate() {
+            let mut total = Rational::ZERO;
+            for (e, event) in voice.events.iter().enumerate() {
+                let (duration, pitched) = match event {
+                    ReadingEvent::Rest { duration } => (duration, true),
+                    ReadingEvent::Notes {
+                        duration, pitches, ..
+                    } => (
+                        duration,
+                        !pitches.is_empty() && pitches.iter().all(|p| p.to_pitch().is_some()),
+                    ),
+                };
+                let bad = ReadingError::BadEvent { voice: v, event: e };
+                total = total + duration.to_rational().filter(|_| pitched).ok_or(bad)?;
+            }
+            if total < length {
+                let by = Fraction::of(length - total);
+                return Err(ReadingError::Short { voice: v, by });
+            }
+            if total > length {
+                let by = Fraction::of(total - length);
+                return Err(ReadingError::Long { voice: v, by });
+            }
+            if voice.to_voice(length).is_none() {
+                return Err(ReadingError::BadTuplet { voice: v });
+            }
+        }
+        Ok(())
+    }
+}
+
+impl SessionPart {
+    /// The measure that measure `measure` takes its reading from: the one
+    /// it's the same as, through any chain of them; itself if it isn't
+    /// the same as another, or the link is broken (a measure that isn't
+    /// there or isn't as long, or a circle).
+    pub fn source(&self, measure: usize) -> usize {
+        let Some(own) = self.measures.get(measure) else {
+            return measure;
+        };
+        let mut at = measure;
+        for _ in 0..self.measures.len() {
+            match self.measures[at].same_as {
+                None => return at,
+                Some(next)
+                    if self
+                        .measures
+                        .get(next)
+                        .is_some_and(|n| n.length == own.length) =>
+                {
+                    at = next;
+                }
+                Some(_) => return measure,
+            }
+        }
+        measure
+    }
+
+    /// Whether to show measure `measure` for review: nobody has checked
+    /// it, and recognition is unsure of the measure itself, or of the
+    /// reading it plays (its source's, which counts as checked once its
+    /// source is).
+    pub fn flagged(&self, measure: usize) -> bool {
+        let Some(m) = self.measures.get(measure) else {
+            return false;
+        };
+        if m.reviewed {
+            return false;
+        }
+        if !m.flags.is_empty() {
+            return true;
+        }
+        match self.source(measure) {
+            source if source == measure => m.flagged(),
+            source => {
+                let s = &self.measures[source];
+                !s.reviewed && !s.reading().flags.is_empty()
+            }
+        }
+    }
+
+    /// Whether two measures look alike: as long, with the same notes and
+    /// rests in the same order by their likeliest readings.
+    fn alike(&self, a: usize, b: usize) -> bool {
+        let (ma, mb) = (&self.measures[a], &self.measures[b]);
+        ma.length == mb.length
+            && SessionPart::shape(ma).is_some()
+            && SessionPart::shape(ma) == SessionPart::shape(mb)
+    }
+
+    /// The reading measure `measure` plays: its own, or its source's.
+    pub fn reading(&self, measure: usize) -> &Reading {
+        match self.measures.get(self.source(measure)) {
+            Some(m) => m.reading(),
+            None => &REST,
+        }
+    }
+
+    /// What a measure looks like by its likeliest reading: each voice's
+    /// notes (by pitch) and rests in order, without their lengths, which
+    /// are what recognition misreads. `None` for a measure rest, or one
+    /// with no notes.
+    fn shape(m: &SessionMeasure) -> Option<Vec<Vec<Option<&[SessionPitch]>>>> {
+        let reading = m.readings.iter().find(|r| !r.by_hand)?;
+        let shape: Vec<Vec<Option<&[SessionPitch]>>> = reading
+            .voices
+            .iter()
+            .map(|v| {
+                v.events
+                    .iter()
+                    .map(|e| match e {
+                        ReadingEvent::Rest { .. } => None,
+                        ReadingEvent::Notes { pitches, .. } => Some(pitches.as_slice()),
+                    })
+                    .collect()
+            })
+            .collect();
+        shape.iter().flatten().any(|e| e.is_some()).then_some(shape)
+    }
 }
 
 static REST: Reading = Reading {
     cost: 0.0,
     voices: Vec::new(),
     flags: Vec::new(),
+    by_hand: false,
 };
 
 impl Session {
@@ -486,6 +660,9 @@ impl Session {
                             if raw.count_uncertain {
                                 flag(Flag::MultiRestCount);
                             }
+                            if raw.unread {
+                                flag(Flag::NothingRecognized);
+                            }
                         }
                     }
                     if time_disputed {
@@ -560,6 +737,10 @@ impl Session {
                                 readings.truncate(READINGS - 1);
                                 readings.push(fallback);
                             }
+                            // An empty bar is always on offer.
+                            if !readings.iter().any(|r| r.voices.is_empty()) {
+                                readings.push(REST.clone());
+                            }
                             readings
                         }
                         None => vec![REST.clone()],
@@ -581,6 +762,9 @@ impl Session {
                         chords: raw.map(|r| r.chords.clone()).unwrap_or_default(),
                         structure: raw.map(|r| r.structure.clone()).unwrap_or_default(),
                         markings: raw.map(|r| r.markings.clone()).unwrap_or_default(),
+                        same_as: None,
+                        auto_linked: false,
+                        keep_apart: false,
                     });
                 }
             }
@@ -602,6 +786,9 @@ impl Session {
                     chords: Vec::new(),
                     structure: crate::RawStructure::default(),
                     markings: Vec::new(),
+                    same_as: None,
+                    auto_linked: false,
+                    keep_apart: false,
                 });
             }
         }
@@ -651,14 +838,7 @@ impl Session {
         measure: usize,
         reading: usize,
     ) -> Result<(), ChoiceError> {
-        let measures = &mut self
-            .parts
-            .get_mut(part)
-            .ok_or(ChoiceError::NoPart(part))?
-            .measures;
-        let m = measures
-            .get_mut(measure)
-            .ok_or(ChoiceError::NoMeasure { part, measure })?;
+        let m = self.measure_mut(part, measure)?;
         if reading >= m.readings.len() {
             return Err(ChoiceError::NoReading {
                 part,
@@ -669,6 +849,240 @@ impl Session {
         m.chosen = reading;
         m.reviewed = true;
         Ok(())
+    }
+
+    /// Takes `reading`, written by hand, for `part`'s measure `measure`,
+    /// if it fits ([`SessionMeasure::check`]), and marks the measure
+    /// reviewed. It replaces the reading written by hand before, if any,
+    /// else comes after the recognized ones. Returns its index.
+    pub fn edit(
+        &mut self,
+        part: usize,
+        measure: usize,
+        mut reading: Reading,
+    ) -> Result<usize, ChoiceError> {
+        let m = self.measure_mut(part, measure)?;
+        m.check(&reading).map_err(|error| ChoiceError::Invalid {
+            part,
+            measure,
+            error,
+        })?;
+        reading.cost = 0.0;
+        reading.flags.clear();
+        reading.by_hand = true;
+        let index = match m.readings.iter().position(|r| r.by_hand) {
+            Some(i) => {
+                m.readings[i] = reading;
+                i
+            }
+            None => {
+                m.readings.push(reading);
+                m.readings.len() - 1
+            }
+        };
+        m.chosen = index;
+        m.reviewed = true;
+        Ok(index)
+    }
+
+    fn measure_mut(
+        &mut self,
+        part: usize,
+        measure: usize,
+    ) -> Result<&mut SessionMeasure, ChoiceError> {
+        self.parts
+            .get_mut(part)
+            .ok_or(ChoiceError::NoPart(part))?
+            .measures
+            .get_mut(measure)
+            .ok_or(ChoiceError::NoMeasure { part, measure })
+    }
+
+    /// Takes the choices made in `earlier`, a session of the same pages
+    /// before the bars were corrected, for every measure that is still the
+    /// same: in the same place, with the same recognized readings. A
+    /// reading written by hand comes along.
+    pub fn keep_choices(&mut self, earlier: &Session) {
+        let recognized = |m: &SessionMeasure| -> Vec<Reading> {
+            m.readings.iter().filter(|r| !r.by_hand).cloned().collect()
+        };
+        for (part, old) in self.parts.iter_mut().zip(&earlier.parts) {
+            // A link carries over if what it links to is still there, by
+            // its place on the page.
+            let now_at = |earlier: usize, length: Fraction| {
+                let location = old.measures.get(earlier)?.location?;
+                part.measures
+                    .iter()
+                    .position(|n| n.location == Some(location) && n.length == length)
+            };
+            let kept: Vec<(usize, &SessionMeasure, Option<usize>)> = part
+                .measures
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| {
+                    let same = old.measures.iter().find(|o| {
+                        o.reviewed
+                            && o.location.is_some()
+                            && o.location == m.location
+                            && o.length == m.length
+                            && recognized(o) == recognized(m)
+                    })?;
+                    let link = same
+                        .same_as
+                        .and_then(|to| now_at(to, m.length))
+                        .filter(|&to| to != i);
+                    Some((i, same, link))
+                })
+                .collect();
+            let kept: Vec<_> = kept
+                .into_iter()
+                .map(|(i, same, link)| (i, same.readings.clone(), same.chosen, link))
+                .collect();
+            for (i, readings, chosen, link) in kept {
+                let m = &mut part.measures[i];
+                m.readings = readings;
+                m.chosen = chosen;
+                m.reviewed = true;
+                m.same_as = link;
+            }
+            // Measures someone unlinked stay apart, checked or not.
+            for m in &mut part.measures {
+                m.keep_apart |= old
+                    .measures
+                    .iter()
+                    .any(|o| o.keep_apart && o.location.is_some() && o.location == m.location);
+            }
+        }
+    }
+
+    /// Makes `part`'s measure `measure` play the same as measure `to`
+    /// (or what that one is the same as), and marks it reviewed. They
+    /// must be as long, and neither a multi-bar rest.
+    pub fn link(&mut self, part: usize, measure: usize, to: usize) -> Result<(), ChoiceError> {
+        self.measure_mut(part, measure)?;
+        self.measure_mut(part, to)?;
+        let p = &self.parts[part];
+        let unlinkable = |reason| {
+            Err(ChoiceError::Unlinkable {
+                part,
+                measure,
+                to,
+                reason,
+            })
+        };
+        let source = p.source(to);
+        let (m, other) = (&p.measures[measure], &p.measures[to]);
+        if m.length != other.length {
+            return unlinkable("they aren't as long");
+        }
+        if m.count > 1 || other.count > 1 {
+            return unlinkable("one is a multi-bar rest");
+        }
+        if source == measure {
+            return unlinkable("that one is the same as this one");
+        }
+        let m = &mut self.parts[part].measures[measure];
+        m.same_as = Some(source);
+        m.auto_linked = false;
+        m.reviewed = true;
+        Ok(())
+    }
+
+    /// Makes `part`'s measure `measure` play its own reading again.
+    /// Makes `part`'s measure `measure` play its own reading again, and
+    /// keeps it from being linked automatically again.
+    pub fn unlink(&mut self, part: usize, measure: usize) -> Result<(), ChoiceError> {
+        let m = self.measure_mut(part, measure)?;
+        m.same_as = None;
+        m.auto_linked = false;
+        m.keep_apart = true;
+        Ok(())
+    }
+
+    /// Links the measures that surely play the same, none of them checked
+    /// by anyone yet, kept apart, or linked already; returns how many.
+    /// Among measures that look alike (as [`Session::lookalikes`]):
+    ///
+    /// - if those whose rhythm recognition is sure of are at least two
+    ///   and read exactly the same, the others follow the first of them:
+    ///   a riff read cleanly six times fixes the two times it wasn't;
+    /// - otherwise, if they all read exactly the same, they follow the
+    ///   first, which changes nothing but where a fix applies.
+    ///
+    /// Measures that look alike but read differently where recognition
+    /// is sure are left alone: their rhythm may well differ.
+    pub fn link_lookalikes(&mut self) -> usize {
+        let mut linked = 0;
+        for part in &mut self.parts {
+            let open: Vec<usize> = (0..part.measures.len())
+                .filter(|&i| {
+                    let m = &part.measures[i];
+                    m.same_as.is_none() && !m.keep_apart && !m.reviewed && m.count == 1
+                })
+                .collect();
+            let mut groups: Vec<Vec<usize>> = Vec::new();
+            for &i in &open {
+                match groups.iter_mut().find(|g| part.alike(g[0], i)) {
+                    Some(group) => group.push(i),
+                    None if SessionPart::shape(&part.measures[i]).is_some() => groups.push(vec![i]),
+                    None => {}
+                }
+            }
+            for group in groups.into_iter().filter(|g| g.len() >= 2) {
+                let music = |i: usize| &part.measures[i].reading().voices;
+                // Sure of the rhythm, that is: a clef or barline recognition
+                // was unsure of says nothing about it.
+                let sure: Vec<usize> = group
+                    .iter()
+                    .copied()
+                    .filter(|&i| part.measures[i].reading().flags.is_empty())
+                    .collect();
+                let source = if sure.len() >= 2 && sure.iter().all(|&i| music(i) == music(sure[0]))
+                {
+                    sure[0]
+                } else if group.iter().all(|&i| music(i) == music(group[0])) {
+                    group[0]
+                } else {
+                    continue;
+                };
+                for i in group.into_iter().filter(|&i| i != source) {
+                    let m = &mut part.measures[i];
+                    m.same_as = Some(source);
+                    m.auto_linked = true;
+                    linked += 1;
+                }
+            }
+        }
+        linked
+    }
+
+    /// The other measures of `part` that look like measure `measure`
+    /// (as long, with the same notes and rests in the same order by
+    /// their likeliest readings, whatever their lengths), and don't
+    /// already play the same. None for a measure rest.
+    pub fn lookalikes(&self, part: usize, measure: usize) -> Vec<usize> {
+        let Some(p) = self.parts.get(part) else {
+            return Vec::new();
+        };
+        let Some(m) = p.measures.get(measure) else {
+            return Vec::new();
+        };
+        let Some(shape) = SessionPart::shape(m) else {
+            return Vec::new();
+        };
+        let source = p.source(measure);
+        p.measures
+            .iter()
+            .enumerate()
+            .filter(|&(i, o)| {
+                i != measure
+                    && o.length == m.length
+                    && o.count == 1
+                    && p.source(i) != source
+                    && SessionPart::shape(o).as_ref() == Some(&shape)
+            })
+            .map(|(i, _)| i)
+            .collect()
     }
 
     /// Applies [`Session::choose`] for each choice in turn, stopping at
@@ -685,11 +1099,9 @@ impl Session {
             .iter()
             .enumerate()
             .flat_map(|(p, part)| {
-                part.measures
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, m)| m.flagged())
-                    .map(move |(m, _)| (p, m))
+                (0..part.measures.len())
+                    .filter(move |&i| part.flagged(i))
+                    .map(move |i| (p, i))
             })
             .collect()
     }
@@ -707,10 +1119,10 @@ impl Session {
                 let mut measures: Vec<Measure> = Vec::new();
                 let mut ties: Vec<Vec<Ties>> = Vec::new();
                 let mut wedge_open = false;
-                for m in &part.measures {
+                for (index, m) in part.measures.iter().enumerate() {
                     let length = m.length.to_rational()?;
                     let attributes = m.attributes.to_attributes();
-                    let reading = m.reading();
+                    let reading = part.reading(index);
                     let (mut first, measure_ties) = match reading.to_voices(length) {
                         Some((voices, voice_ties)) if !voices.is_empty() => {
                             match Measure::new(attributes.clone(), voices) {
@@ -737,7 +1149,7 @@ impl Session {
                     if m.new_system {
                         first = first.with_new_system();
                     }
-                    if m.flagged() {
+                    if part.flagged(index) {
                         first = first.with_flag();
                     }
                     measures.push(first);
@@ -814,6 +1226,7 @@ fn reading_of(voices: &MeasureVoices) -> Reading {
             .map(|(voice, ties)| ReadingVoice::of(voice, ties))
             .collect(),
         flags,
+        by_hand: false,
     }
 }
 
@@ -1025,6 +1438,7 @@ mod tests {
             durations: vec![(Rational::QUARTER, 0.0), (Rational::HALF, half_cost)],
             voice: None,
             tuplet: None,
+            x: 0,
         };
         let measure = RawMeasure {
             clef: Some(RawClef::Treble),
@@ -1068,14 +1482,16 @@ mod tests {
             })
         );
         let costs: Vec<f64> = measure.readings.iter().map(|r| r.cost).collect();
-        assert_eq!(costs, vec![1.0, 2.0, 3.0]);
+        assert_eq!(costs, vec![1.0, 2.0, 3.0, 0.0]);
+        // The last is an empty bar, always on offer.
+        assert!(measure.readings[3].voices.is_empty());
         let half_at = |r: &Reading| {
             r.voices[0]
                 .events
                 .iter()
                 .position(|e| matches!(e, ReadingEvent::Notes { duration, .. } if *duration == Fraction { num: 1, den: 2 }))
         };
-        let halves: Vec<_> = measure.readings.iter().map(half_at).collect();
+        let halves: Vec<_> = measure.readings[..3].iter().map(half_at).collect();
         assert_eq!(halves, vec![Some(0), Some(1), Some(2)]);
         assert!(!measure.flagged());
     }
@@ -1091,13 +1507,16 @@ mod tests {
         let chosen = xml(&session.score());
         assert_ne!(chosen, default);
         assert_eq!(
-            session.choose(0, 0, 3),
+            session.choose(0, 0, 4),
             Err(ChoiceError::NoReading {
                 part: 0,
                 measure: 0,
-                reading: 3
+                reading: 4
             })
         );
+        // The empty bar.
+        session.choose(0, 0, 3).unwrap();
+        assert!(session.score().parts()[0].measures()[0].is_measure_rest());
         assert_eq!(
             session.choose(0, 1, 0),
             Err(ChoiceError::NoMeasure {
@@ -1106,6 +1525,333 @@ mod tests {
             })
         );
         assert_eq!(session.choose(1, 0, 0), Err(ChoiceError::NoPart(1)));
+    }
+
+    #[test]
+    fn a_reading_written_by_hand_is_checked_and_taken() {
+        let pages = ambiguous();
+        let mut session = Session::from_pages(&pages);
+        let default = xml(&session.score());
+        let quarter = |pitches: Vec<SessionPitch>| ReadingEvent::Notes {
+            duration: Fraction { num: 1, den: 4 },
+            pitches,
+            tied: Vec::new(),
+            slash: false,
+            cross: false,
+        };
+        let pitch = SessionPitch {
+            step: StepName::E,
+            alter: 0,
+            octave: 4,
+        };
+        let mut reading = session.parts[0].measures[0].readings[0].clone();
+        let invalid = |error| {
+            Err(ChoiceError::Invalid {
+                part: 0,
+                measure: 0,
+                error,
+            })
+        };
+
+        // The bar is 5/4: four quarters are a quarter short, six too long.
+        reading.voices[0].events = vec![quarter(vec![pitch]); 4];
+        let by = Fraction { num: 1, den: 4 };
+        assert_eq!(
+            session.edit(0, 0, reading.clone()),
+            invalid(ReadingError::Short { voice: 0, by })
+        );
+        reading.voices[0].events = vec![quarter(vec![pitch]); 6];
+        assert_eq!(
+            session.edit(0, 0, reading.clone()),
+            invalid(ReadingError::Long { voice: 0, by })
+        );
+        reading.voices[0].events = vec![quarter(vec![pitch]); 5];
+        reading.voices[0].events[2] = quarter(Vec::new());
+        assert_eq!(
+            session.edit(0, 0, reading.clone()),
+            invalid(ReadingError::BadEvent { voice: 0, event: 2 })
+        );
+        assert!(!session.parts[0].measures[0].reviewed);
+
+        // Five quarters fit, and come after the recognized readings and
+        // the empty bar.
+        reading.voices[0].events = vec![quarter(vec![pitch]); 5];
+        let last = READINGS + 1;
+        assert_eq!(session.edit(0, 0, reading.clone()), Ok(last));
+        let m = &session.parts[0].measures[0];
+        assert!(m.reviewed && m.reading().by_hand);
+        assert_eq!(m.chosen, last);
+        let edited = xml(&session.score());
+        assert_ne!(edited, default);
+        assert_eq!(edited.matches("<type>quarter</type>").count(), 5);
+
+        // Writing another replaces it.
+        reading.voices[0].events[4] = ReadingEvent::Rest {
+            duration: Fraction { num: 1, den: 4 },
+        };
+        assert_eq!(session.edit(0, 0, reading), Ok(last));
+        assert_eq!(session.parts[0].measures[0].readings.len(), last + 1);
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(json.contains("\"by_hand\":true"));
+        let loaded: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded, session);
+    }
+
+    /// The shapes the app's window sends and expects (ui/rhythm.ts).
+    #[test]
+    fn readings_and_their_errors_keep_the_window_s_json_shape() {
+        let json = r#"{"cost":0,"flags":[],"by_hand":true,"voices":[{"events":[
+            {"kind":"notes","duration":{"num":1,"den":12},"pitches":[{"step":"E","alter":0,"octave":4}],"tied":[],"slash":false},
+            {"kind":"rest","duration":{"num":1,"den":6}}],
+            "tuplets":[{"first":0,"last":1,"actual":3,"normal":2}]}]}"#;
+        let reading: Reading = serde_json::from_str(json).unwrap();
+        assert!(reading.by_hand);
+        assert_eq!(reading.voices[0].tuplets[0].actual, 3);
+        let error = ReadingError::Short {
+            voice: 0,
+            by: Fraction { num: 1, den: 4 },
+        };
+        assert_eq!(
+            serde_json::to_string(&error).unwrap(),
+            r#"{"kind":"short","voice":0,"by":{"num":1,"den":4}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ReadingError::Unwritable).unwrap(),
+            r#"{"kind":"unwritable"}"#
+        );
+    }
+
+    /// One staff of 4/4 bars, bar `i` four quarters at staff positions
+    /// `bars[i]` (one per note), each read as a quarter or, dearer, an
+    /// eighth.
+    fn bars_of(bars: &[[i32; 4]]) -> Vec<RawPage> {
+        let measures = bars
+            .iter()
+            .enumerate()
+            .map(|(i, positions)| {
+                let x0 = 100 * i as u32;
+                RawMeasure {
+                    clef: (i == 0).then_some(RawClef::Treble),
+                    key: (i == 0).then_some(0),
+                    time: (i == 0).then_some((4, 4)),
+                    bounds: Some(Bounds {
+                        x0,
+                        y0: 20,
+                        x1: x0 + 99,
+                        y1: 60,
+                    }),
+                    events: positions
+                        .iter()
+                        .enumerate()
+                        .map(|(j, &position)| RawEvent {
+                            kind: RawEventKind::Notes(vec![RawHead::plain(position)]),
+                            durations: vec![(Rational::QUARTER, 0.0), (Rational::EIGHTH, 1.0)],
+                            voice: None,
+                            tuplet: None,
+                            x: x0 + 10 + 20 * j as u32,
+                        })
+                        .collect(),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        vec![RawPage {
+            systems: vec![RawSystem {
+                staves: vec![RawStaff { measures }],
+            }],
+        }]
+    }
+
+    #[test]
+    fn a_measure_linked_to_another_plays_what_that_one_plays() {
+        let riff = [0, 2, 4, 2];
+        let mut session = Session::from_pages(&bars_of(&[riff, [1, 1, 1, 1], riff, riff]));
+        assert_eq!(session.lookalikes(0, 0), vec![2, 3]);
+        assert!(session.lookalikes(0, 1).is_empty());
+
+        session.link(0, 2, 0).unwrap();
+        session.link(0, 3, 2).unwrap();
+        let part = &session.parts[0];
+        // Linked through bar 3 to bar 1, which they now follow.
+        assert_eq!(part.measures[3].same_as, Some(0));
+        assert_eq!((part.source(2), part.source(3)), (0, 0));
+        assert!(part.measures[2].reviewed && part.measures[3].reviewed);
+        assert!(session.lookalikes(0, 0).is_empty());
+
+        // Bar 1's rhythm, fixed by hand, is theirs too.
+        let mut fixed = session.parts[0].measures[0].readings[0].clone();
+        let eighth = Fraction { num: 1, den: 8 };
+        if let ReadingEvent::Notes { duration, .. } = &mut fixed.voices[0].events[0] {
+            *duration = Fraction { num: 3, den: 8 };
+        }
+        if let ReadingEvent::Notes { duration, .. } = &mut fixed.voices[0].events[1] {
+            *duration = eighth;
+        }
+        session.edit(0, 0, fixed).unwrap();
+        let measures: Vec<Vec<String>> = xml(&session.score())
+            .split("<measure ")
+            .skip(1)
+            .map(|m| {
+                m.split("<note>")
+                    .skip(1)
+                    .map(|n| n.split("</note>").next().unwrap().to_string())
+                    .collect()
+            })
+            .collect();
+        assert_eq!(measures[0], measures[2]);
+        assert_eq!(measures[0], measures[3]);
+        assert_ne!(measures[0], measures[1]);
+
+        // Unlinked, it plays its own again.
+        session.unlink(0, 3).unwrap();
+        assert_eq!(session.parts[0].source(3), 3);
+    }
+
+    /// `bars_of`, with each bar's notes read only as the lengths given
+    /// (`None`: as `bars_of` reads them).
+    fn bars_read(bars: &[([i32; 4], Lengths)]) -> Vec<RawPage> {
+        let mut pages = bars_of(&bars.iter().map(|b| b.0).collect::<Vec<_>>());
+        for (measure, (_, lengths)) in pages[0].systems[0].staves[0].measures.iter_mut().zip(bars) {
+            if let Some(lengths) = lengths {
+                for (event, &(n, d)) in measure.events.iter_mut().zip(lengths) {
+                    event.durations = vec![(Rational::new(n, d), 0.0)];
+                }
+            }
+        }
+        pages
+    }
+
+    /// The lengths a bar's four notes are read as, if not the usual.
+    type Lengths = Option<[(i64, i64); 4]>;
+
+    const RIFF: [i32; 4] = [0, 2, 4, 2];
+    /// Four eighths: they don't fill a 4/4 bar, so recognition is unsure.
+    const SHORT: Lengths = Some([(1, 8); 4]);
+
+    #[test]
+    fn bars_that_surely_play_the_same_are_linked() {
+        let pages = bars_read(&[
+            (RIFF, None),
+            (RIFF, None),
+            ([1, 1, 1, 1], None),
+            (RIFF, SHORT),
+        ]);
+        let mut session = Session::from_pages(&pages);
+        assert_eq!(session.flagged(), vec![(0, 3)]);
+        let before = xml(&session.score());
+
+        // Bars 2 and 4 follow bar 1: the clean reading fixes bar 4's.
+        assert_eq!(session.link_lookalikes(), 2);
+        let part = &session.parts[0];
+        let links: Vec<_> = part
+            .measures
+            .iter()
+            .map(|m| (m.same_as, m.auto_linked))
+            .collect();
+        assert_eq!(
+            links,
+            vec![
+                (None, false),
+                (Some(0), true),
+                (None, false),
+                (Some(0), true)
+            ]
+        );
+        assert!(session.flagged().is_empty());
+        let notes = |xml: &str, n: usize| -> String {
+            let start = xml.find(&format!("<measure number=\"{n}\"")).unwrap();
+            let measure = xml[start..].split("</measure>").next().unwrap();
+            // Without durations, which count in the score's divisions.
+            measure[measure.find("<note>").unwrap()..]
+                .lines()
+                .filter(|l| !l.contains("<duration>"))
+                .collect()
+        };
+        let after = xml(&session.score());
+        assert_eq!(notes(&after, 4), notes(&after, 1));
+        assert_ne!(notes(&before, 4), notes(&before, 1));
+        assert_eq!(notes(&after, 2), notes(&before, 2));
+        // Done once, there's nothing left to link.
+        assert_eq!(session.link_lookalikes(), 0);
+    }
+
+    #[test]
+    fn bars_read_differently_are_left_alone() {
+        let other = Some([(1, 2), (1, 4), (1, 8), (1, 8)]);
+        let pages = bars_read(&[(RIFF, None), (RIFF, other), (RIFF, SHORT)]);
+        let mut session = Session::from_pages(&pages);
+        assert_eq!(session.link_lookalikes(), 0);
+    }
+
+    #[test]
+    fn a_rhythm_read_surely_is_not_overruled_for_an_unsure_barline() {
+        // Bar 3's rhythm differs, read surely; only its barline is unsure.
+        let other = Some([(1, 2), (1, 4), (1, 8), (1, 8)]);
+        let mut pages = bars_read(&[(RIFF, None), (RIFF, None), (RIFF, other)]);
+        pages[0].systems[0].staves[0].measures[2].uncertain = true;
+        let mut session = Session::from_pages(&pages);
+        assert_eq!(session.link_lookalikes(), 0);
+    }
+
+    #[test]
+    fn bars_read_the_same_but_unsure_follow_the_first() {
+        let pages = bars_read(&[(RIFF, SHORT), ([1, 1, 1, 1], None), (RIFF, SHORT)]);
+        let mut session = Session::from_pages(&pages);
+        assert_eq!(session.link_lookalikes(), 1);
+        assert_eq!(session.parts[0].measures[2].same_as, Some(0));
+        // Unsure through bar 1, until bar 1 is checked.
+        assert_eq!(session.flagged(), vec![(0, 0), (0, 2)]);
+        session.choose(0, 0, 0).unwrap();
+        assert!(session.flagged().is_empty());
+    }
+
+    #[test]
+    fn a_bar_unlinked_stays_apart() {
+        let pages = bars_read(&[(RIFF, None), (RIFF, None), (RIFF, SHORT)]);
+        let mut session = Session::from_pages(&pages);
+        assert_eq!(session.link_lookalikes(), 2);
+        session.unlink(0, 2).unwrap();
+        assert_eq!(session.link_lookalikes(), 0);
+        assert_eq!(session.flagged(), vec![(0, 2)]);
+
+        // Also once the session is built again (after a bar correction).
+        let mut again = Session::from_pages(&pages);
+        again.keep_choices(&session);
+        assert_eq!(again.link_lookalikes(), 1);
+        assert_eq!(again.parts[0].measures[2].same_as, None);
+    }
+
+    #[test]
+    fn some_links_cant_be_made() {
+        let mut pages = bars_of(&[[0, 2, 4, 2], [0, 2, 4, 2], [0, 2, 4, 2]]);
+        pages[0].systems[0].staves[0].measures[2].time = Some((3, 4));
+        let mut session = Session::from_pages(&pages);
+        let reason = |r: Result<(), ChoiceError>| match r {
+            Err(ChoiceError::Unlinkable { reason, .. }) => reason,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(reason(session.link(0, 2, 0)), "they aren't as long");
+        session.link(0, 1, 0).unwrap();
+        assert_eq!(
+            reason(session.link(0, 0, 1)),
+            "that one is the same as this one"
+        );
+        assert_eq!(
+            reason(session.link(0, 0, 0)),
+            "that one is the same as this one"
+        );
+        assert_eq!(
+            session.link(0, 5, 0),
+            Err(ChoiceError::NoMeasure {
+                part: 0,
+                measure: 5
+            })
+        );
+
+        // A link loaded from a file that goes nowhere is no link.
+        session.parts[0].measures[0].same_as = Some(9);
+        assert_eq!(session.parts[0].source(0), 0);
+        xml(&session.score());
     }
 
     #[test]
@@ -1169,12 +1915,19 @@ mod tests {
         ) {
             let mut session = Session::from_pages(&pages);
             let default_count = session.score().measure_count();
+            session.link_lookalikes();
             let mut i = 0;
             for p in 0..session.parts.len() {
                 for m in 0..session.parts[p].measures.len() {
                     let n = session.parts[p].measures[m].readings.len();
-                    prop_assert!((1..=READINGS).contains(&n));
+                    // The recognized readings and an empty bar.
+                    prop_assert!((1..=READINGS + 1).contains(&n));
                     let _ = session.choose(p, m, picks[i % picks.len()] % n);
+                    // And some play the same as another measure.
+                    if picks[(i + 1) % picks.len()] == 0 {
+                        let to = picks[(i + 2) % picks.len()] * 7 % session.parts[p].measures.len();
+                        let _ = session.link(p, m, to);
+                    }
                     i += 1;
                 }
             }

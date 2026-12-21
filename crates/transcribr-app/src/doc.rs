@@ -7,10 +7,16 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use transcribr_pipeline::{Instrument, RecognizedPage};
-use transcribr_sanitize::{ChoiceError, Session};
+use transcribr_sanitize::{ChoiceError, RawPage, Reading, Session, Structure};
 
 pub struct Doc {
     pub inputs: Vec<PathBuf>,
+    /// What recognition read, which the session is built from.
+    raw: Vec<RawPage>,
+    /// The bars, as recognized or as last corrected.
+    structure: Structure,
+    /// The bars have been checked: the session is built from them.
+    bars_checked: bool,
     pub session: Session,
     /// Each page as PNG: the scan, straightened as recognition
     /// straightened it, so the measure boxes fit it.
@@ -35,6 +41,8 @@ pub struct Opened {
     pub pages: Vec<PageSize>,
     pub session: Session,
     pub flagged: Vec<(usize, usize)>,
+    pub structure: Structure,
+    pub bars_checked: bool,
     /// Instruments to choose from, for a single-part sheet (empty for a
     /// full score, whose parts aren't named yet).
     pub instruments: Vec<&'static str>,
@@ -42,7 +50,10 @@ pub struct Opened {
 
 impl Doc {
     pub fn new(inputs: Vec<PathBuf>, recognized: &[RecognizedPage]) -> Doc {
-        let mut session = transcribr_pipeline::session(recognized);
+        let raw: Vec<RawPage> = recognized.iter().map(|p| p.layout.to_raw_page()).collect();
+        let structure = Structure::of(&raw);
+        let mut session = Session::from_pages(&raw);
+        session.link_lookalikes();
         session.instrument =
             transcribr_pipeline::guess_instrument(&session, &inputs).map(|i| i.name.to_string());
         let pages = recognized.iter().map(|p| png(&p.display)).collect();
@@ -55,6 +66,9 @@ impl Doc {
             .collect();
         Doc {
             inputs,
+            raw,
+            structure,
+            bars_checked: false,
             session,
             pages,
             sizes,
@@ -69,6 +83,8 @@ impl Doc {
             pages: self.sizes.clone(),
             session: self.session.clone(),
             flagged: self.session.flagged(),
+            structure: self.structure.clone(),
+            bars_checked: self.bars_checked,
             instruments: if self.session.parts.len() == 1 {
                 transcribr_pipeline::instrument::names().collect()
             } else {
@@ -94,6 +110,30 @@ impl Doc {
     ) -> Result<Vec<(usize, usize)>, ChoiceError> {
         self.session.choose(part, measure, reading)?;
         Ok(self.session.flagged())
+    }
+
+    /// Rebuilds the session from the bars as checked, keeping the
+    /// choices made in measures that haven't changed.
+    pub fn set_structure(&mut self, structure: Structure) {
+        let mut session = Session::from_pages(&structure.apply(&self.raw));
+        session.keep_choices(&self.session);
+        session.link_lookalikes();
+        session.instrument = self.session.instrument.take();
+        self.session = session;
+        self.structure = structure;
+        self.bars_checked = true;
+    }
+
+    /// Takes a reading written by hand; returns its index and the
+    /// measures still flagged.
+    pub fn edit(
+        &mut self,
+        part: usize,
+        measure: usize,
+        reading: Reading,
+    ) -> Result<(usize, Vec<(usize, usize)>), ChoiceError> {
+        let index = transcribr_pipeline::edit(&mut self.session, part, measure, reading)?;
+        Ok((index, self.session.flagged()))
     }
 
     /// Sets what the part is played on (`None`: unnamed, concert pitch).
@@ -159,6 +199,21 @@ mod tests {
         assert!(mxl.bytes.starts_with(b"PK"));
         // The session must reach the window as JSON.
         assert!(serde_json::to_string(&opened).is_ok());
+    }
+
+    #[test]
+    fn checked_bars_rebuild_the_session() {
+        let mut doc = Doc::new(
+            vec![PathBuf::from("/x/All of Me - Tenor Saxophone.pdf")],
+            &[blank_page()],
+        );
+        assert!(!doc.opened().bars_checked);
+        let structure = doc.opened().structure;
+        doc.set_structure(structure.clone());
+        let opened = doc.opened();
+        assert!(opened.bars_checked);
+        assert_eq!(opened.structure, structure);
+        assert_eq!(doc.session.instrument.as_deref(), Some("Tenor Saxophone"));
     }
 
     #[test]

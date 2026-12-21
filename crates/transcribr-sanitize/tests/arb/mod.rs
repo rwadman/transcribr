@@ -70,6 +70,7 @@ pub fn arb_event() -> impl Strategy<Value = RawEvent> {
             durations,
             voice,
             tuplet,
+            x: 0,
         })
 }
 
@@ -178,6 +179,7 @@ pub fn arb_measure() -> impl Strategy<Value = RawMeasure> {
                             at,
                         })
                         .collect(),
+                    ..RawMeasure::default()
                 }
             },
         )

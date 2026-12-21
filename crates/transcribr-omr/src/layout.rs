@@ -169,6 +169,7 @@ impl PageLayout {
                                         m,
                                     ),
                                     events: events.into_iter().map(|(_, e)| e).collect(),
+                                    unread: false,
                                 }
                             })
                             .collect(),
@@ -255,6 +256,7 @@ fn in_parts(staves: Vec<RawStaff>, parts: &[usize], count: usize) -> Vec<RawStaf
                             durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
                             voice: None,
                             tuplet: None,
+                            x: 0,
                         }],
                         ..RawMeasure::default()
                     })
@@ -282,7 +284,7 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
             let (left, right) = staff_extent(binary, &staff);
             let mut barlines = find_barlines(&without_lines, &staff, left, right);
             if let Some(found) = found {
-                barlines = learned::with_barlines(barlines, &staff, found, left);
+                barlines = learned::with_barlines(barlines, &staff, found, left, right);
             }
             StaffLayout {
                 staff,

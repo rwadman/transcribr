@@ -14,6 +14,7 @@ mod chords;
 mod legacy;
 mod music;
 mod session;
+mod structure;
 
 pub use chords::parse as parse_chord;
 pub use music::{
@@ -21,10 +22,11 @@ pub use music::{
     RawEventKind, RawHead, Ties,
 };
 pub use session::{
-    Attributes, Bounds, Choice, ChoiceError, Flag, Fraction, Location, Reading, ReadingEvent,
-    ReadingVoice, Session, SessionClef, SessionMeasure, SessionPart, SessionPitch, SignName,
-    StepName, TupletSpan, READINGS,
+    Attributes, Bounds, Choice, ChoiceError, Flag, Fraction, Location, Reading, ReadingError,
+    ReadingEvent, ReadingVoice, Session, SessionClef, SessionMeasure, SessionPart, SessionPitch,
+    SignName, StepName, TupletSpan, READINGS,
 };
+pub use structure::{Bar, Structure, SystemBars};
 
 use transcribr_ir::{Clef, ClefSign, Measure, Pitch, Score, SpanRegistry, Time};
 
@@ -174,6 +176,9 @@ pub struct RawMeasure {
     pub uncertain: bool,
     /// The recognizer wasn't sure of the multi-bar rest's count.
     pub count_uncertain: bool,
+    /// Recognition didn't read it at all: it's in a line it missed,
+    /// drawn in by hand.
+    pub unread: bool,
     /// Where the measure is on its page, if known.
     pub bounds: Option<Bounds>,
     pub clef: Option<RawClef>,
@@ -431,6 +436,7 @@ mod tests {
                 durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
                 voice: None,
                 tuplet: None,
+                x: 0,
             }],
             ..Default::default()
         };
@@ -511,6 +517,7 @@ mod tests {
             durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
             voice: None,
             tuplet: None,
+            x: 0,
         };
         // F#4 tied over two barlines to F4 heads drawn without a sharp.
         let measures = vec![
@@ -557,6 +564,7 @@ mod tests {
                     durations: vec![(transcribr_ir::Rational::QUARTER, 0.0)],
                     voice: None,
                     tuplet: None,
+                    x: 0,
                 })
                 .collect(),
             ..Default::default()
