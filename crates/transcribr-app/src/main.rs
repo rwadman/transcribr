@@ -134,17 +134,33 @@ fn choose(
     })
 }
 
-/// One measure as a reading would write it, as MusicXML, for showing it
-/// as notation.
+/// A measure to draw as notation: see [`transcribr_pipeline::Snippet`].
+#[derive(Serialize)]
+struct Snippet {
+    musicxml: String,
+    measure: usize,
+}
+
+impl From<transcribr_pipeline::Snippet> for Snippet {
+    fn from(s: transcribr_pipeline::Snippet) -> Snippet {
+        Snippet {
+            musicxml: s.musicxml,
+            measure: s.measure,
+        }
+    }
+}
+
+/// One measure as a reading would write it, for showing it as notation.
 #[tauri::command]
 fn reading_musicxml(
     state: State<'_, AppState>,
     part: usize,
     measure: usize,
     reading: usize,
-) -> Result<String, String> {
+) -> Result<Snippet, String> {
     state.with_doc(|doc| {
         transcribr_pipeline::reading_musicxml(&doc.session, part, measure, reading)
+            .map(Snippet::from)
             .ok_or_else(|| "no such reading".to_string())
     })
 }
@@ -180,14 +196,9 @@ fn draft_musicxml(
     part: usize,
     measure: usize,
     reading: Reading,
-) -> Result<String, EditError> {
+) -> Result<Snippet, EditError> {
     state.with_doc(|doc| {
-        Ok(transcribr_pipeline::draft_musicxml(
-            &doc.session,
-            part,
-            measure,
-            &reading,
-        )?)
+        Ok(transcribr_pipeline::draft_musicxml(&doc.session, part, measure, &reading)?.into())
     })
 }
 

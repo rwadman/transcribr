@@ -12,7 +12,10 @@ use transcribr_detector::Detector;
 use transcribr_ir::Score;
 use transcribr_omr::learned::Found;
 use transcribr_omr::PageLayout;
-use transcribr_sanitize::{Attributes, ChoiceError, Reading, ReadingError, Session};
+use transcribr_sanitize::{
+    Attributes, ChoiceError, Fraction, Reading, ReadingError, ReadingEvent, ReadingVoice, Session,
+    SessionPitch,
+};
 
 pub use instrument::Instrument;
 
@@ -237,31 +240,40 @@ pub fn is_mxl(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("mxl"))
 }
 
-/// One measure of `part` as reading `reading` would write it, as a
-/// verified one-measure MusicXML score with the clef, key and time in
-/// force there, for showing the reading as notation. `None` if there is
-/// no such measure or reading.
+/// A measure to show as notation: a verified MusicXML score with the
+/// clef, key and time in force there. Around the measure are the ones
+/// that ties lead in from and out to, if any, so that those ties, and an
+/// accidental one carries in, are written as they will be in the score.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snippet {
+    pub musicxml: String,
+    /// Which of the score's measures it is, counting from 1.
+    pub measure: usize,
+}
+
+/// One measure of `part` as reading `reading` would write it, for
+/// showing the reading as notation. `None` if there is no such measure or
+/// reading.
 pub fn reading_musicxml(
     session: &Session,
     part: usize,
     measure: usize,
     reading: usize,
-) -> Option<String> {
+) -> Option<Snippet> {
     let m = session.parts.get(part)?.measures.get(measure)?;
-    let reading = m.readings.get(reading)?.clone();
-    Some(snippet(session, part, measure, reading, false).musicxml)
+    let reading = m.readings.get(reading)?;
+    Some(snippet(session, part, measure, reading).0)
 }
 
 /// [`reading_musicxml`] for a reading written by hand, which isn't in
 /// the session yet: an error if it doesn't fit the measure or can't be
-/// written. A tie into it from the measure before is shown by writing
-/// that measure first.
+/// written.
 pub fn draft_musicxml(
     session: &Session,
     part: usize,
     measure: usize,
     reading: &Reading,
-) -> Result<String, ChoiceError> {
+) -> Result<Snippet, ChoiceError> {
     let m = session
         .parts
         .get(part)
@@ -275,11 +287,11 @@ pub fn draft_musicxml(
         error,
     };
     m.check(reading).map_err(invalid)?;
-    let written = snippet(session, part, measure, reading.clone(), true);
-    if written.fell_back_to_skeleton {
+    let (snippet, fell_back_to_skeleton) = snippet(session, part, measure, reading);
+    if fell_back_to_skeleton {
         return Err(invalid(ReadingError::Unwritable));
     }
-    Ok(written.musicxml)
+    Ok(snippet)
 }
 
 /// [`Session::edit`], once [`draft_musicxml`] has checked that the
@@ -294,16 +306,13 @@ pub fn edit(
     session.edit(part, measure, reading)
 }
 
-/// `part`'s measure `measure` (which must exist) alone, as `reading`
-/// would write it. With `tied_in`, a tie from the measure before that
-/// lands in it is shown too, by writing that measure first.
-fn snippet(
-    session: &Session,
-    part: usize,
-    measure: usize,
-    reading: Reading,
-    tied_in: bool,
-) -> transcribr_musicxml::Verified {
+/// How many measures back a chain of ties is followed for the accidental
+/// it carries.
+const LONGEST_CHAIN: usize = 8;
+
+/// `part`'s measure `measure` (which must exist) as `reading` would write
+/// it, and whether it couldn't be written, leaving a blank one.
+fn snippet(session: &Session, part: usize, measure: usize, reading: &Reading) -> (Snippet, bool) {
     let source = &session.parts[part];
     let in_force = |at: usize| {
         let mut a = Attributes::default();
@@ -328,42 +337,124 @@ fn snippet(
         one.reviewed = true;
         one
     };
-    let score = |measures| {
-        Session {
+    let write = |measures| {
+        let score = Session {
             parts: vec![transcribr_sanitize::SessionPart {
                 name: String::new(),
                 measures,
             }],
             instrument: None,
         }
-        .score()
+        .score();
+        transcribr_musicxml::write_verified(&score)
     };
-    if tied_in && measure > 0 {
-        let before = alone(
-            measure - 1,
-            source.reading(measure - 1).clone(),
-            in_force(measure - 1),
-        );
-        let this = alone(
-            measure,
-            reading.clone(),
-            source.measures[measure].attributes,
-        );
-        let both = score(vec![before, this]);
-        let lands = both.parts()[0].measures()[1].voices().iter().any(|v| {
-            v.events().first().is_some_and(|e| match e {
-                transcribr_ir::Event::Chord { notes, .. } => {
-                    notes.iter().any(|h| h.tie_stop.is_some())
-                }
-                transcribr_ir::Event::Rest { .. } => false,
-            })
-        });
-        let written = transcribr_musicxml::write_verified(&both);
-        if lands && !written.fell_back_to_skeleton {
-            return written;
+
+    // The measures before, as far back as ties lead on into this one.
+    let mut first = measure;
+    while first > 0
+        && measure - first < LONGEST_CHAIN
+        && ties_on(source.reading(first - 1))
+        && (first == measure || held_through(source.reading(first)))
+    {
+        first -= 1;
+    }
+    let after = tied_to(reading, source.measures[measure].length);
+    if first < measure || after.is_some() {
+        let mut measures: Vec<_> = (first..measure)
+            .map(|at| alone(at, source.reading(at).clone(), in_force(at)))
+            .collect();
+        measures.push(alone(measure, reading.clone(), in_force(measure)));
+        if let Some(after) = after {
+            let mut next = alone(measure, after, Attributes::default());
+            next.chords.clear();
+            next.markings.clear();
+            next.structure = Default::default();
+            measures.push(next);
+        }
+        let written = write(measures);
+        if !written.fell_back_to_skeleton {
+            let snippet = Snippet {
+                musicxml: written.musicxml,
+                measure: measure - first + 1,
+            };
+            return (snippet, false);
         }
     }
-    transcribr_musicxml::write_verified(&score(vec![alone(measure, reading, in_force(measure))]))
+    let written = write(vec![alone(measure, reading.clone(), in_force(measure))]);
+    let snippet = Snippet {
+        musicxml: written.musicxml,
+        measure: 1,
+    };
+    (snippet, written.fell_back_to_skeleton)
+}
+
+/// The notes a voice's last event ties on to the next measure.
+fn tied_out(voice: &ReadingVoice) -> &[SessionPitch] {
+    match voice.events.last() {
+        Some(ReadingEvent::Notes { tied, .. }) => tied,
+        _ => &[],
+    }
+}
+
+fn ties_on(reading: &Reading) -> bool {
+    reading.voices.iter().any(|v| !tied_out(v).is_empty())
+}
+
+/// Whether a voice is one note through the measure, tied on: a tie into
+/// it may carry an accidental further.
+fn held_through(reading: &Reading) -> bool {
+    let mut voices = reading.voices.iter();
+    voices.any(|v| v.events.len() == 1 && !tied_out(v).is_empty())
+}
+
+/// A measure of `length` starting with the notes `reading` ties on to,
+/// for its ties to lead to whatever the next measure was read as (it may
+/// not be right yet). `None` if it ties nothing on.
+fn tied_to(reading: &Reading, length: Fraction) -> Option<Reading> {
+    if !ties_on(reading) {
+        return None;
+    }
+    // The length in plain note values, longest first.
+    let mut values = Vec::new();
+    let mut left = length;
+    for k in 0..=6 {
+        let den = 1i64 << k;
+        while left.num * den >= left.den {
+            values.push(Fraction { num: 1, den });
+            left = Fraction {
+                num: left.num * den - left.den,
+                den: left.den * den,
+            };
+        }
+    }
+    let voices = reading
+        .voices
+        .iter()
+        .map(|voice| {
+            let tied = tied_out(voice);
+            let events = values.iter().enumerate().map(|(i, &duration)| {
+                if i > 0 || tied.is_empty() {
+                    return ReadingEvent::Rest { duration };
+                }
+                ReadingEvent::Notes {
+                    duration,
+                    pitches: tied.to_vec(),
+                    tied: Vec::new(),
+                    slash: false,
+                    cross: false,
+                }
+            });
+            ReadingVoice {
+                events: events.collect(),
+                tuplets: Vec::new(),
+            }
+        })
+        .collect();
+    Some(Reading {
+        voices,
+        flags: Vec::new(),
+        ..reading.clone()
+    })
 }
 
 #[cfg(test)]
@@ -441,11 +532,22 @@ mod tests {
         assert!(!session.flagged().is_empty());
         for (p, part) in session.parts.iter().enumerate() {
             for (m, measure) in part.measures.iter().enumerate() {
-                for r in 0..measure.readings.len() {
-                    let xml = reading_musicxml(&session, p, m, r).unwrap();
+                for (r, reading) in measure.readings.iter().enumerate() {
+                    let Snippet {
+                        musicxml: xml,
+                        measure: shown,
+                    } = reading_musicxml(&session, p, m, r).unwrap();
                     let at = format!("part {p} measure {m} reading {r}");
                     assert!(transcribr_musicxml::check_musicxml(&xml).is_ok(), "{at}");
-                    assert_eq!(xml.matches("<measure ").count(), 1, "{at}");
+                    // With its neighbours where ties cross the barlines.
+                    let count = xml.matches("<measure ").count();
+                    let empty = reading.voices.is_empty();
+                    let expected = match m {
+                        0 if !empty => (2, 1),
+                        1 => (2, 2),
+                        _ => (1, 1),
+                    };
+                    assert_eq!((count, shown), expected, "{at}");
                     assert!(xml.contains("<clef>") && xml.contains("<time>"), "{at}");
                     assert!(!xml.contains(">?</words>"), "{at}: shown unflagged");
                 }
@@ -457,7 +559,6 @@ mod tests {
 
     #[test]
     fn a_reading_that_cant_be_written_is_refused() {
-        use transcribr_sanitize::{Fraction, ReadingEvent};
         let mut session = Session::from_pages(&[page()]);
         let before = session.clone();
         let mut reading = session.parts[0].measures[0].readings[0].clone();
@@ -485,16 +586,15 @@ mod tests {
         assert_eq!(session, before);
 
         reading.voices[0].events = vec![note(1, 2), note(3, 8), note(1, 8)];
-        let xml = draft_musicxml(&session, 0, 0, &reading).unwrap();
-        assert!(xml.contains("<dot/>"), "{xml}");
+        let shown = draft_musicxml(&session, 0, 0, &reading).unwrap();
+        assert!(shown.musicxml.contains("<dot/>"), "{}", shown.musicxml);
         let index = edit(&mut session, 0, 0, reading).unwrap();
-        assert_eq!(reading_musicxml(&session, 0, 0, index).unwrap(), xml);
+        assert_eq!(reading_musicxml(&session, 0, 0, index).unwrap(), shown);
         assert!(!session.flagged().contains(&(0, 0)));
     }
 
     #[test]
     fn a_voice_can_be_added_or_removed_by_hand() {
-        use transcribr_sanitize::{Fraction, ReadingEvent, ReadingVoice};
         let mut session = Session::from_pages(&[page()]);
         let mut reading = session.parts[0].measures[0].readings[0].clone();
         assert_eq!(reading.voices.len(), 1);
@@ -505,7 +605,7 @@ mod tests {
             }],
             tuplets: Vec::new(),
         });
-        let xml = draft_musicxml(&session, 0, 0, &reading).unwrap();
+        let xml = draft_musicxml(&session, 0, 0, &reading).unwrap().musicxml;
         assert!(xml.contains("<backup>"), "{xml}");
         assert!(xml.contains("<voice>2</voice>"), "{xml}");
         let index = edit(&mut session, 0, 0, reading.clone()).unwrap();
@@ -514,14 +614,27 @@ mod tests {
         // And taken away again.
         reading.voices.remove(0);
         let index = edit(&mut session, 0, 0, reading).unwrap();
-        let xml = reading_musicxml(&session, 0, 0, index).unwrap();
+        let xml = reading_musicxml(&session, 0, 0, index).unwrap().musicxml;
         assert!(!xml.contains("<voice>2</voice>"), "{xml}");
     }
 
+    /// The part of a snippet that is the measure it shows.
+    fn shown(snippet: &Snippet) -> &str {
+        let xml = &snippet.musicxml;
+        let measure = xml.split("<measure ").nth(snippet.measure).unwrap();
+        measure.split("</measure>").next().unwrap()
+    }
+
     #[test]
-    fn a_draft_shows_a_tie_into_it_with_the_measure_before() {
-        use transcribr_sanitize::{Fraction, ReadingEvent};
+    fn ties_across_the_barlines_are_shown() {
         let session = Session::from_pages(&[page()]);
+        // Tied on from the first measure, though the second doesn't start
+        // with that note as read.
+        let first = reading_musicxml(&session, 0, 0, 0).unwrap();
+        let xml = shown(&first);
+        assert_eq!(xml.matches(r#"<tied type="start"/>"#).count(), 1, "{xml}");
+
+        // Into the second, once it does.
         let Some(ReadingEvent::Notes { pitches, tied, .. }) =
             session.parts[0].reading(0).voices[0].events.last().cloned()
         else {
@@ -538,20 +651,59 @@ mod tests {
         let mut reading = session.parts[0].measures[1].readings[0].clone();
         reading.voices[0].events = vec![half(pitches.clone()), half(pitches)];
         reading.voices[0].tuplets.clear();
-        let xml = draft_musicxml(&session, 0, 1, &reading).unwrap();
-        assert_eq!(xml.matches("<measure ").count(), 2, "{xml}");
-        assert!(xml.contains(r#"<tied type="stop"/>"#), "{xml}");
+        let draft = draft_musicxml(&session, 0, 1, &reading).unwrap();
+        let xml = shown(&draft);
+        assert_eq!(xml.matches(r#"<tied type="stop"/>"#).count(), 1, "{xml}");
+        assert!(!xml.contains(r#"<tied type="start"/>"#), "{xml}");
+    }
 
-        // Where nothing is tied in, the measure alone.
-        let reading = session.parts[0].measures[2].readings[0].clone();
-        let xml = draft_musicxml(&session, 0, 2, &reading).unwrap();
-        assert_eq!(xml.matches("<measure ").count(), 1, "{xml}");
+    #[test]
+    fn an_accidental_tied_in_is_shown_as_it_will_be_written() {
+        // An F natural held through a whole measure into the next, where
+        // F is sharp by the key: only that tie says it's natural there.
+        let held = |tied, accidental| RawEvent {
+            kind: RawEventKind::Notes(vec![RawHead {
+                tied,
+                accidental,
+                ..RawHead::plain(1)
+            }]),
+            ..note(1, (1, 1), false)
+        };
+        let measure = |event| RawMeasure {
+            events: vec![event],
+            ..RawMeasure::default()
+        };
+        let start = RawMeasure {
+            clef: Some(transcribr_sanitize::RawClef::Treble),
+            key: Some(1),
+            time: Some((4, 4)),
+            ..measure(held(true, Some(0)))
+        };
+        let measures = vec![start, measure(held(true, None)), measure(held(false, None))];
+        let session = Session::from_pages(&[RawPage {
+            systems: vec![RawSystem {
+                staves: vec![RawStaff { measures }],
+            }],
+        }]);
+        for (m, sharp, natural) in [(0, 0, 1), (1, 0, 0), (2, 0, 0)] {
+            let snippet = reading_musicxml(&session, 0, m, 0).unwrap();
+            let xml = shown(&snippet);
+            let count = |text| xml.matches(text).count();
+            assert_eq!(count("<alter>1</alter>"), sharp, "measure {m}: {xml}");
+            assert_eq!(count(">natural<"), natural, "measure {m}: {xml}");
+            assert_eq!(count(r#"<tied type="stop"/>"#), usize::from(m > 0), "{xml}");
+            assert_eq!(
+                count(r#"<tied type="start"/>"#),
+                usize::from(m < 2),
+                "{xml}"
+            );
+        }
     }
 
     #[test]
     fn snippets_carry_the_time_in_force() {
         let session = Session::from_pages(&[page()]);
-        let xml = reading_musicxml(&session, 0, 3, 0).unwrap();
+        let xml = reading_musicxml(&session, 0, 3, 0).unwrap().musicxml;
         assert!(xml.contains("<beats>3</beats>"), "{xml}");
         assert!(xml.contains("<fifths>-2</fifths>"), "{xml}");
     }

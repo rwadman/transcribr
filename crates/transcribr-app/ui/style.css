@@ -1,3 +1,5 @@
+/* Colours mean one thing each: orange, to check; green, checked; blue,
+   selected (and, on the page, what relates to the selected bar). */
 :root {
   --bg: #f4f2ee;
   --surface: #ffffff;
@@ -12,8 +14,8 @@
   --done: #2f8f5b;
   --done-fill: rgba(47, 143, 91, 0.12);
   --current: #2f6fe0;
-  --same: #8b5cf6;
-  --same-fill: rgba(139, 92, 246, 0.12);
+  --current-fill: rgba(47, 111, 224, 0.12);
+  --edge: rgba(90, 96, 112, 0.35);
   --shadow: 0 1px 2px rgba(20, 24, 40, 0.06), 0 4px 16px rgba(20, 24, 40, 0.06);
   color-scheme: light dark;
 }
@@ -31,6 +33,7 @@
     --flag-fill: rgba(232, 118, 63, 0.24);
     --done-fill: rgba(47, 143, 91, 0.22);
     --current: #6f9cff;
+    --current-fill: rgba(111, 156, 255, 0.18);
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.3);
   }
 }
@@ -245,9 +248,42 @@ main {
   min-height: 0;
 }
 
-.pages {
+.sheet {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* What the highlights on the page mean. */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 18px;
+  padding: 7px 24px;
+  min-height: 32px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.swatch {
+  width: 18px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1.5px solid transparent;
+}
+
+.pages {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   padding: 24px;
   display: flex;
@@ -288,23 +324,62 @@ main {
   border: 1.5px solid transparent;
 }
 
+/* A bar's fill: how far it is. */
+.box.flagged,
+.swatch.flagged {
+  background: rgba(232, 118, 63, 0.2);
+  border-color: #e8763f;
+}
+
+.box.reviewed,
+.swatch.reviewed {
+  background: rgba(47, 143, 91, 0.14);
+}
+
+/* Its outline: the selected bar, and those related to it. The page is
+   white in dark mode too, so these don't change with it. */
+.box.linked,
+.swatch.linked {
+  border: 2px solid #6b9bee;
+}
+
+.box.lookalike,
+.swatch.lookalike {
+  border: 2px dashed #6b9bee;
+}
+
 .box:hover {
-  border-color: rgba(47, 111, 224, 0.5);
+  border-color: #2f6fe0;
 }
 
-.box.flagged {
-  background: var(--flag-fill);
-  border-color: var(--flag);
-}
-
-.box.reviewed {
-  background: var(--done-fill);
-  border-color: rgba(47, 143, 91, 0.6);
+.box.current,
+.swatch.current {
+  border: 3px solid #2f6fe0;
 }
 
 .box.current {
-  border: 2.5px solid var(--current);
   box-shadow: 0 0 0 3px rgba(47, 111, 224, 0.25);
+}
+
+/* Pointed at in the panel. */
+.box.hovered {
+  border: 2px solid #2f6fe0;
+  background: rgba(47, 111, 224, 0.22);
+}
+
+/* How a bar relates to the selected one. */
+.box .relation {
+  position: absolute;
+  top: -2px;
+  right: 2px;
+  transform: translateY(-100%);
+  font: 600 10px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  color: #2f6fe0;
+  background: #fff;
+  border-radius: 3px;
+  padding: 0 3px;
+  pointer-events: none;
+  white-space: nowrap;
 }
 
 .panel {
@@ -359,6 +434,12 @@ main {
 }
 
 .reasons li.ok {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--muted);
+}
+
+.reasons li.done {
   background: var(--done-fill);
 }
 
@@ -450,8 +531,8 @@ main {
 /* The bars step */
 
 /* Bars sit side by side: a faint edge shows where each one ends. */
-.bar-box {
-  border-color: rgba(47, 111, 224, 0.22);
+.bar-box:not(.flagged, .current, :hover) {
+  border-color: var(--edge);
 }
 
 .bar-box.splitting {
@@ -526,6 +607,53 @@ main {
     linear-gradient(to right, transparent 5px, currentColor 5px 6.5px, transparent 6.5px 8.5px, currentColor 8.5px 12px);
 }
 
+/* A line's top or bottom, to drag up or down. */
+.line-handle {
+  position: absolute;
+  height: 10px;
+  transform: translateY(-50%);
+  cursor: ns-resize;
+  z-index: 1;
+}
+
+.line-handle::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 0;
+  right: 0;
+  height: 4px;
+  border-radius: 2px;
+}
+
+.line-handle::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  /* Clear of the bar numbers, at the bars' left ends. */
+  right: 14px;
+  width: 24px;
+  height: 6px;
+  box-sizing: border-box;
+  border-radius: 3px;
+  background: #fff;
+  border: 1.5px solid #8a8f9c;
+}
+
+.line-handle:hover::before {
+  background: rgba(47, 111, 224, 0.5);
+}
+
+.line-handle:hover::after {
+  background: #2f6fe0;
+  border-color: #2f6fe0;
+}
+
+.dragging-line,
+.dragging-line * {
+  cursor: ns-resize !important;
+}
+
 /* A barline's handle: a strip over it to drag it sideways. */
 .barline-handle {
   position: absolute;
@@ -559,14 +687,13 @@ main {
   height: 8px;
   box-sizing: border-box;
   border-radius: 50%;
-  background: var(--surface);
-  border: 1.5px solid var(--current);
-  opacity: 0.6;
+  background: #fff;
+  border: 1.5px solid #8a8f9c;
 }
 
 .barline-handle:hover::before {
-  opacity: 1;
-  background: var(--current);
+  background: #2f6fe0;
+  border-color: #2f6fe0;
 }
 
 /* While dragging, the pointer stays a resize arrow everywhere. */
@@ -581,7 +708,8 @@ main {
 }
 
 .pages.drawing .box,
-.pages.drawing .barline-handle {
+.pages.drawing .barline-handle,
+.pages.drawing .line-handle {
   pointer-events: none;
 }
 
@@ -705,8 +833,8 @@ main {
 
 .segmented button.on,
 #bar-split.on {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
+  border-color: var(--current);
+  box-shadow: inset 0 0 0 1px var(--current);
 }
 
 .bar-actions {
@@ -728,56 +856,6 @@ main {
 }
 
 /* Bars that are the same */
-
-.box.linked {
-  background: var(--done-fill);
-  border-color: rgba(47, 143, 91, 0.6);
-  border-style: dashed;
-}
-
-.box.linked::after {
-  content: attr(data-same);
-  position: absolute;
-  top: 2px;
-  right: 3px;
-  font: 600 10px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-  color: var(--done);
-  background: var(--surface);
-  border-radius: 3px;
-  padding: 0 3px;
-}
-
-/* Linked automatically: dotted rather than dashed. */
-.box.linked.auto {
-  border-style: dotted;
-}
-
-/* The bars that look like the current one; stronger while hovered (on
-   the page, or as a chip in the panel). */
-.box.lookalike {
-  border: 2px dashed var(--same);
-  background: var(--same-fill);
-}
-
-.box.lookalike:hover,
-.box.hovered {
-  border: 2.5px solid var(--same);
-  background: rgba(139, 92, 246, 0.24);
-  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.35);
-}
-
-/* While a bar is selected, the bars related to it are numbered. */
-.box.linked .bar-number {
-  color: var(--done);
-}
-
-.box.lookalike .bar-number {
-  color: var(--same);
-}
-
-.chip-link.auto {
-  border-style: dotted;
-}
 
 .pages.picking .box {
   cursor: copy;
@@ -808,7 +886,7 @@ main {
 }
 
 .same-note {
-  color: var(--done);
+  color: var(--muted);
   font-size: 12px;
 }
 
@@ -818,15 +896,19 @@ main {
   border-radius: 999px;
 }
 
+/* As these bars are outlined on the page. */
+.chip-link.linked {
+  border: 1.5px solid var(--current);
+}
+
+.chip-link.lookalike {
+  border: 1.5px dashed var(--current);
+}
+
 .chip-link.on {
-  border-color: rgba(47, 143, 91, 0.6);
-  background: var(--done-fill);
+  border-color: var(--current);
+  background: var(--current-fill);
 }
-
-.chip-link.all {
-  border-style: dashed;
-}
-
 
 /* Writing the rhythm by hand */
 
@@ -857,8 +939,8 @@ main {
 
 .voice-tabs button.on,
 .tools button.on {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
+  border-color: var(--current);
+  box-shadow: inset 0 0 0 1px var(--current);
 }
 
 .chips {
@@ -1000,10 +1082,10 @@ main {
   opacity: 0.35;
 }
 
-/* The measure before, shown for the tie into this one: faded, all but
-   the tie. */
-.notation .before > :not(.tie) {
-  opacity: 0.35;
+/* The number of the bar in the score it's drawn from, which means nothing
+   here. */
+.notation .mNum {
+  display: none;
 }
 
 .editor-note {

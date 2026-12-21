@@ -18,6 +18,11 @@ checking the notes. A change holds until the next one; the notes are read
 again with it. After a new key, the bars already checked stay checked, in
 that key. After a new time, those it applies to have to be checked again.
 
+On the page, a bar's fill says how far it is (orange to check, green
+checked) and its blue outline what it has to do with the selected bar:
+solid if it plays the same, dashed if it looks similar. The legend over
+the page names the ones there are.
+
 The app is its own Cargo workspace, so the library crates' CI doesn't
 need a webview. It builds into the main `target/` directory, where
 `transcribr --review sheet.pdf` finds it next to the CLI.
