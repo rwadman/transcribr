@@ -6,15 +6,22 @@
 
 mod doc;
 mod musescore;
+mod project;
+#[cfg(target_os = "macos")]
+mod quit;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use doc::{Doc, Opened};
+use project::Place;
 use serde::Serialize;
 use tauri::ipc::Response;
-use tauri::{AppHandle, Emitter, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, Window, WindowEvent};
+use tauri_plugin_dialog::{
+    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
 use transcribr_sanitize::{ChoiceError, Reading, ReadingError, Structure};
 
 /// File types the app opens.
@@ -25,6 +32,8 @@ struct AppState {
     /// Files given on the command line (`transcribr --review`).
     initial: Vec<PathBuf>,
     doc: Mutex<Option<Doc>>,
+    /// The window has work that isn't saved: ask before closing it.
+    unsaved: AtomicBool,
 }
 
 impl AppState {
@@ -53,11 +62,12 @@ fn initial_files(state: State<'_, AppState>) -> Vec<PathBuf> {
 
 #[tauri::command]
 async fn pick_files(app: AppHandle) -> Option<Vec<PathBuf>> {
+    let types = [INPUT_TYPES, &[project::EXTENSION]].concat();
     let picked = app
         .dialog()
         .file()
-        .set_title("Open sheet music")
-        .add_filter("Sheet music (PDF or image)", INPUT_TYPES)
+        .set_title("Open sheet music or saved work")
+        .add_filter("Sheet music or saved work", &types)
         .blocking_pick_files()?;
     picked.into_iter().map(|p| p.into_path().ok()).collect()
 }
@@ -73,6 +83,12 @@ async fn open_files(
     }
     let inputs = paths.clone();
     let doc = tauri::async_runtime::spawn_blocking(move || {
+        if inputs.iter().any(|p| project::is_project(p)) {
+            return match &inputs[..] {
+                [saved] => project::load(saved),
+                _ => Err("saved work has to be opened on its own".to_string()),
+            };
+        }
         let recognized = transcribr_pipeline::recognize(&inputs, |index, _| {
             let _ = app.emit(
                 "progress",
@@ -277,14 +293,7 @@ struct Exported {
 /// by the file name).
 #[tauri::command]
 async fn export(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Exported>, String> {
-    let (title, folder) = state.with_doc::<_, String>(|doc| {
-        let folder = doc
-            .inputs
-            .first()
-            .and_then(|p| p.parent())
-            .map(PathBuf::from);
-        Ok((doc.title(), folder))
-    })?;
+    let (title, folder) = state.with_doc::<_, String>(|doc| Ok((doc.title(), doc.folder())))?;
     let mut dialog = app
         .dialog()
         .file()
@@ -310,6 +319,138 @@ async fn export(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Exp
             fell_back_to_skeleton: written.fell_back_to_skeleton,
         }))
     })
+}
+
+/// Saves the work so far, to go on with later: where it was saved
+/// before, or where the person says if it hasn't been. `structure` is
+/// the bars as the window has them, perhaps half checked. Returns the
+/// file, or `None` if they changed their mind.
+#[tauri::command]
+async fn save_work(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    structure: Structure,
+    place: Place,
+) -> Result<Option<PathBuf>, String> {
+    let (title, folder, project) =
+        state.with_doc::<_, String>(|doc| Ok((doc.title(), doc.folder(), doc.project.clone())))?;
+    let path = match project {
+        Some(path) => path,
+        None => {
+            let mut dialog = app
+                .dialog()
+                .file()
+                .set_title("Save your work so far")
+                .set_file_name(format!("{title}.{}", project::EXTENSION))
+                .add_filter("transcribr work", &[project::EXTENSION]);
+            if let Some(folder) = folder {
+                dialog = dialog.set_directory(folder);
+            }
+            let Some(path) = dialog.blocking_save_file() else {
+                return Ok(None);
+            };
+            path.into_path().map_err(|e| e.to_string())?
+        }
+    };
+    state.with_doc(|doc| {
+        doc.structure = structure;
+        doc.place = Some(place);
+        let saved = project::save(doc, &path);
+        // If it can't be saved there, the next try asks where.
+        doc.project = saved.is_ok().then(|| path.clone());
+        saved.map(|()| Some(path))
+    })
+}
+
+/// The window says whether it has work that isn't saved. It knows of
+/// changes that haven't come here yet: bars being checked, a bar being
+/// written.
+#[tauri::command]
+fn set_unsaved(state: State<'_, AppState>, unsaved: bool) {
+    state.unsaved.store(unsaved, Ordering::Relaxed);
+}
+
+/// What to do with unsaved work before leaving it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Leave {
+    Save,
+    Discard,
+    Cancel,
+}
+
+const SAVE: &str = "Save";
+const DISCARD: &str = "Don't Save";
+
+impl From<MessageDialogResult> for Leave {
+    fn from(answer: MessageDialogResult) -> Leave {
+        match answer {
+            MessageDialogResult::Yes => Leave::Save,
+            MessageDialogResult::No => Leave::Discard,
+            MessageDialogResult::Custom(label) if label == SAVE => Leave::Save,
+            MessageDialogResult::Custom(label) if label == DISCARD => Leave::Discard,
+            _ => Leave::Cancel,
+        }
+    }
+}
+
+/// Asks what to do with the unsaved work. `writing`: a bar is being
+/// written, which saving leaves out.
+#[tauri::command]
+async fn ask_unsaved(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    writing: bool,
+) -> Result<Leave, String> {
+    let title = state.with_doc::<_, String>(|doc| Ok(doc.title()))?;
+    let mut message = "Your changes will be lost if you don't save them.".to_string();
+    if writing {
+        message +=
+            " The bar you're writing isn't saved either way: to keep it, cancel and use it first.";
+    }
+    let answer = window
+        .dialog()
+        .message(message)
+        .title(format!("Save your progress on “{title}”?"))
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
+            SAVE.into(),
+            DISCARD.into(),
+            "Cancel".into(),
+        ))
+        .parent(&window)
+        .blocking_show_with_result();
+    Ok(answer.into())
+}
+
+/// Closes the window without asking (again).
+#[tauri::command]
+fn close_window(window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    state.unsaved.store(false, Ordering::Relaxed);
+    window.close().map_err(|e| e.to_string())
+}
+
+/// With unsaved work, has the window ask about it (it then calls
+/// [`close_window`]) and returns true: don't close or quit yet.
+fn ask_first(app: &AppHandle) -> bool {
+    if !app.state::<AppState>().unsaved.load(Ordering::Relaxed) {
+        return false;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        // The question is shown on the window, so it has to be seen.
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        let _ = window.emit("closing", ());
+    }
+    true
+}
+
+fn on_window_event(window: &Window, event: &WindowEvent) {
+    if let WindowEvent::CloseRequested { api, .. } = event {
+        if ask_first(window.app_handle()) {
+            api.prevent_close();
+        }
+    }
 }
 
 /// Opens the score in MuseScore: the saved file if nothing has changed
@@ -345,6 +486,12 @@ fn main() {
             initial,
             ..AppState::default()
         })
+        .setup(|_app| {
+            #[cfg(target_os = "macos")]
+            quit::install(_app.handle());
+            Ok(())
+        })
+        .on_window_event(on_window_event)
         .invoke_handler(tauri::generate_handler![
             initial_files,
             pick_files,
@@ -360,8 +507,31 @@ fn main() {
             lookalikes,
             set_instrument,
             export,
+            save_work,
+            set_unsaved,
+            ask_unsaved,
+            close_window,
             open_in_musescore,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the transcribr app");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_clear_answer_gives_up_unsaved_work() {
+        use MessageDialogResult as R;
+        assert_eq!(Leave::from(R::Custom(SAVE.into())), Leave::Save);
+        assert_eq!(Leave::from(R::Custom(DISCARD.into())), Leave::Discard);
+        assert_eq!(Leave::from(R::Custom("Cancel".into())), Leave::Cancel);
+        assert_eq!(Leave::from(R::Cancel), Leave::Cancel);
+        // As the window has it.
+        assert_eq!(
+            serde_json::to_string(&Leave::Discard).unwrap(),
+            r#""discard""#
+        );
+    }
 }

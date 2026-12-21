@@ -22,6 +22,18 @@ The app is its own Cargo workspace, so the library crates' CI doesn't
 need a webview. It builds into the main `target/` directory, where
 `transcribr --review sheet.pdf` finds it next to the CLI.
 
+## Saved work
+
+"Save progress" (⌘S) writes a `.transcribr` file, which opens like a
+sheet does and goes on where it was left. It is a zip of `work.json`
+(what recognition read, the bars, the review session and the place in it)
+and the page images, so the sheet isn't needed again and nothing is
+recognized anew. A change to those types that an older file can't be read
+with needs a new `VERSION` in `src/project.rs`, and a way to read the old one.
+
+Closing the window, quitting and opening another sheet ask first if there
+is unsaved work (`src/quit.rs` has why quitting takes more on macOS).
+
 ## Running
 
 ```bash

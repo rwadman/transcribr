@@ -5,30 +5,38 @@
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use transcribr_pipeline::{Instrument, RecognizedPage};
 use transcribr_sanitize::{ChoiceError, RawPage, Reading, Session, Structure};
+
+use crate::project::Place;
 
 pub struct Doc {
     pub inputs: Vec<PathBuf>,
     /// What recognition read, which the session is built from.
-    raw: Vec<RawPage>,
+    pub raw: Vec<RawPage>,
     /// The bars, as recognized or as last corrected.
-    structure: Structure,
+    pub structure: Structure,
     /// The bars have been checked: the session is built from them.
-    bars_checked: bool,
+    pub bars_checked: bool,
     pub session: Session,
     /// Each page as PNG: the scan, straightened as recognition
     /// straightened it, so the measure boxes fit it.
     pub pages: Vec<Vec<u8>>,
-    sizes: Vec<PageSize>,
+    pub sizes: Vec<PageSize>,
+    /// The instrument was picked by hand rather than guessed.
+    pub instrument_picked: bool,
+    /// Where someone was in the review when they saved their work.
+    pub place: Option<Place>,
+    /// The file their work was last saved to or opened from.
+    pub project: Option<PathBuf>,
     /// Where the score was last saved.
     pub saved: Option<PathBuf>,
     /// No reading has been chosen since it was saved.
     pub saved_is_current: bool,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct PageSize {
     pub width: u32,
     pub height: u32,
@@ -46,6 +54,9 @@ pub struct Opened {
     /// Instruments to choose from, for a single-part sheet (empty for a
     /// full score, whose parts aren't named yet).
     pub instruments: Vec<&'static str>,
+    pub instrument_picked: bool,
+    /// Where to go on, in work saved earlier.
+    pub place: Option<Place>,
 }
 
 impl Doc {
@@ -72,6 +83,9 @@ impl Doc {
             session,
             pages,
             sizes,
+            instrument_picked: false,
+            place: None,
+            project: None,
             saved: None,
             saved_is_current: false,
         }
@@ -90,7 +104,19 @@ impl Doc {
             } else {
                 Vec::new()
             },
+            instrument_picked: self.instrument_picked,
+            place: self.place,
         }
+    }
+
+    /// The folder to offer for saving in: the sheet's, or if that is
+    /// gone, the saved work's.
+    pub fn folder(&self) -> Option<PathBuf> {
+        let files = self.inputs.first().into_iter().chain(&self.project);
+        files
+            .filter_map(|f| f.parent())
+            .find(|dir| dir.is_dir())
+            .map(PathBuf::from)
     }
 
     /// The first input's file name, without its extension.
@@ -147,6 +173,7 @@ impl Doc {
             None => None,
         };
         self.session.instrument = instrument.map(|i| i.name.to_string());
+        self.instrument_picked = true;
         Ok(instrument.map(|i| i.name))
     }
 

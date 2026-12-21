@@ -81,6 +81,16 @@ interface Opened {
   structure: Structure;
   /// The bars have been checked and the notes read into them.
   bars_checked: boolean;
+  instrument_picked: boolean;
+  /// Where to go on, in work saved earlier.
+  place: Place | null;
+}
+
+/// The step someone was at, and the bar selected there: a BarKey in the
+/// bars step, a Key in the notes step.
+interface Place {
+  step: "bars" | "notes";
+  selected: [number, number] | null;
 }
 
 interface Edited {
@@ -162,6 +172,12 @@ let lookalikesOfCurrent: number[] = [];
 /// ("followers").
 let picking: "source" | "followers" | null = null;
 
+/// Changes made to the open sheet, and how many of them are saved.
+let changes = 0;
+let savedChanges = 0;
+/// The rhythm being written, as it was when the editor opened.
+let draftStart = "";
+
 // ---- DOM helpers ----
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -184,16 +200,55 @@ function show(screen: Screen) {
     $(s).hidden = s !== screen;
   }
   $("review-actions").hidden = screen !== "review";
+  $("save-work").hidden = screen !== "review" && screen !== "export";
+  tellUnsaved();
   updateStatus();
 }
 
 let toastTimer = 0;
-function toast(message: string) {
+function toast(message: string, kind: "error" | "done" = "error") {
   const t = $("toast");
+  t.classList.toggle("done", kind === "done");
   t.textContent = message;
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => (t.hidden = true), 7000);
+}
+
+// ---- Unsaved work ----
+
+/// A bar is being written, and differs from what the editor opened with.
+const writing = () => draft !== null && JSON.stringify(draft.reading()) !== draftStart;
+
+/// While a sheet is being read, the one before it has been given up.
+const unsaved = () => $("loading").hidden && (changes !== savedChanges || writing());
+
+let toldUnsaved = false;
+/// Lets the Rust side know whether to ask before the window closes.
+function tellUnsaved() {
+  if (unsaved() === toldUnsaved) return;
+  toldUnsaved = !toldUnsaved;
+  invoke("set_unsaved", { unsaved: toldUnsaved });
+}
+
+function markChanged() {
+  changes++;
+  tellUnsaved();
+}
+
+let asking = false;
+/// Whether the open sheet can be left: there's nothing to save, or it
+/// has been saved, or it isn't wanted.
+async function mayLeave(): Promise<boolean> {
+  if (!unsaved()) return true;
+  if (asking) return false;
+  asking = true;
+  try {
+    const answer = await invoke<"save" | "discard" | "cancel">("ask_unsaved", { writing: writing() });
+    return answer === "discard" || (answer === "save" && (await saveWork()));
+  } finally {
+    asking = false;
+  }
 }
 
 const same = (a: Key | null, b: Key | null) => !!a && !!b && a[0] === b[0] && a[1] === b[1];
@@ -203,9 +258,10 @@ const measureAt = (k: Key) => doc!.session.parts[k[0]].measures[k[1]];
 // ---- Opening ----
 
 async function openFiles(paths: string[]) {
-  if (paths.length === 0) return;
-  $("loading-title").textContent = `Reading ${baseName(paths[0])}…`;
-  $("loading-detail").textContent = "Finding staves, bars and notes";
+  if (paths.length === 0 || !(await mayLeave())) return;
+  const saved = /\.transcribr$/i.test(paths[0]);
+  $("loading-title").textContent = `${saved ? "Opening" : "Reading"} ${baseName(paths[0])}…`;
+  $("loading-detail").textContent = saved ? "" : "Finding staves, bars and notes";
   show("loading");
   let opened: Opened;
   try {
@@ -230,14 +286,23 @@ async function pickAndOpen() {
 }
 
 async function load(opened: Opened) {
-  instrumentPicked = false;
+  changes = savedChanges = 0;
+  closeEditor();
+  instrumentPicked = opened.instrument_picked;
   pageImages.forEach((img) => URL.revokeObjectURL(img.src));
   pageImages = await Promise.all(opened.pages.map((_, i) => loadPage(i)));
   $("doc-title").textContent = opened.title;
   takeOpened(opened);
   renderPages();
-  if (opened.bars_checked) enterNotes();
-  else enterBars();
+  // Saved work goes on where it was left.
+  const { place } = opened;
+  if (place ? place.step === "notes" : opened.bars_checked) {
+    enterNotes(place?.selected);
+  } else {
+    enterBars();
+    const at = place?.selected;
+    if (at && bars.systems[at[0]]?.bars[at[1]]) selectBar(at);
+  }
 }
 
 /// The document as the Rust side has it now.
@@ -257,8 +322,9 @@ function takeOpened(opened: Opened) {
   });
 }
 
-/// The notes step: the bars recognition is unsure of, one by one.
-function enterNotes() {
+/// The notes step: the bars recognition is unsure of, one by one, from
+/// `at` if given.
+function enterNotes(at?: Key | null) {
   step = "notes";
   splitting = false;
   currentBar = null;
@@ -266,11 +332,12 @@ function enterNotes() {
   $("panel-bar").hidden = true;
   renderOverlay();
   showMeasure(null);
-  if (flagged.length === 0) {
-    showExport();
-  } else {
+  const first = at && doc!.session.parts[at[0]]?.measures[at[1]] ? at : flagged[0];
+  if (first) {
     show("review");
-    select(flagged[0]);
+    select(first);
+  } else {
+    showExport();
   }
 }
 
@@ -527,6 +594,7 @@ async function choose(key: Key, reading: number) {
   const m = measureAt(key);
   m.chosen = reading;
   m.reviewed = true;
+  markChanged();
   onward();
 }
 
@@ -763,6 +831,7 @@ function selectBar(key: BarKey | null) {
 
 /// After a change to the bars: redraw them and the current one.
 function changed() {
+  markChanged();
   renderOverlay();
   showBar(currentBar);
   updateStatus();
@@ -955,6 +1024,7 @@ async function readInto(structure: Structure) {
   const checked = () => doc!.session.parts.flatMap((p) => p.measures).filter((m) => m.reviewed).length;
   const before = checked();
   takeOpened(await invoke<Opened>("set_structure", { structure }));
+  markChanged();
   const lost = before - checked();
   if (lost > 0) {
     toast(`${lost} bar${lost === 1 ? "" : "s"} you'd checked changed with this: check ${lost === 1 ? "it" : "them"} again.`);
@@ -1211,6 +1281,7 @@ async function linkBars(p: number, measures: number[]) {
       continue;
     }
     Object.assign(measureAt([p, m]), { same_as: sourceOf(target), reviewed: true });
+    markChanged();
   }
   refreshLinks();
 }
@@ -1223,6 +1294,7 @@ async function unlinkBar(key: Key) {
     return;
   }
   measureAt(key).same_as = null;
+  markChanged();
   refreshLinks();
 }
 
@@ -1271,6 +1343,7 @@ async function pickBar(key: Key) {
     return;
   }
   Object.assign(measureAt(target), { same_as: sourceOf(key), reviewed: true });
+  markChanged();
   onward();
 }
 
@@ -1297,6 +1370,7 @@ function openEditor() {
     });
   }
   draft = new Draft(structuredClone(m.readings[m.chosen]), m.length, middleLine(clef), key, tiedFrom);
+  draftStart = JSON.stringify(draft.reading());
   $("choose").hidden = true;
   $("measure-signatures").hidden = true;
   $("editor").hidden = false;
@@ -1309,10 +1383,12 @@ function closeEditor() {
   $("choose").hidden = false;
   $("measure-signatures").hidden = false;
   $("editor").hidden = true;
+  tellUnsaved();
 }
 
 /// Shows the draft, then asks the Rust side whether it fits and draws it.
 function renderEditor() {
+  tellUnsaved();
   const d = draft!;
   const add = el("button", { className: "voice-add", title: "Add a voice of rests to write in" }, "+ Voice");
   add.disabled = d.voices.length >= MAX_VOICES;
@@ -1436,6 +1512,7 @@ async function useDraft() {
   m.reviewed = true;
   notation.delete(`${part}/${measure}/${edited.reading}`);
   flagged = edited.flagged;
+  markChanged();
   closeEditor();
   onward();
 }
@@ -1523,6 +1600,7 @@ async function setInstrument() {
       name: select.value || null,
     });
     instrumentPicked = true;
+    markChanged();
     showInstrument();
     $("export-result").textContent = "";
   } catch (e) {
@@ -1540,6 +1618,32 @@ async function save() {
       : `Saved ${saved.path}`;
   } catch (e) {
     toast(String(e));
+  }
+}
+
+let savingWork = false;
+/// Saves the work so far to a file that opens where it was left.
+/// Returns whether it did.
+async function saveWork(): Promise<boolean> {
+  // One at a time: the first may still be asking where.
+  if (savingWork || $("save-work").hidden) return false;
+  savingWork = true;
+  const saving = changes;
+  const place: Place = { step, selected: step === "bars" ? currentBar : current };
+  try {
+    const path = await invoke<string | null>("save_work", { structure: bars, place });
+    if (path) {
+      savedChanges = saving;
+      tellUnsaved();
+      const unfinished = draft ? " The bar you're writing is saved once you use it." : "";
+      toast(`Saved ${baseName(path)}. Open it to go on from here.${unfinished}`, "done");
+    }
+    return path !== null;
+  } catch (e) {
+    toast(String(e));
+    return false;
+  } finally {
+    savingWork = false;
   }
 }
 
@@ -1597,6 +1701,7 @@ $("bar-join-prev").addEventListener("click", () => {
 });
 $("to-export").addEventListener("click", showExport);
 $("save").addEventListener("click", save);
+$("save-work").addEventListener("click", saveWork);
 $("instrument").addEventListener("change", setInstrument);
 $("musescore").addEventListener("click", openInMuseScore);
 $("edit-rhythm").addEventListener("click", openEditor);
@@ -1626,6 +1731,11 @@ $("back-to-review").addEventListener("click", () => {
 });
 
 document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === "s") {
+    e.preventDefault();
+    saveWork();
+    return;
+  }
   if ($("review").hidden || e.altKey) return;
   // ⌘↑↓ moves a note an octave while writing a bar; other shortcuts
   // with ⌘ or Ctrl are the system's.
@@ -1666,6 +1776,11 @@ document.addEventListener("keydown", (e) => {
 
 tauri.event.listen<{ message: string }>("progress", (e) => {
   $("loading-detail").textContent = e.payload.message;
+});
+
+// Closing was put off: there is unsaved work.
+tauri.event.listen("closing", async () => {
+  if (await mayLeave()) await invoke("close_window");
 });
 
 tauri.webview.getCurrentWebview().onDragDropEvent((e) => {
