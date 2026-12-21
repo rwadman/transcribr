@@ -48,6 +48,22 @@ the app in `TRANSCRIBR_APP`, next to the `transcribr` binary, on the
 MuseScore the way `scripts/mscore-smoke-test.sh` does: `MSCORE_BIN`,
 `mscore` on the `PATH`, then the default MuseScore 4 install location.
 
+## Windows
+
+The "Windows build" workflow (`.github/workflows/windows.yml`) builds an
+installer for 64-bit Windows, installs it on the runner and checks that
+the window opens:
+
+```bash
+gh workflow run windows.yml --ref main
+gh run download <run-id> -n transcribr-windows-x64
+```
+
+The installer isn't signed, so SmartScreen warns when it's started: "More
+info", then "Run anyway". It installs for the current user, and fetches
+WebView2 if Windows lacks it. The learned detector isn't included; to use
+it for scans and photos, copy `detector.onnx` to `%APPDATA%\transcribr\`.
+
 ## Checks
 
 ```bash
