@@ -378,6 +378,7 @@ mod tests {
             x1: i as u32 * 100 + 99,
             time: (i == 0).then_some((4, 4)),
             keys: vec![(i == 0).then_some(key)],
+            clefs: Vec::new(),
             multi_rest: None,
             structure: Default::default(),
             flags: Vec::new(),

@@ -56,6 +56,9 @@ struct Part {
     /// them. Older versions of the app don't say.
     #[serde(default)]
     stale: Option<bool>,
+    /// Where it starts in a file of several parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_page: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -199,6 +202,7 @@ impl Part {
             instrument_picked: doc.instrument_picked,
             place: doc.place,
             stale: Some(doc.stale),
+            first_page: doc.first_page,
         }
     }
 
@@ -215,10 +219,12 @@ impl Part {
         }
         // Saved in the bars step, they may have been half checked.
         let in_bars = self.place.is_some_and(|p| p.step == Step::Bars);
+        let mut structure = self.structure;
+        structure.read_clefs(&self.raw);
         Ok(Doc {
             inputs: self.inputs,
             raw: self.raw,
-            structure: self.structure,
+            structure,
             bars_checked: self.bars_checked,
             session: self.session,
             pages: (0..count).map(page).collect::<Result<_, _>>()?,
@@ -226,6 +232,7 @@ impl Part {
             instrument_picked: self.instrument_picked,
             place: self.place,
             stale: self.stale.unwrap_or(in_bars),
+            first_page: self.first_page,
         })
     }
 }
@@ -294,6 +301,7 @@ mod tests {
             instrument_picked: false,
             place: None,
             stale: false,
+            first_page: None,
         }
     }
 

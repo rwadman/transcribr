@@ -160,6 +160,8 @@ const markings = (i) => structuredClone({
 const flagged = () => opened.flagged.filter(([, i]) => !measures[i].reviewed);
 // A second part, added later: by the first, its key is wrong at bar 2.
 const second = structuredClone(opened);
+// Its file has a page more, holding another part.
+second.pages.push({ width: 1000, height: 1400 });
 const docs = [{ label: 'Smoke', doc: opened, instrument: null }];
 let selected = 0;
 const isSecond = () => docs[selected].doc === second;
@@ -205,6 +207,14 @@ window.__TAURI__ = {
           return view();
         }
         case 'remove_part': docs.splice(args.index, 1); selected = 0; return view();
+        case 'split_part': {
+          const rest = structuredClone(docs[args.index].doc);
+          rest.pages = rest.pages.slice(args.page);
+          docs.splice(args.index + 1, 0, { label: 'page 2', doc: rest, instrument: null });
+          selected = args.index + 1;
+          return show();
+        }
+        case 'join_part': docs.splice(args.index, 1); selected = args.index - 1; return show();
         case 'export': return { path: '/tmp/Smoke.musicxml', blank: [], warnings: ['Low brass: 8 bars, not 9'] };
         case 'page_image': return PNG.slice(0);
         case 'set_structure':
@@ -293,6 +303,15 @@ const mouse = (target, type, x, y) =>
     set('#bar-signatures .key', '');
     await wait(50);
     check(signs() === '0/0 4/4 ♮', 'bars: back to no change: ' + signs());
+    // The clef: none was read here, so the first bar says so.
+    check(text('#bar-signatures .clef option:checked') === 'No change (treble, not read)',
+      'bars: the clef in force is shown: ' + text('#bar-signatures .clef option:checked'));
+    set('#bar-signatures .clef', 'bass');
+    await wait(50);
+    check(signs() === '0/0 4/4 ♮, 0/1 𝄢', 'bars: bar 2 set to bass clef: ' + signs());
+    set('#bar-signatures .clef', '');
+    await wait(50);
+    check(signs() === '0/0 4/4 ♮', 'bars: and back: ' + signs());
 
     // Drag the barline after bar 2 to the right.
     const handle = $('.barline-handle[data-key="0/1"][data-edge="end"]');
@@ -544,6 +563,19 @@ const mouse = (target, type, x, y) =>
     await wait(500);
     check(signs() === '0/0 4/4 ♮, 0/1 2♭', 'parts: the key is taken from the others: ' + signs());
     check($$('.differs').length === 0 && !$('#differences li'), 'parts: then nothing differs');
+
+    // Its file holds another part from page 2: that becomes a part of its own.
+    check($$('.page-split').length === 1, 'parts: a part can start on page 2, not ' + $$('.page-split').length);
+    $('.page-split').click();
+    await until(() => $$('#part-list .part').length === 3);
+    await wait(300);
+    check(current().startsWith('page 2'), 'parts: the new part is shown: ' + current());
+    check($$('.page').length === 1 && !$('.page-split'), 'parts: with its one page');
+    check(text('#toast').includes('a part of their own'), 'parts: it says so: ' + text('#toast'));
+    button('.part-actions', 'Join with above').click();
+    await until(() => $$('#part-list .part').length === 2);
+    await wait(300);
+    check(current().startsWith('Low brass') && $$('.page').length === 2, 'parts: joining undoes it: ' + current());
 
     // To the first part and back: the bars are as they were left.
     $$('#part-list .part')[0].click();
