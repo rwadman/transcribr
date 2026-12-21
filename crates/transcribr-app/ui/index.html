@@ -14,6 +14,7 @@
       <div class="status" id="status"></div>
       <nav class="actions" id="review-actions" hidden>
         <button id="to-bars" title="Back to checking the bars">← Bars</button>
+        <button id="add-line" title="Draw in a line of music that wasn't found (L)">+ Missed line</button>
         <button id="prev" title="Previous bar to check">← Previous</button>
         <button id="next" title="Next bar to check">Next →</button>
         <button id="to-export" class="primary">Finish</button>
@@ -46,9 +47,8 @@
           </div>
           <div class="panel-empty" id="panel-bars-empty" hidden>
             <h2>First, check the bars</h2>
-            <p>The notes are read into these bars, so get them right first: how many there are, their barlines, and the time and key signatures. Orange bars are the ones transcribr isn't sure of. Click a bar to change it.</p>
+            <p>The notes are read into these bars, so get them right first: how many there are, their barlines, and the time and key signatures. Orange bars are the ones transcribr isn't sure of. Click a bar to change it. If a whole line wasn't found, use <b>+ Missed line</b> to draw it in.</p>
             <ol class="lines" id="lines"></ol>
-            <button id="add-line" class="link" title="Draw in a line of music recognition missed (L)">A line is missing? Draw it in <kbd>L</kbd></button>
           </div>
           <div class="panel-bar" id="panel-bar" hidden>
             <div class="measure-head">

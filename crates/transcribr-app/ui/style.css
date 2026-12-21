@@ -604,9 +604,9 @@ main {
   border-color: currentColor;
 }
 
-#add-line {
-  margin-top: 12px;
-  padding-left: 0;
+#add-line.on {
+  border-color: var(--current);
+  box-shadow: inset 0 0 0 1px var(--current);
 }
 
 .split-guide {

@@ -327,6 +327,7 @@ function updateStatus() {
   }
   for (const id of ["to-export", "to-bars"]) $(id).hidden = step !== "notes";
   $("bars-done").hidden = step !== "bars";
+  $("add-line").hidden = step !== "bars";
   if (step === "bars") {
     const total = barCount(bars);
     const unsure = allBars(bars).filter((k) => barAt(bars, k).flags.length > 0).length;
@@ -846,6 +847,7 @@ function setDrawing(on: boolean) {
   splitting = false;
   $("pages").classList.toggle("drawing", on);
   $("draw-hint").hidden = !on;
+  $("add-line").classList.toggle("on", on);
   $("pages").querySelector(".split-guide")?.remove();
 }
 
@@ -1213,7 +1215,7 @@ $("bar-split").addEventListener("click", () => {
   showBar(currentBar);
 });
 $("bar-join-next").addEventListener("click", () => joinBars(currentBar));
-$("add-line").addEventListener("click", () => setDrawing(true));
+$("add-line").addEventListener("click", () => setDrawing(!drawing));
 $("remove-line").addEventListener("click", removeLine);
 $("pages").addEventListener("mousedown", drawLine);
 $("bar-join-prev").addEventListener("click", () => {
