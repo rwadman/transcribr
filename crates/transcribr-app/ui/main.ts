@@ -382,10 +382,13 @@ function updateStatus() {
     return;
   }
   const reviewed = doc.session.parts.flatMap((p) => p.measures).filter((m) => m.reviewed).length;
+  const open = unresolved().length;
   status.textContent =
-    flagged.length === 0
+    open === 0
       ? `All bars checked${reviewed ? ` · ${reviewed} picked by you` : ""}`
-      : `${flagged.length} bar${flagged.length === 1 ? "" : "s"} to check · ${reviewed} done`;
+      : flagged.length === 0
+        ? `${open} unflagged bar${open === 1 ? "" : "s"} left · ${reviewed} done`
+        : `${flagged.length} bar${flagged.length === 1 ? "" : "s"} to check · ${reviewed} done`;
   ($("prev") as HTMLButtonElement).disabled = !neighbour(-1);
   ($("next") as HTMLButtonElement).disabled = !neighbour(1);
 }
@@ -522,26 +525,34 @@ async function choose(key: Key, reading: number) {
   onward();
 }
 
-/// After a choice: the next bar to check, or export if none is left.
-function onward() {
-  if (flagged.length === 0) {
-    updateBoxes();
-    showExport();
-    return;
-  }
-  const next = neighbour(1) ?? flagged[0];
-  select(next);
+/// The bars not settled yet, flagged or not: recognition can be wrong
+/// without knowing it. A bar playing another's music is settled with that
+/// one, unless it's flagged itself.
+function unresolved(): Key[] {
+  return doc!.session.parts.flatMap((part, p) =>
+    part.measures
+      .map((_, i): Key => [p, i])
+      .filter((k) => isFlagged(k) || (!measureAt(k).reviewed && sourceOf(k) === k[1])),
+  );
 }
 
-/// The next (+1) or previous (-1) flagged bar from the current one, in
-/// page order.
-function neighbour(direction: 1 | -1): Key | null {
-  if (flagged.length === 0) return null;
-  if (!current) return direction === 1 ? flagged[0] : null;
+/// After a choice: the next unresolved bar, from the start again after
+/// the last. With none left, stays on the bar.
+function onward() {
+  const open = unresolved();
+  const next = neighbour(1, open) ?? open[0] ?? current;
+  if (next) select(next);
+}
+
+/// The next (+1) or previous (-1) of `among` (the flagged bars, unless
+/// given) from the current one, in page order.
+function neighbour(direction: 1 | -1, among: Key[] = flagged): Key | null {
+  if (among.length === 0) return null;
+  if (!current) return direction === 1 ? among[0] : null;
   const after = (a: Key, b: Key) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
   const candidates = direction === 1
-    ? flagged.filter((f) => after(f, current!))
-    : flagged.filter((f) => after(current!, f)).reverse();
+    ? among.filter((k) => after(k, current!))
+    : among.filter((k) => after(current!, k)).reverse();
   return candidates[0] ?? null;
 }
 
