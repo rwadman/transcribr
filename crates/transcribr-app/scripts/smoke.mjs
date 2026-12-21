@@ -284,10 +284,7 @@ const mouse = (target, type, x, y) =>
     failures.push('the steps stopped: ' + (e.stack || e));
   }
   check(!/Couldn't|Can't/.test(text('#toast')), 'an error toast: ' + text('#toast'));
-  const pre = document.createElement('pre');
-  pre.id = 'smoke';
-  pre.textContent = JSON.stringify({ failures, errors: __errors });
-  document.body.append(pre);
+  await fetch('/result', { method: 'POST', body: JSON.stringify({ failures, errors: __errors }) });
 })();
 `;
 
@@ -305,15 +302,34 @@ function copyDir(from, to) {
 }
 copyDir("dist", dir);
 writeFileSync(join(dir, "stub.js"), stub);
-const index = readFileSync(join(dir, "index.html"), "utf8");
-writeFileSync(join(dir, "index.html"), index.replace('<script type="module"', '<script src="stub.js"></script>\n<script type="module"'));
+// The page stays loading (an image the server holds back) until the
+// steps post their result, so Chrome doesn't call it done before them.
+const index = readFileSync(join(dir, "index.html"), "utf8")
+  .replace('<script type="module"', '<script src="stub.js"></script>\n<script type="module"')
+  .replace("</body>", '<img src="hold.png" alt="" hidden>\n</body>');
+writeFileSync(join(dir, "index.html"), index);
 
+let release;
+const held = [];
+const result = new Promise((resolve) => (release = resolve));
 const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css" };
 const server = createServer((req, res) => {
-  const path = join(dir, decodeURIComponent(new URL(req.url, "http://x").pathname));
-  if (!existsSync(path)) return res.writeHead(404).end();
-  res.writeHead(200, { "content-type": types[extname(path)] ?? "application/octet-stream" });
-  res.end(readFileSync(path));
+  const path = decodeURIComponent(new URL(req.url, "http://x").pathname);
+  if (path === "/result") {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      res.end();
+      release(JSON.parse(body));
+      held.forEach((r) => r.end(png(1, 1)));
+    });
+    return;
+  }
+  if (path === "/hold.png") return held.push(res.writeHead(200, { "content-type": "image/png" }));
+  const file = join(dir, path);
+  if (!existsSync(file)) return res.writeHead(404).end();
+  res.writeHead(200, { "content-type": types[extname(file)] ?? "application/octet-stream" });
+  res.end(readFileSync(file));
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const url = `http://127.0.0.1:${server.address().port}/index.html`;
@@ -331,35 +347,24 @@ if (!chrome) {
   console.error("smoke: no Chrome found; set CHROME to its path");
   process.exit(2);
 }
-// Asynchronously: this process serves the page Chrome loads.
-const run = await new Promise((resolve) => {
-  const child = spawn(chrome, [
-    "--headless=new",
-    "--disable-gpu",
-    "--no-sandbox",
-    "--window-size=1400,1000",
-    "--virtual-time-budget=60000",
-    "--dump-dom",
-    url,
-  ]);
-  let stdout = "";
-  child.stdout.on("data", (d) => (stdout += d));
-  const timer = setTimeout(() => child.kill(), 120_000);
-  child.on("close", () => {
-    clearTimeout(timer);
-    resolve({ stdout });
-  });
+// In real time: a virtual clock would run ahead of work done off the
+// main thread, such as compiling Verovio's WebAssembly.
+const child = spawn(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--window-size=1400,1000", "--dump-dom", url], {
+  stdio: "ignore",
 });
+const DEADLINE = 90_000;
+let deadline;
+const outcome = await Promise.race([result, new Promise((r) => (deadline = setTimeout(() => r(null), DEADLINE)))]);
+clearTimeout(deadline);
+child.kill();
 server.close();
 rmSync(dir, { recursive: true, force: true });
 
-const found = /<pre id="smoke">([^<]*)<\/pre>/.exec(run.stdout);
-if (!found) {
-  console.error("smoke: the page never finished\n", run.stdout.slice(-3000));
+if (!outcome) {
+  console.error(`smoke: the steps didn't finish in ${DEADLINE / 1000} s`);
   process.exit(1);
 }
-const unescape = (s) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-const { failures, errors } = JSON.parse(unescape(found[1]));
+const { failures, errors } = outcome;
 for (const f of failures) console.error("✗ " + f);
 for (const e of errors) console.error("✗ " + e);
 if (failures.length || errors.length) process.exit(1);
