@@ -19,6 +19,22 @@ env:
   TAURI_CLI_VERSION: 2.12.3
 
 jobs:
+  test:
+    name: library tests (x64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # xtask is a development tool that needs Unix.
+      - name: Test the library crates
+        run: cargo test --workspace --exclude xtask
+
   installer:
     name: installer (x64)
     runs-on: windows-latest
@@ -31,19 +47,13 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            .
-            crates/transcribr-app -> ../../target
+          workspaces: crates/transcribr-app -> ../../target
 
       - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
           cache-dependency-path: crates/transcribr-app/package-lock.json
-
-      # xtask is a development tool that needs Unix.
-      - name: Test the library crates
-        run: cargo test --workspace --exclude xtask
 
       - name: Build the installer
         working-directory: crates/transcribr-app
@@ -58,23 +68,13 @@ jobs:
           path: target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
 
-      # The runner has Visual Studio, so a missing runtime wouldn't show
-      # when the app starts here; most users' machines don't.
-      - name: Check that the app needs no Visual C++ redistributable
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
-          $needed = & $dumpbin /nologo /dependents target\release\transcribr-app.exe
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $needed
-          if ($needed -match '(?i)(msvcp|vcruntime)\d+') { throw 'the app needs the Visual C++ redistributable' }
-
       - name: Install the app and start it
         run: |
           $setup = Get-Item target\release\bundle\nsis\*-setup.exe
           $install = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
           if ($install.ExitCode) { throw "the installer failed: $($install.ExitCode)" }
-          $app = Start-Process "$env:LOCALAPPDATA\transcribr\transcribr-app.exe" -PassThru
+          $folder = "$env:LOCALAPPDATA\transcribr"
+          $app = Start-Process "$folder\transcribr-app.exe" -PassThru
           $deadline = (Get-Date).AddSeconds(60)
           do {
             Start-Sleep 1
@@ -85,6 +85,16 @@ jobs:
           Start-Sleep 10  # time for the page to load
           $app.Refresh()
           if ($app.HasExited) { throw "the app exited: $($app.ExitCode)" }
+
+          # ONNX Runtime needs the Visual C++ runtime. The runner has it
+          # installed, most users' machines don't, so it must come from the
+          # app's own folder.
+          $runtime = $app.Modules | Where-Object ModuleName -match '^(msvcp|vcruntime|concrt)\d'
+          $runtime | Format-Table ModuleName, FileName -Wrap
+          if (-not $runtime) { throw 'found no Visual C++ runtime in the app: has the check gone stale?' }
+          if ($runtime | Where-Object { (Split-Path $_.FileName) -ne $folder }) {
+            throw 'the app uses a Visual C++ runtime it does not bring along'
+          }
 
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
