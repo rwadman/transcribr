@@ -61,8 +61,9 @@ pub struct SessionMeasure {
     pub multi_rest: bool,
     /// Why recognition is unsure of this measure, whatever the reading.
     pub flags: Vec<Flag>,
-    /// The readings, most likely first, then one written by hand if
-    /// someone wrote one; never empty.
+    /// The readings, most likely first, then an empty bar (a measure
+    /// rest) if none of them is, then one written by hand if someone
+    /// wrote one; never empty.
     pub readings: Vec<Reading>,
     /// The reading taken: 0 unless someone chose another.
     pub chosen: usize,
@@ -570,6 +571,10 @@ impl Session {
                             if guessed {
                                 readings.truncate(READINGS - 1);
                                 readings.push(fallback);
+                            }
+                            // An empty bar is always on offer.
+                            if !readings.iter().any(|r| r.voices.is_empty()) {
+                                readings.push(REST.clone());
                             }
                             readings
                         }
@@ -1210,14 +1215,16 @@ mod tests {
             })
         );
         let costs: Vec<f64> = measure.readings.iter().map(|r| r.cost).collect();
-        assert_eq!(costs, vec![1.0, 2.0, 3.0]);
+        assert_eq!(costs, vec![1.0, 2.0, 3.0, 0.0]);
+        // The last is an empty bar, always on offer.
+        assert!(measure.readings[3].voices.is_empty());
         let half_at = |r: &Reading| {
             r.voices[0]
                 .events
                 .iter()
                 .position(|e| matches!(e, ReadingEvent::Notes { duration, .. } if *duration == Fraction { num: 1, den: 2 }))
         };
-        let halves: Vec<_> = measure.readings.iter().map(half_at).collect();
+        let halves: Vec<_> = measure.readings[..3].iter().map(half_at).collect();
         assert_eq!(halves, vec![Some(0), Some(1), Some(2)]);
         assert!(!measure.flagged());
     }
@@ -1233,13 +1240,16 @@ mod tests {
         let chosen = xml(&session.score());
         assert_ne!(chosen, default);
         assert_eq!(
-            session.choose(0, 0, 3),
+            session.choose(0, 0, 4),
             Err(ChoiceError::NoReading {
                 part: 0,
                 measure: 0,
-                reading: 3
+                reading: 4
             })
         );
+        // The empty bar.
+        session.choose(0, 0, 3).unwrap();
+        assert!(session.score().parts()[0].measures()[0].is_measure_rest());
         assert_eq!(
             session.choose(0, 1, 0),
             Err(ChoiceError::NoMeasure {
@@ -1295,12 +1305,14 @@ mod tests {
         );
         assert!(!session.parts[0].measures[0].reviewed);
 
-        // Five quarters fit, and come after the recognized readings.
+        // Five quarters fit, and come after the recognized readings and
+        // the empty bar.
         reading.voices[0].events = vec![quarter(vec![pitch]); 5];
-        assert_eq!(session.edit(0, 0, reading.clone()), Ok(READINGS));
+        let last = READINGS + 1;
+        assert_eq!(session.edit(0, 0, reading.clone()), Ok(last));
         let m = &session.parts[0].measures[0];
         assert!(m.reviewed && m.reading().by_hand);
-        assert_eq!(m.chosen, READINGS);
+        assert_eq!(m.chosen, last);
         let edited = xml(&session.score());
         assert_ne!(edited, default);
         assert_eq!(edited.matches("<type>quarter</type>").count(), 5);
@@ -1309,8 +1321,8 @@ mod tests {
         reading.voices[0].events[4] = ReadingEvent::Rest {
             duration: Fraction { num: 1, den: 4 },
         };
-        assert_eq!(session.edit(0, 0, reading), Ok(READINGS));
-        assert_eq!(session.parts[0].measures[0].readings.len(), READINGS + 1);
+        assert_eq!(session.edit(0, 0, reading), Ok(last));
+        assert_eq!(session.parts[0].measures[0].readings.len(), last + 1);
         let json = serde_json::to_string(&session).unwrap();
         assert!(json.contains("\"by_hand\":true"));
         let loaded: Session = serde_json::from_str(&json).unwrap();
@@ -1522,7 +1534,8 @@ mod tests {
             for p in 0..session.parts.len() {
                 for m in 0..session.parts[p].measures.len() {
                     let n = session.parts[p].measures[m].readings.len();
-                    prop_assert!((1..=READINGS).contains(&n));
+                    // The recognized readings and an empty bar.
+                    prop_assert!((1..=READINGS + 1).contains(&n));
                     let _ = session.choose(p, m, picks[i % picks.len()] % n);
                     // And some play the same as another measure.
                     if picks[(i + 1) % picks.len()] == 0 {

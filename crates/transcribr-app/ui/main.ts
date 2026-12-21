@@ -407,13 +407,14 @@ function showMeasure(key: Key | null) {
   $("readings").replaceChildren(
     ...m.readings.map((r, ri) => {
       const picked = m.reviewed && m.chosen === ri;
+      const empty = r.voices.length === 0;
       const hint = r.by_hand
         ? "written by you"
-        : [ri === 0 ? "likeliest" : "", ...r.flags.map(reason)].filter(Boolean).join(" · ");
+        : [empty ? "empty bar" : ri === 0 ? "likeliest" : "", ...r.flags.map(reason)].filter(Boolean).join(" · ");
       const label = el(
         "div",
         { className: "reading-label" },
-        el("span", { className: "key" }, String(ri + 1)),
+        el("span", { className: "key" }, empty && !r.by_hand ? "0" : String(ri + 1)),
         el("span", { className: "hint" }, hint),
       );
       if (picked) label.append(el("span", { className: "tick" }, "✓ Picked"));
@@ -1462,6 +1463,10 @@ document.addEventListener("keydown", (e) => {
     const k = neighbour(e.key === "ArrowRight" ? 1 : -1);
     if (k) select(k);
     e.preventDefault();
+  } else if (current && e.key === "0") {
+    // The empty bar.
+    const empty = measureAt(current).readings.findIndex((r) => r.voices.length === 0 && !r.by_hand);
+    if (empty >= 0) choose(current, empty);
   } else if (current && /^[1-9]$/.test(e.key)) {
     const r = Number(e.key) - 1;
     if (r < measureAt(current).readings.length) choose(current, r);
