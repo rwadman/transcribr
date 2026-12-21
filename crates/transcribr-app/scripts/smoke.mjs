@@ -291,6 +291,24 @@ const mouse = (target, type, x, y) =>
     key('Escape');
     await wait(100);
     check($('#editor').hidden, 'notes: Escape closes it');
+
+    // Finishing a bar leads to the next unresolved one, flagged or not:
+    // from bar 4 past the linked 5 and 6 to 7, then around to 2.
+    $('.box[data-key="0/3"]').click();
+    await wait(200);
+    for (const [bar, status] of [['Bar 7', '2 unflagged bars left'], ['Bar 2', '1 unflagged bar left']]) {
+      key('1');
+      await wait(200);
+      check(text('#measure-title') === bar, 'notes: on to ' + bar + ', not ' + text('#measure-title'));
+      check(text('#status').startsWith(status), 'notes: at ' + bar + ', status ' + text('#status'));
+    }
+    // With none left, it stays put rather than going to export.
+    key('1');
+    await wait(200);
+    check($('#export').hidden && !$('#review').hidden, 'notes: the last bar does not lead to export');
+    check(text('#measure-title') === 'Bar 2', 'notes: it stays on bar 2, not ' + text('#measure-title'));
+    check(text('#reasons') === 'Checked by you', 'notes: bar 2 is checked: ' + text('#reasons'));
+    check(text('#status').startsWith('All bars checked'), 'notes: all checked, status ' + text('#status'));
   } catch (e) {
     failures.push('the steps stopped: ' + (e.stack || e));
   }
