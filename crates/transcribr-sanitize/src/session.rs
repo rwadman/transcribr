@@ -61,7 +61,8 @@ pub struct SessionMeasure {
     pub multi_rest: bool,
     /// Why recognition is unsure of this measure, whatever the reading.
     pub flags: Vec<Flag>,
-    /// The readings, most likely first; never empty.
+    /// The readings, most likely first, then one written by hand if
+    /// someone wrote one; never empty.
     pub readings: Vec<Reading>,
     /// The reading taken: 0 unless someone chose another.
     pub chosen: usize,
@@ -127,6 +128,9 @@ pub struct Reading {
     pub voices: Vec<ReadingVoice>,
     /// Why this reading is uncertain.
     pub flags: Vec<Flag>,
+    /// Written by hand ([`Session::edit`]) rather than recognized.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -220,6 +224,25 @@ pub struct Choice {
     pub reading: usize,
 }
 
+/// Why a reading written by hand doesn't fit its measure. Voices and
+/// events count from 0.
+#[derive(Error, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReadingError {
+    #[error("voice {voice} is {}/{} of a whole note short", .by.num, .by.den)]
+    Short { voice: usize, by: Fraction },
+    #[error("voice {voice} is {}/{} of a whole note too long", .by.num, .by.den)]
+    Long { voice: usize, by: Fraction },
+    #[error("voice {voice}, event {event} has no length, or a note without a pitch")]
+    BadEvent { voice: usize, event: usize },
+    #[error("voice {voice} has a tuplet that is empty, out of range or overlapping")]
+    BadTuplet { voice: usize },
+    /// A length that can't be written as a note value. The writer finds
+    /// this, not [`SessionMeasure::check`].
+    #[error("a note or rest has a length that can't be written")]
+    Unwritable,
+}
+
 #[derive(Error, Debug, PartialEq, Eq)]
 pub enum ChoiceError {
     #[error("no part {0}")]
@@ -231,6 +254,12 @@ pub enum ChoiceError {
         part: usize,
         measure: usize,
         reading: usize,
+    },
+    #[error("part {part}, measure {measure}: {error}")]
+    Invalid {
+        part: usize,
+        measure: usize,
+        error: ReadingError,
     },
 }
 
@@ -248,12 +277,48 @@ impl SessionMeasure {
     pub fn flagged(&self) -> bool {
         !self.reviewed && (!self.flags.is_empty() || !self.reading().flags.is_empty())
     }
+
+    /// Whether `reading` fits this measure: every event has a length
+    /// (and a note a pitch), every voice adds up to the measure's length,
+    /// and its tuplets lie within it. No voices at all is a measure rest.
+    pub fn check(&self, reading: &Reading) -> Result<(), ReadingError> {
+        let length = self.length.to_rational().unwrap_or(Rational::ZERO);
+        for (v, voice) in reading.voices.iter().enumerate() {
+            let mut total = Rational::ZERO;
+            for (e, event) in voice.events.iter().enumerate() {
+                let (duration, pitched) = match event {
+                    ReadingEvent::Rest { duration } => (duration, true),
+                    ReadingEvent::Notes {
+                        duration, pitches, ..
+                    } => (
+                        duration,
+                        !pitches.is_empty() && pitches.iter().all(|p| p.to_pitch().is_some()),
+                    ),
+                };
+                let bad = ReadingError::BadEvent { voice: v, event: e };
+                total = total + duration.to_rational().filter(|_| pitched).ok_or(bad)?;
+            }
+            if total < length {
+                let by = Fraction::of(length - total);
+                return Err(ReadingError::Short { voice: v, by });
+            }
+            if total > length {
+                let by = Fraction::of(total - length);
+                return Err(ReadingError::Long { voice: v, by });
+            }
+            if voice.to_voice(length).is_none() {
+                return Err(ReadingError::BadTuplet { voice: v });
+            }
+        }
+        Ok(())
+    }
 }
 
 static REST: Reading = Reading {
     cost: 0.0,
     voices: Vec::new(),
     flags: Vec::new(),
+    by_hand: false,
 };
 
 impl Session {
@@ -485,14 +550,7 @@ impl Session {
         measure: usize,
         reading: usize,
     ) -> Result<(), ChoiceError> {
-        let measures = &mut self
-            .parts
-            .get_mut(part)
-            .ok_or(ChoiceError::NoPart(part))?
-            .measures;
-        let m = measures
-            .get_mut(measure)
-            .ok_or(ChoiceError::NoMeasure { part, measure })?;
+        let m = self.measure_mut(part, measure)?;
         if reading >= m.readings.len() {
             return Err(ChoiceError::NoReading {
                 part,
@@ -503,6 +561,53 @@ impl Session {
         m.chosen = reading;
         m.reviewed = true;
         Ok(())
+    }
+
+    /// Takes `reading`, written by hand, for `part`'s measure `measure`,
+    /// if it fits ([`SessionMeasure::check`]), and marks the measure
+    /// reviewed. It replaces the reading written by hand before, if any,
+    /// else comes after the recognized ones. Returns its index.
+    pub fn edit(
+        &mut self,
+        part: usize,
+        measure: usize,
+        mut reading: Reading,
+    ) -> Result<usize, ChoiceError> {
+        let m = self.measure_mut(part, measure)?;
+        m.check(&reading).map_err(|error| ChoiceError::Invalid {
+            part,
+            measure,
+            error,
+        })?;
+        reading.cost = 0.0;
+        reading.flags.clear();
+        reading.by_hand = true;
+        let index = match m.readings.iter().position(|r| r.by_hand) {
+            Some(i) => {
+                m.readings[i] = reading;
+                i
+            }
+            None => {
+                m.readings.push(reading);
+                m.readings.len() - 1
+            }
+        };
+        m.chosen = index;
+        m.reviewed = true;
+        Ok(index)
+    }
+
+    fn measure_mut(
+        &mut self,
+        part: usize,
+        measure: usize,
+    ) -> Result<&mut SessionMeasure, ChoiceError> {
+        self.parts
+            .get_mut(part)
+            .ok_or(ChoiceError::NoPart(part))?
+            .measures
+            .get_mut(measure)
+            .ok_or(ChoiceError::NoMeasure { part, measure })
     }
 
     /// Applies [`Session::choose`] for each choice in turn, stopping at
@@ -616,6 +721,7 @@ fn reading_of(voices: &MeasureVoices) -> Reading {
             .map(|(voice, ties)| ReadingVoice::of(voice, ties))
             .collect(),
         flags,
+        by_hand: false,
     }
 }
 
@@ -905,6 +1011,97 @@ mod tests {
             })
         );
         assert_eq!(session.choose(1, 0, 0), Err(ChoiceError::NoPart(1)));
+    }
+
+    #[test]
+    fn a_reading_written_by_hand_is_checked_and_taken() {
+        let pages = ambiguous();
+        let mut session = Session::from_pages(&pages);
+        let default = xml(&session.score());
+        let quarter = |pitches: Vec<SessionPitch>| ReadingEvent::Notes {
+            duration: Fraction { num: 1, den: 4 },
+            pitches,
+            tied: Vec::new(),
+            slash: false,
+        };
+        let pitch = SessionPitch {
+            step: StepName::E,
+            alter: 0,
+            octave: 4,
+        };
+        let mut reading = session.parts[0].measures[0].readings[0].clone();
+        let invalid = |error| {
+            Err(ChoiceError::Invalid {
+                part: 0,
+                measure: 0,
+                error,
+            })
+        };
+
+        // The bar is 5/4: four quarters are a quarter short, six too long.
+        reading.voices[0].events = vec![quarter(vec![pitch]); 4];
+        let by = Fraction { num: 1, den: 4 };
+        assert_eq!(
+            session.edit(0, 0, reading.clone()),
+            invalid(ReadingError::Short { voice: 0, by })
+        );
+        reading.voices[0].events = vec![quarter(vec![pitch]); 6];
+        assert_eq!(
+            session.edit(0, 0, reading.clone()),
+            invalid(ReadingError::Long { voice: 0, by })
+        );
+        reading.voices[0].events = vec![quarter(vec![pitch]); 5];
+        reading.voices[0].events[2] = quarter(Vec::new());
+        assert_eq!(
+            session.edit(0, 0, reading.clone()),
+            invalid(ReadingError::BadEvent { voice: 0, event: 2 })
+        );
+        assert!(!session.parts[0].measures[0].reviewed);
+
+        // Five quarters fit, and come after the recognized readings.
+        reading.voices[0].events = vec![quarter(vec![pitch]); 5];
+        assert_eq!(session.edit(0, 0, reading.clone()), Ok(READINGS));
+        let m = &session.parts[0].measures[0];
+        assert!(m.reviewed && m.reading().by_hand);
+        assert_eq!(m.chosen, READINGS);
+        let edited = xml(&session.score());
+        assert_ne!(edited, default);
+        assert_eq!(edited.matches("<type>quarter</type>").count(), 5);
+
+        // Writing another replaces it.
+        reading.voices[0].events[4] = ReadingEvent::Rest {
+            duration: Fraction { num: 1, den: 4 },
+        };
+        assert_eq!(session.edit(0, 0, reading), Ok(READINGS));
+        assert_eq!(session.parts[0].measures[0].readings.len(), READINGS + 1);
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(json.contains("\"by_hand\":true"));
+        let loaded: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded, session);
+    }
+
+    /// The shapes the app's window sends and expects (ui/rhythm.ts).
+    #[test]
+    fn readings_and_their_errors_keep_the_window_s_json_shape() {
+        let json = r#"{"cost":0,"flags":[],"by_hand":true,"voices":[{"events":[
+            {"kind":"notes","duration":{"num":1,"den":12},"pitches":[{"step":"E","alter":0,"octave":4}],"tied":[],"slash":false},
+            {"kind":"rest","duration":{"num":1,"den":6}}],
+            "tuplets":[{"first":0,"last":1,"actual":3,"normal":2}]}]}"#;
+        let reading: Reading = serde_json::from_str(json).unwrap();
+        assert!(reading.by_hand);
+        assert_eq!(reading.voices[0].tuplets[0].actual, 3);
+        let error = ReadingError::Short {
+            voice: 0,
+            by: Fraction { num: 1, den: 4 },
+        };
+        assert_eq!(
+            serde_json::to_string(&error).unwrap(),
+            r#"{"kind":"short","voice":0,"by":{"num":1,"den":4}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&ReadingError::Unwritable).unwrap(),
+            r#"{"kind":"unwritable"}"#
+        );
     }
 
     #[test]

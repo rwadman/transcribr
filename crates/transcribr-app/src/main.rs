@@ -15,6 +15,7 @@ use serde::Serialize;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
+use transcribr_sanitize::{ChoiceError, Reading, ReadingError};
 
 /// File types the app opens.
 const INPUT_TYPES: &[&str] = &["pdf", "png", "jpg", "jpeg", "tif", "tiff", "bmp"];
@@ -27,9 +28,15 @@ struct AppState {
 }
 
 impl AppState {
-    fn with_doc<T>(&self, f: impl FnOnce(&mut Doc) -> Result<T, String>) -> Result<T, String> {
-        let mut doc = self.doc.lock().map_err(|_| "the app's state is broken")?;
-        f(doc.as_mut().ok_or("no sheet is open")?)
+    fn with_doc<T, E: From<String>>(
+        &self,
+        f: impl FnOnce(&mut Doc) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut doc = self
+            .doc
+            .lock()
+            .map_err(|_| "the app's state is broken".to_string())?;
+        f(doc.as_mut().ok_or("no sheet is open".to_string())?)
     }
 }
 
@@ -126,6 +133,70 @@ fn reading_musicxml(
     })
 }
 
+/// Why a reading written by hand can't be taken: what doesn't fit, for
+/// the window to explain, or another error as text.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum EditError {
+    Reading(ReadingError),
+    Other(String),
+}
+
+impl From<ChoiceError> for EditError {
+    fn from(e: ChoiceError) -> EditError {
+        match e {
+            ChoiceError::Invalid { error, .. } => EditError::Reading(error),
+            e => EditError::Other(e.to_string()),
+        }
+    }
+}
+
+impl From<String> for EditError {
+    fn from(e: String) -> EditError {
+        EditError::Other(e)
+    }
+}
+
+/// A reading being written by hand, as notation, if it fits the measure.
+#[tauri::command]
+fn draft_musicxml(
+    state: State<'_, AppState>,
+    part: usize,
+    measure: usize,
+    reading: Reading,
+) -> Result<String, EditError> {
+    state.with_doc(|doc| {
+        Ok(transcribr_pipeline::draft_musicxml(
+            &doc.session,
+            part,
+            measure,
+            &reading,
+        )?)
+    })
+}
+
+#[derive(Serialize)]
+struct Edited {
+    /// The reading's index in its measure.
+    reading: usize,
+    flagged: Vec<(usize, usize)>,
+}
+
+/// Takes a reading written by hand.
+#[tauri::command]
+fn edit(
+    state: State<'_, AppState>,
+    part: usize,
+    measure: usize,
+    reading: Reading,
+) -> Result<Edited, EditError> {
+    state.with_doc(|doc| {
+        let (reading, flagged) = doc.edit(part, measure, reading)?;
+        doc.saved_is_current = false;
+        Ok(Edited { reading, flagged })
+    })
+}
+
 /// Sets what a single-part sheet is played on; `None` leaves it unnamed
 /// at concert pitch. Returns the name as stored.
 #[tauri::command]
@@ -150,7 +221,7 @@ struct Exported {
 /// by the file name).
 #[tauri::command]
 async fn export(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Exported>, String> {
-    let (title, folder) = state.with_doc(|doc| {
+    let (title, folder) = state.with_doc::<_, String>(|doc| {
         let folder = doc
             .inputs
             .first()
@@ -189,7 +260,7 @@ async fn export(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Exp
 /// since it was saved, else a fresh copy in the temporary folder.
 #[tauri::command]
 fn open_in_musescore(state: State<'_, AppState>) -> Result<PathBuf, String> {
-    let path = state.with_doc(|doc| match (&doc.saved, doc.saved_is_current) {
+    let path = state.with_doc::<_, String>(|doc| match (&doc.saved, doc.saved_is_current) {
         (Some(saved), true) => Ok(saved.clone()),
         _ => {
             let dir = std::env::temp_dir().join("transcribr");
@@ -225,6 +296,8 @@ fn main() {
             page_image,
             choose,
             reading_musicxml,
+            draft_musicxml,
+            edit,
             set_instrument,
             export,
             open_in_musescore,

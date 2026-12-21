@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use transcribr_pipeline::{Instrument, RecognizedPage};
-use transcribr_sanitize::{ChoiceError, Session};
+use transcribr_sanitize::{ChoiceError, Reading, Session};
 
 pub struct Doc {
     pub inputs: Vec<PathBuf>,
@@ -94,6 +94,18 @@ impl Doc {
     ) -> Result<Vec<(usize, usize)>, ChoiceError> {
         self.session.choose(part, measure, reading)?;
         Ok(self.session.flagged())
+    }
+
+    /// Takes a reading written by hand; returns its index and the
+    /// measures still flagged.
+    pub fn edit(
+        &mut self,
+        part: usize,
+        measure: usize,
+        reading: Reading,
+    ) -> Result<(usize, Vec<(usize, usize)>), ChoiceError> {
+        let index = transcribr_pipeline::edit(&mut self.session, part, measure, reading)?;
+        Ok((index, self.session.flagged()))
     }
 
     /// Sets what the part is played on (`None`: unnamed, concert pitch).

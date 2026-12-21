@@ -3,6 +3,17 @@
 // done by the Rust commands; this only shows it.
 
 import { renderMusicXml } from "./notation.js";
+import {
+  Clef,
+  Draft,
+  describe,
+  Fraction,
+  glyph,
+  middleLine,
+  Reading,
+  ReadingError,
+  VALUES,
+} from "./rhythm.js";
 
 // ---- Types sent by the Rust side (see transcribr_sanitize::Session) ----
 
@@ -13,13 +24,10 @@ interface Bounds {
   y1: number;
 }
 
-interface Reading {
-  cost: number;
-  flags: string[];
-}
-
 interface Measure {
   location: { page: number; bounds: Bounds } | null;
+  attributes: { clef: Clef | null };
+  length: Fraction;
   count: number;
   flags: string[];
   readings: Reading[];
@@ -38,6 +46,11 @@ interface Opened {
   session: Session;
   flagged: [number, number][];
   instruments: string[];
+}
+
+interface Edited {
+  reading: number;
+  flagged: Key[];
 }
 
 interface Exported {
@@ -94,6 +107,8 @@ let pageImages: HTMLImageElement[] = [];
 let barNumbers: number[][] = [];
 /// Rendered notation by "part/measure/reading".
 const notation = new Map<string, Promise<string>>();
+/// The rhythm being written for the current measure, if any.
+let draft: Draft | null = null;
 
 // ---- DOM helpers ----
 
@@ -256,6 +271,7 @@ function updateStatus() {
 // ---- One measure ----
 
 function select(key: Key) {
+  closeEditor();
   current = key;
   updateBoxes();
   showMeasure(key);
@@ -293,7 +309,9 @@ function showMeasure(key: Key | null) {
   $("readings").replaceChildren(
     ...m.readings.map((r, ri) => {
       const picked = m.reviewed && m.chosen === ri;
-      const hint = [ri === 0 ? "likeliest" : "", ...r.flags.map(reason)].filter(Boolean).join(" · ");
+      const hint = r.by_hand
+        ? "written by you"
+        : [ri === 0 ? "likeliest" : "", ...r.flags.map(reason)].filter(Boolean).join(" · ");
       const label = el(
         "div",
         { className: "reading-label" },
@@ -362,6 +380,11 @@ async function choose(key: Key, reading: number) {
   const m = measureAt(key);
   m.chosen = reading;
   m.reviewed = true;
+  onward();
+}
+
+/// After a choice: the next bar to check, or export if none is left.
+function onward() {
   if (flagged.length === 0) {
     updateBoxes();
     showExport();
@@ -381,6 +404,155 @@ function neighbour(direction: 1 | -1): Key | null {
     ? flagged.filter((f) => after(f, current!))
     : flagged.filter((f) => after(current!, f)).reverse();
   return candidates[0] ?? null;
+}
+
+// ---- Writing the rhythm by hand ----
+
+function openEditor() {
+  if (!current) return;
+  const [p, i] = current;
+  const m = measureAt(current);
+  let clef: Clef | null = null;
+  for (const earlier of doc!.session.parts[p].measures.slice(0, i + 1)) {
+    clef = earlier.attributes.clef ?? clef;
+  }
+  draft = new Draft(structuredClone(m.readings[m.chosen]), m.length, middleLine(clef));
+  $("choose").hidden = true;
+  $("editor").hidden = false;
+  $("draft-notation").replaceChildren();
+  renderEditor();
+}
+
+function closeEditor() {
+  draft = null;
+  $("choose").hidden = false;
+  $("editor").hidden = true;
+}
+
+/// Shows the draft, then asks the Rust side whether it fits and draws it.
+function renderEditor() {
+  const d = draft!;
+  $("voice-tabs").hidden = d.voices.length < 2;
+  $("voice-tabs").replaceChildren(
+    ...d.voices.map((_, v) => {
+      const tab = el("button", { className: v === d.voice ? "on" : "" }, `Voice ${v + 1}`);
+      tab.addEventListener("click", () => edit(() => d.setVoice(v)));
+      return tab;
+    }),
+  );
+
+  // Notes in a tuplet are grouped under its number.
+  const chips = $("chips");
+  chips.replaceChildren();
+  let group: HTMLElement | null = null;
+  d.notes.forEach((n, i) => {
+    const chip = el("button", {
+      className: `chip${i === d.selected ? " selected" : ""}${n.rest ? " rest" : ""}`,
+      title: `${n.dots ? ["", "dotted ", "double-dotted "][n.dots] : ""}${VALUES[n.value]}${n.rest ? " rest" : ""}`,
+    });
+    chip.innerHTML = glyph(n.rest, n.value, n.dots) + (n.tied.length ? `<span class="tie">‿</span>` : "");
+    chip.addEventListener("click", () => edit(() => d.select(i)));
+    if (n.tuplet === null) {
+      group = null;
+      chips.append(chip);
+      return;
+    }
+    if (!group || d.notes[i - 1]?.tuplet !== n.tuplet) {
+      group = el("span", { className: "tuplet" });
+      group.dataset.actual = String(d.ratio(n).actual);
+      chips.append(group);
+    }
+    group.append(chip);
+  });
+
+  const note = d.note;
+  document.querySelectorAll<HTMLElement>("#values button").forEach((b) => {
+    b.classList.toggle("on", Number(b.dataset.value) === note.value);
+  });
+  $("t-dot").classList.toggle("on", note.dots > 0);
+  $("t-rest").classList.toggle("on", note.rest);
+  $("t-tie").classList.toggle("on", note.tied.length > 0);
+  ($("t-tie") as HTMLButtonElement).disabled = note.rest;
+  $("t-triplet").classList.toggle("on", note.tuplet !== null);
+  ($("t-remove") as HTMLButtonElement).disabled = d.notes.length === 1;
+  checkDraft();
+}
+
+let drawn = 0;
+/// Whether the draft adds up, and the notation if it does. Answers to
+/// earlier drafts that arrive late are dropped.
+async function checkDraft() {
+  const ticket = ++drawn;
+  const [part, measure] = current!;
+  const fit = $("fit");
+  const music = $("draft-notation");
+  const use = $<HTMLButtonElement>("edit-use");
+  try {
+    const xml = await invoke<string>("draft_musicxml", { part, measure, reading: draft!.reading() });
+    const svg = await renderMusicXml(xml);
+    if (ticket !== drawn) return;
+    fit.textContent = "Adds up ✓";
+    fit.className = "fit ok";
+    music.innerHTML = svg;
+    music.classList.remove("stale");
+    use.disabled = false;
+  } catch (e) {
+    if (ticket !== drawn) return;
+    fit.textContent = typeof e === "string" ? e : describe(e as ReadingError, draft!.voices.length);
+    fit.className = "fit off";
+    music.classList.add("stale");
+    use.disabled = true;
+  }
+}
+
+/// Makes a change to the draft and shows it.
+function edit(change: () => void) {
+  if (!draft) return;
+  // Keys go to the editor, not to the button last clicked.
+  (document.activeElement as HTMLElement | null)?.blur();
+  change();
+  renderEditor();
+}
+
+async function useDraft() {
+  if (!draft || !current) return;
+  const key = current;
+  const [part, measure] = key;
+  let edited: Edited;
+  try {
+    edited = await invoke<Edited>("edit", { part, measure, reading: draft.reading() });
+  } catch (e) {
+    toast(`Couldn't use that rhythm: ${typeof e === "string" ? e : describe(e as ReadingError, draft.voices.length)}`);
+    return;
+  }
+  const m = measureAt(key);
+  m.readings[edited.reading] = { ...draft.reading(), cost: 0, flags: [], by_hand: true };
+  m.chosen = edited.reading;
+  m.reviewed = true;
+  notation.delete(`${part}/${measure}/${edited.reading}`);
+  flagged = edited.flagged;
+  closeEditor();
+  onward();
+}
+
+/// Keys while writing a rhythm, MuseScore's where it has them: 2–7 for
+/// 32nd to whole, "." dot, 0 rest, + tie.
+function editorKey(e: KeyboardEvent): boolean {
+  const d = draft!;
+  const value = "765432".indexOf(e.key);
+  if (value >= 0) edit(() => d.setValue(value));
+  else if (e.key === ".") edit(() => d.toggleDot());
+  else if (e.key === "0" || e.key === "r") edit(() => d.toggleRest());
+  else if (e.key === "+" || e.key === "=") edit(() => d.toggleTie());
+  else if (e.key === "t") edit(() => d.toggleTriplet());
+  else if (e.key === "n") edit(() => d.add());
+  else if (e.key === "Backspace" || e.key === "Delete") edit(() => d.remove());
+  else if (e.key === "ArrowLeft") edit(() => d.select(d.selected - 1));
+  else if (e.key === "ArrowRight") edit(() => d.select(d.selected + 1));
+  else if (e.key === "Enter") useDraft();
+  else if (e.key === "Escape") closeEditor();
+  else return false;
+  return true;
 }
 
 // ---- Export ----
@@ -482,6 +654,27 @@ $("to-export").addEventListener("click", showExport);
 $("save").addEventListener("click", save);
 $("instrument").addEventListener("change", setInstrument);
 $("musescore").addEventListener("click", openInMuseScore);
+$("edit-rhythm").addEventListener("click", openEditor);
+$("edit-cancel").addEventListener("click", closeEditor);
+$("edit-use").addEventListener("click", useDraft);
+$("values").replaceChildren(
+  ...VALUES.slice(0, 6).map((name, value) => {
+    const b = el("button", { title: `${name} (${7 - value})` });
+    b.dataset.value = String(value);
+    b.innerHTML = `${glyph(false, value, 0)}<kbd>${7 - value}</kbd>`;
+    b.addEventListener("click", () => edit(() => draft!.setValue(value)));
+    return b;
+  }),
+);
+const tools: [string, () => void][] = [
+  ["t-dot", () => draft!.toggleDot()],
+  ["t-rest", () => draft!.toggleRest()],
+  ["t-tie", () => draft!.toggleTie()],
+  ["t-triplet", () => draft!.toggleTriplet()],
+  ["t-add", () => draft!.add()],
+  ["t-remove", () => draft!.remove()],
+];
+for (const [id, change] of tools) $(id).addEventListener("click", () => edit(change));
 $("back-to-review").addEventListener("click", () => {
   show("review");
   if (!current && flagged.length) select(flagged[0]);
@@ -489,7 +682,14 @@ $("back-to-review").addEventListener("click", () => {
 
 document.addEventListener("keydown", (e) => {
   if ($("review").hidden || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+  if (draft) {
+    if (editorKey(e)) e.preventDefault();
+    return;
+  }
+  if (e.key === "e" && current) {
+    openEditor();
+    e.preventDefault();
+  } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
     const k = neighbour(e.key === "ArrowRight" ? 1 : -1);
     if (k) select(k);
     e.preventDefault();

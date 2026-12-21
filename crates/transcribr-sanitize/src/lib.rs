@@ -19,9 +19,9 @@ pub use music::{
     RawEventKind, RawHead, Ties,
 };
 pub use session::{
-    Attributes, Bounds, Choice, ChoiceError, Flag, Fraction, Location, Reading, ReadingEvent,
-    ReadingVoice, Session, SessionClef, SessionMeasure, SessionPart, SessionPitch, SignName,
-    StepName, TupletSpan, READINGS,
+    Attributes, Bounds, Choice, ChoiceError, Flag, Fraction, Location, Reading, ReadingError,
+    ReadingEvent, ReadingVoice, Session, SessionClef, SessionMeasure, SessionPart, SessionPitch,
+    SignName, StepName, TupletSpan, READINGS,
 };
 
 use transcribr_ir::{Clef, ClefSign, Measure, Pitch, Score, SpanRegistry, Time};
