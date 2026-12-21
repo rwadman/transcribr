@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# Build the desktop app in release mode and start it.
+# Build the desktop app, install it in /Applications and start it.
 #
-# Unlike `cargo tauri dev`, the frontend is embedded in the binary, so the
-# window never reloads when dist/ or the Rust sources change underneath it.
-# `--no-bundle` skips the .app/.dmg; the binary still gets Tauri's
-# custom-protocol feature, which a plain `cargo build --release` leaves out.
+# Builds only the macOS .app bundle (no .dmg), replaces any installed copy
+# of it, and opens the new one. A copy that's already running is quit first:
+# otherwise `open` would just bring the old one to the front.
 #
 # Usage: scripts/run-app.sh [sheet.pdf]
 
@@ -12,6 +11,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_DIR="$ROOT/crates/transcribr-app"
+APP_NAME="transcribr.app"
+BUNDLE="$ROOT/target/release/bundle/macos/$APP_NAME"
+INSTALLED="/Applications/$APP_NAME"
 
 if ! cargo tauri --version >/dev/null 2>&1; then
     echo "error: tauri-cli not found; install it with:" >&2
@@ -23,6 +25,20 @@ if [ ! -d "$APP_DIR/node_modules" ]; then
     (cd "$APP_DIR" && npm ci)
 fi
 
-(cd "$APP_DIR" && cargo tauri build --no-bundle)
+(cd "$APP_DIR" && cargo tauri build --bundles app)
 
-exec "$ROOT/target/release/transcribr-app" "$@"
+if pgrep -x transcribr-app >/dev/null; then
+    osascript -e 'tell application id "com.transcribr.desktop" to quit'
+    while pgrep -x transcribr-app >/dev/null; do sleep 0.2; done
+fi
+
+rm -rf "$INSTALLED"
+ditto "$BUNDLE" "$INSTALLED"
+
+# The app runs from /, so hand it absolute paths.
+files=()
+for f in "$@"; do
+    files+=("$(cd "$(dirname "$f")" && pwd)/$(basename "$f")")
+done
+
+open -a "$INSTALLED" --args ${files[@]+"${files[@]}"}
