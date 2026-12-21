@@ -3,8 +3,9 @@
 **/*.rs.bk
 
 # Test corpus: personal and copyrighted scores, renders (see PLAN.md §5).
-# Only corpus.manifest.toml at the repo root is committed.
+# Only corpus.manifest.toml (hashes) at the repo root is committed.
 /corpus/
+/corpus-candidates/
 
 # MuseScore backups and autosaves
 *.mscz~

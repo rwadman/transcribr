@@ -1,0 +1,5 @@
+# The detector's model that goes with this commit: a GitHub release
+# holding only detector.onnx and its checksum. `cargo xtask model fetch`
+# downloads it; `cargo xtask model release` publishes a new one.
+release = "detector-1"
+sha256 = "467ef69b8c32e933dfa50b6af368f88850a3598916e67080a8d963ae41973a5e"

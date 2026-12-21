@@ -61,11 +61,28 @@ fn vector_layouts(input: &Path) -> Vec<Option<PageLayout>> {
 /// `TRANSCRIBR_DETECTOR` if set (empty for none, to compare with the
 /// classical detectors), else `detector.onnx` in transcribr's folder of
 /// the user's application data (on macOS
-/// `~/Library/Application Support/transcribr`).
+/// `~/Library/Application Support/transcribr`), else the model the app
+/// brings along ([`set_bundled_detector`]).
 pub fn detector_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("TRANSCRIBR_DETECTOR") {
         return (!path.is_empty()).then(|| path.into());
     }
+    user_detector_path().or_else(|| BUNDLED_DETECTOR.get().filter(|path| path.exists()).cloned())
+}
+
+/// The model an app installs alongside itself.
+static BUNDLED_DETECTOR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Tells transcribr where the app installed its own copy of the detector's
+/// model: used when the user hasn't put one in their data folder. Set it
+/// before the first page is read; only the first call counts.
+pub fn set_bundled_detector(path: PathBuf) {
+    let _ = BUNDLED_DETECTOR.set(path);
+}
+
+/// `detector.onnx` in transcribr's folder of the user's application data,
+/// if it's there.
+fn user_detector_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let data = if cfg!(target_os = "macos") {
         home.map(|h| h.join("Library/Application Support"))

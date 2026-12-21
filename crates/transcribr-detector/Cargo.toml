@@ -2,6 +2,7 @@
 name = "transcribr-detector"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "The learned symbol detector for scans and photos, run with ONNX Runtime"
 
 [dependencies]

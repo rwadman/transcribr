@@ -2,6 +2,7 @@
 name = "transcribr-pipeline"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 transcribr-ir = { path = "../transcribr-ir" }

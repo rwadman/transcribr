@@ -36,6 +36,12 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "license": "AGPL-3.0-or-later",
+    "resources": {
+      "../../LICENSE": "LICENSE",
+      "../../NOTICE.md": "NOTICE.md",
+      "../../licenses/": "licenses/"
+    },
     "windows": {
       "bundleVCRuntime": true
     }

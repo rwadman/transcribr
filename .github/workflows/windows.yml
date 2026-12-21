@@ -20,6 +20,8 @@ on:
       - .github/workflows/windows.yml
       - crates/transcribr-app/tauri.conf.json
       - crates/transcribr-app/build.rs
+      - crates/transcribr-app/tauri.model.json
+      - crates/transcribr-app/models/detector.toml
 
 env:
   CARGO_TERM_COLOR: always
@@ -65,12 +67,27 @@ jobs:
           cache: npm
           cache-dependency-path: crates/transcribr-app/package-lock.json
 
+      # The release and hash models/detector.toml names, as `cargo xtask
+      # model fetch` does (xtask needs Unix).
+      - name: Fetch the detector's model
+        working-directory: crates/transcribr-app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $pin = Get-Content -Raw models\detector.toml
+          $release = [regex]::Match($pin, '(?m)^release = "(.+)"').Groups[1].Value
+          $want = [regex]::Match($pin, '(?m)^sha256 = "(.+)"').Groups[1].Value
+          gh release download $release --pattern detector.onnx --dir models
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $got = (Get-FileHash models\detector.onnx -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) { throw "detector.onnx has hash $got, not $want" }
+
       - name: Build the installer
         working-directory: crates/transcribr-app
         run: |
           npm ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npx --yes "@tauri-apps/cli@$env:TAURI_CLI_VERSION" build --bundles nsis
+          npx --yes "@tauri-apps/cli@$env:TAURI_CLI_VERSION" build --bundles nsis --config tauri.model.json
 
       - uses: actions/upload-artifact@v4
         with:
@@ -84,6 +101,7 @@ jobs:
           $install = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
           if ($install.ExitCode) { throw "the installer failed: $($install.ExitCode)" }
           $folder = "$env:LOCALAPPDATA\transcribr"
+          if (-not (Test-Path "$folder\detector.onnx")) { throw 'the installer left out the detector' }
           $app = Start-Process "$folder\transcribr-app.exe" -PassThru
           $deadline = (Get-Date).AddSeconds(60)
           do {

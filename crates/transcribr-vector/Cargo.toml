@@ -2,6 +2,7 @@
 name = "transcribr-vector"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 transcribr-omr = { path = "../transcribr-omr" }

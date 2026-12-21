@@ -7,6 +7,8 @@ mod detect;
 mod digit_templates;
 mod eval;
 mod labels;
+mod licenses;
+mod model;
 mod mscz;
 mod musescore;
 mod musicxml;
@@ -49,6 +51,12 @@ enum Cmd {
     /// rendering known ones with MuseScore (writes
     /// crates/transcribr-omr/src/signature_templates.txt).
     SignatureTemplates(signature_templates::Args),
+    /// Collect the license texts of the Rust crates transcribr ships (writes
+    /// licenses/rust-crates.txt).
+    Licenses(licenses::Args),
+    /// Fetch the detector's model this commit goes with (to
+    /// crates/transcribr-app/models/), or publish a new one as a GitHub release.
+    Model(model::Args),
 }
 
 fn main() -> anyhow::Result<()> {
@@ -60,5 +68,7 @@ fn main() -> anyhow::Result<()> {
         Cmd::Detect(args) => detect::run(args),
         Cmd::Dataset(args) => dataset::run(args),
         Cmd::SignatureTemplates(args) => signature_templates::run(args),
+        Cmd::Licenses(args) => licenses::run(args),
+        Cmd::Model(args) => model::run(args),
     }
 }
