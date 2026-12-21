@@ -226,9 +226,7 @@ Main crates: `image`, `imageproc`, `lopdf`, `pdfium-render`, `quick-xml`,
 
 ### Test corpus from our own MuseScore library
 
-There are ~58 personal `.mscz` scores on this machine (mostly
-`~/Documents/MuseScore4/Scores` and `~/Documents/MuseScore3/Scores`, 41 MB in
-total; templates excluded). MuseScore can export each one into a ready-made
+A personal library of `.mscz` scores is the first source. MuseScore can export each one into a ready-made
 test case, so we get thousands of measures of ground truth without labelling
 anything by hand.
 
@@ -274,50 +272,45 @@ How we use it:
 - **Dev/test split.** About 20% of scores are held out and only used for
   reported numbers. Otherwise the heuristics end up tuned to the scores we
   look at every day.
-- **Storage.** `corpus/` is **git-ignored**: it holds personal scores and
-  hundreds of MB of renders. The repo commits only the build script and a
-  manifest (score id, source path, hash, split). Anyone can rebuild it, and
-  the source path in the manifest makes it easy to add new scores.
+- **Storage.** `corpus/` is **git-ignored**: it holds personal and
+  copyrighted scores and hundreds of MB of renders. The repo commits only the
+  build script and a manifest of hashes. Point the script at your own scores to
+  build a corpus like it.
 
 Clean renders are much easier than real scans, so the corpus also gets a
 small set of real scans/photos with hand-checked truth (see §7).
 
-### Second source: the band library (Google Drive, "Swing swing swing")
+### Second source: a big band library
 
-`~/Library/CloudStorage/GoogleDrive-…/My Drive/Swing swing swing/Noter/` is a
-big band library: one folder per instrument (`Trumpet`, `Trombon`,
-`Sax 1 - alt`, `Sax 2 - tenor`, `Sax 3 - bariton`, `Piano`, `Bas`,
-`Trummor`, `Sång`) plus `Partitur` with full scores. About 300 PDFs and 25
-`.mscz`. It's the real use case (parts for a band), and it gives three
-tiers of test data:
+A private library of big band parts, one PDF per instrument, plus full
+scores, some with their `.mscz`. It's the real use case (parts for a band),
+and it gives three tiers of test data:
 
-| Tier | What | Count (approx.) | Truth | Use |
-|---|---|---|---|---|
-| A | Parts/scores exported by MuseScore, with the `.mscz` in `Partitur/` (18 big band + 7 octet arrangements) | ~200 PDFs | **Yes:** export parts from the `.mscz` (`--score-parts`), one `truth.musicxml` per part | Main accuracy benchmark on real parts: transposed instruments, multi-bar rests, chord symbols, repeats |
-| B | Vector PDFs from MuseScore whose `.mscz` isn't here, plus vector PDFs from other sources (e.g. *Georgia On My Mind*, *Bye Bye Blackbird*) | ~55 | Sometimes: match against the `~/Documents/MuseScore*` scores by title | Tests engraving styles other than our own; tests the born-digital PDF path |
-| C | **Real scans** (NAPS2/pypdf/macOS), e.g. *Merlin*, *In walked bud*, *I hope its spring for you* | ~26 | Not yet | Must never produce corrupt output (hard gate). Visual spot checks. Becomes truth over time (below). |
+| Tier | What | Truth | Use |
+|---|---|---|---|
+| A | Parts/scores exported by MuseScore, with their `.mscz` | **Yes:** export parts from the `.mscz` (`--score-parts`), one `truth.musicxml` per part | Main accuracy benchmark on real parts: transposed instruments, multi-bar rests, chord symbols, repeats |
+| B | Vector PDFs from MuseScore whose `.mscz` isn't here, plus vector PDFs from other sources | Sometimes: match against the other scores by title | Tests engraving styles other than our own; tests the born-digital PDF path |
+| C | **Real scans** | Not yet | Must never produce corrupt output (hard gate). Visual spot checks. Becomes truth over time (below). |
 
 Practical points:
 
-- **Strictly read-only.** The folder syncs to Google Drive and is shared
-  with the band. The build script copies files into `corpus/` and never
-  writes, renames or creates anything in the Drive folder, not even
-  MuseScore autosave/backup files. MuseScore only ever opens the copy.
-- **Online-only files.** About 40% of the PDFs couldn't be read while
-  surveying, probably because Drive stores them online only. Mark the folder
-  "Available offline" in Drive, or let the script copy with retries and
-  report what it skipped.
+- **Strictly read-only.** Sources may be folders that sync to other people.
+  The build script copies files into `corpus/` and never writes, renames or
+  creates anything in a source, not even MuseScore autosave/backup files.
+  MuseScore only ever opens the copy.
+- **Online-only files.** A cloud drive may keep files online only, where they
+  can't be read. The script reports what it skipped; mark the folder as
+  available offline and run it again.
 - **Old PDF vs current `.mscz`.** A part PDF in tier A may have been
   exported before the score was last edited. Truth always comes from a
   fresh export of the `.mscz`. The old PDF is used as an extra input only
   if its page count and measure count match the fresh export; otherwise
   it's listed as "stale" and skipped.
-- **Copyright.** Many arrangements are published charts (*Woodchoppers
-  Ball*, *Tuxedo Junction*, *Stompin' at the Savoy*…). They stay local
+- **Copyright.** Many arrangements are published charts. They stay local
   only: never in git, never in CI artefacts that leave the machine.
 - **Scans become truth over time.** Run transcribr on a tier C scan, fix
-  the result in MuseScore, and save the corrected `.mscz` back into
-  `corpus/` (not Drive) as `truth.mscz`. That scan then moves into the
+  the result in MuseScore, and save the corrected `.mscz` into `corpus/` (not
+  the source) as `truth.mscz`. That scan then moves into the
   benchmark. Using the tool turns real scans into a growing hand-checked
   test set, and those are exactly the cases the renders can't cover.
 
@@ -368,11 +361,11 @@ paths to personal folders never get committed:
 ```toml
 [[source]]
 name = "musescore4"
-path = "~/Documents/MuseScore4/Scores"        # also ~/Documents/MuseScore3/Scores
+path = "~/Documents/MuseScore4/Scores"
 [[source]]
-name = "swing"
-path = "~/Library/CloudStorage/GoogleDrive-…/My Drive/Swing swing swing"
-exclude = ["Foton", "Inspelningar", "Dokument"]
+name = "band"
+path = "~/Documents/Band"
+exclude = ["Photos", "Recordings"]
 ```
 
 Every source is treated as read-only. There's no flag for it, because
@@ -383,9 +376,9 @@ nothing is ever written to any of them.
 1. **Discover.** Walk each source read-only for `.mscz` and `.pdf`. Skip
    `*.mscz~` backups, `Templates/`, `.DS_Store` and autosaves.
 2. **Copy and dedupe.** Copy into `corpus/<id>/`. The id is the
-   normalized title plus a short content hash. Identical copies (e.g. the
-   live Drive folder vs `~/Documents/drive bkup`) collapse into one entry.
-   Different versions (big band vs `oktett/`) stay separate. Files Drive
+   normalized title plus a short content hash. Identical copies (e.g. a
+   live folder and its backup) collapse into one entry.
+   Different versions (big band vs octet) stay separate. Files Drive
    keeps online-only are recognized by their `dataless` flag. They're skipped
    straight away and reported, instead of being read: reading one makes
    macOS ask Drive to fetch it, and if the Drive app isn't running that
@@ -415,11 +408,11 @@ nothing is ever written to any of them.
    (gzipped symbol labels). MuseScore's exit code isn't trusted (see
    "MuseScore smoke test" below). Every expected file is checked to exist,
    and missing ones are rerun one output per process.
-6. **Stale check for old PDFs.** An old MuseScore PDF from Drive is
+6. **Stale check for old PDFs.** An old MuseScore PDF from a source is
    attached to the matching score or part (matched by title plus part name,
    e.g. `Blue Skies-Trumpet_in_Bb`) only if its page count equals the
    fresh export's. Otherwise it's listed as `stale`. Timestamps can't be
-   used: Drive gives every file the same modification date. A PDF can't be
+   used: a synced folder can give every file the same modification date. A PDF can't be
    measure-counted without OMR, so page count is the best available check.
 7. **Variants.** Re-render every unit at 200 dpi with three style files:
    Bravura, Petaluma and MuseJazz music fonts (the default render is
@@ -441,7 +434,7 @@ nothing is ever written to any of them.
 9. **Manifest and report.**
    - `corpus/manifest.json` (local): every entry with source path, hash,
      tier, split, part list, page/measure counts, stale/skipped status.
-   - Committed `corpus.manifest.toml`: id, tier, split and hash only. It
+   - Committed `corpus.manifest.toml`: tier, split and hash only. It
      lets us notice if the corpus changes between runs.
    - Summary printed at the end and saved as `corpus/report.md`: counts
      per tier, parts exported, content totals (notes, rests, tuplets,
@@ -450,14 +443,14 @@ nothing is ever written to any of them.
      the sources were unchanged.
 
 Rerunning is incremental: MuseScore only runs for units whose outputs are
-missing. After starting Google Drive and syncing, a rerun picks up the
+missing. After syncing a cloud drive, a rerun picks up the
 files that were online-only.
 
 **Done when:**
 
 - every readable score in both sources is exported, and has passed the
   checker and the MuseScore round trip;
-- the Drive folder is byte-for-byte unchanged (checked by comparing a
+- the source folders are byte-for-byte unchanged (checked by comparing a
   listing with modification times before and after);
 - `cargo xtask eval` runs over the corpus. It prints all zeros until
   recognition exists, but the plumbing works from day one.

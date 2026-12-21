@@ -2,6 +2,7 @@
 name = "transcribr-ml"
 version = "0.1.0"
 description = "Training the learned symbol detector for scans and photos (PLAN.md M6)"
+license = "AGPL-3.0-or-later"
 requires-python = ">=3.11,<3.13"
 dependencies = [
     "numpy>=1.26",

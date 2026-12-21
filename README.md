@@ -184,6 +184,12 @@ npm ci
 cargo tauri build --bundles nsis
 ```
 
+That installer leaves out the detector's model. To include it, download
+`detector.onnx` from the release that
+[models/detector.toml](crates/transcribr-app/models/detector.toml) names, put
+it in `crates\transcribr-app\models`, and add `--config tauri.model.json` to
+the build command.
+
 The installer ends up in `target\release\bundle\nsis`, in the `transcribr`
 folder.
 
@@ -205,9 +211,13 @@ program file.
 
 ### Scans and photos
 
-Scans and photos read much better with the learned symbol detector. Its model
-isn't included in the repository; [ml/README.md](ml/README.md) describes how to
-train it. transcribr loads it from:
+Scans and photos read much better with the learned symbol detector. The app's
+installers include its model. It isn't kept in the repository: each model is
+attached to a GitHub release of its own, and `cargo xtask model fetch`
+downloads the one the code goes with (see
+[crates/transcribr-app/README.md](crates/transcribr-app/README.md)). The
+command-line tool, and the app if you want another model than its own, load it
+from:
 
 | System | Path |
 |---|---|
@@ -221,3 +231,10 @@ train it. transcribr loads it from:
 - [crates/transcribr-app/README.md](crates/transcribr-app/README.md): running
   and checking the desktop app, and its Windows build
 - [ml/README.md](ml/README.md): training the symbol detector
+
+## License
+
+transcribr is free software under the GNU Affero General Public License,
+version 3 or later: see [LICENSE](LICENSE). [NOTICE.md](NOTICE.md) has the
+credits and the licenses of the software and fonts it includes. The scores you
+make with it are yours.

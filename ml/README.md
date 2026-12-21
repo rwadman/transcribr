@@ -7,9 +7,11 @@ rests, clefs, accidentals, flags, dynamics, stems, barlines, beams and text
 regions, 81 classes in all. transcribr runs it with ONNX Runtime
 (`crates/transcribr-detector`).
 
-Everything here is trained on the local corpus, so datasets, checkpoints and
-models stay local like the corpus itself (`runs/` and `*.onnx` are
-git-ignored).
+Everything here is trained on the local corpus, which can't be redistributed
+(PLAN.md §5), so datasets and checkpoints stay local like the corpus itself.
+An exported model holds only weights and class names. It isn't kept in git
+(`runs/` and `*.onnx` are git-ignored): the model the app's installers bring
+along is attached to a GitHub release (see `crates/transcribr-app/README.md`).
 
 ## Data
 

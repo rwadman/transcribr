@@ -6,7 +6,7 @@ truth for jazz, swing, big band, funk, latin, pop arrangements and lead sheets, 
 types the corpus lacks: PDFs from other notation programs, real scans and phone photos.
 
 **The copyright rule from PLAN.md §5 still applies to everything here.** Downloads go to
-`~/kod/transcribr/corpus-candidates/` or `corpus/`, both outside git. A "CC0" or "public domain" label on
+`corpus-candidates/` or `corpus/`, both outside git. A "CC0" or "public domain" label on
 a jazz or pop file is often wrong: the uploader licensed their *arrangement*, but the tune is still
 under copyright. Treat every jazz or pop source below as local-only, whatever its label says.
 
@@ -218,11 +218,11 @@ photo tier with truth, and **pick 20–50 IMSLP and military band PDFs by hand**
 Finale, Sibelius and Dorico inputs.
 
 All three are local-only, like the rest of `corpus/`. Only `corpus.manifest.toml` is committed, and
-it holds titles and hashes, not music.
+it holds hashes, not titles or music.
 
 ## Samples checked
 
-Under `~/kod/transcribr/corpus-candidates/` (outside the repo):
+Under `corpus-candidates/` (outside the repo):
 
 - `pdmx/PDMX.csv` and 5 `.mxl` samples, taken from the first 60 MB of `mxl.tar.gz`.
 - `openewld/`: 4 `.mxl` lead sheets.
