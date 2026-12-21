@@ -243,7 +243,10 @@ fn page_name(part: Option<usize>, index: usize) -> String {
 mod tests {
     use super::*;
     use std::io::Cursor;
-    use transcribr_sanitize::{RawEvent, RawEventKind, RawHead, RawMeasure, RawStaff, RawSystem};
+    use transcribr_sanitize::{
+        Fraction, Marking, MarkingKind, RawEvent, RawEventKind, RawHead, RawMeasure, RawStaff,
+        RawSystem,
+    };
 
     /// Two bars of four quarters, with costs that aren't round numbers,
     /// placed on one page.
@@ -294,6 +297,15 @@ mod tests {
         }
     }
 
+    /// An "f" set by hand at the start of a bar.
+    fn forte() -> Marking {
+        Marking {
+            offset: Fraction { num: 0, den: 1 },
+            below: true,
+            kind: MarkingKind::Dynamic { text: "f".into() },
+        }
+    }
+
     fn one(doc: Doc) -> Project {
         Project::new(vec![doc], 0)
     }
@@ -327,6 +339,7 @@ mod tests {
         let mut before = doc();
         before.set_instrument(Some("alto sax")).unwrap();
         before.choose(0, 1, 1).unwrap();
+        before.set_markings(0, 1, &[forte()]).unwrap();
         before.place = Some(Place {
             step: Step::Notes,
             selected: Some((0, 1)),
@@ -350,6 +363,7 @@ mod tests {
         bass.inputs = vec![PathBuf::from("/x/All of Me - Bass.pdf")];
         bass.pages = vec![b"\x89PNG bass".to_vec()];
         bass.choose(0, 0, 1).unwrap();
+        bass.set_markings(0, 1, &[forte()]).unwrap();
         bass.place = Some(Place {
             step: Step::Bars,
             selected: Some((0, 1)),
@@ -404,6 +418,7 @@ mod tests {
         let mut before = doc();
         before.set_structure(before.structure.clone());
         before.choose(0, 1, 1).unwrap();
+        before.set_markings(0, 1, &[forte()]).unwrap();
         let mut after = read(Cursor::new(saved(&one(before)))).unwrap();
         let after = after.current();
         let mut structure = after.structure.clone();
@@ -412,6 +427,7 @@ mod tests {
         let kept = &after.session.parts[0].measures[1];
         assert!(kept.reviewed);
         assert_eq!(kept.chosen, 1);
+        assert_eq!(after.session.markings(0, 1).unwrap().markings, [forte()]);
     }
 
     #[test]

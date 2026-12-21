@@ -148,6 +148,15 @@ const SNIPPET = ${JSON.stringify(SNIPPET)};
 const measures = opened.session.parts[0].measures;
 const source = (i) => (measures[i].same_as ?? null) === null ? i : source(measures[i].same_as);
 const shape = (i) => JSON.stringify(measures[i].readings[0].voices.map((v) => v.events.map((e) => e.pitches)));
+// Every bar's markings; a hairpin of bar 1 runs into bar 2.
+const marks = measures.map(() => []);
+marks[0].push({ kind: 'hairpin', crescendo: true, offset: { num: 0, den: 1 }, to_measure: 1, to: { num: 1, den: 1 }, below: true });
+const markings = (i) => structuredClone({
+  markings: marks[i],
+  hairpins_from: i === 1 ? [0] : [],
+  places: [[0, 1], [1, 4], [1, 2], [3, 4]].map(([num, den]) => ({ num, den })),
+  beat_den: 4,
+});
 const flagged = () => opened.flagged.filter(([, i]) => !measures[i].reviewed);
 // A second part, added later: by the first, its key is wrong at bar 2.
 const second = structuredClone(opened);
@@ -216,6 +225,8 @@ window.__TAURI__ = {
         case 'set_unsaved': window.__unsaved = args.unsaved; return null;
         case 'ask_unsaved': return window.__answer;
         case 'close_window': return null;
+        case 'markings': return markings(args.measure);
+        case 'set_markings': marks[args.measure] = structuredClone(args.markings); return markings(args.measure);
         case 'choose': measures[args.measure].reviewed = true; return flagged();
         default: throw 'not in the smoke test: ' + cmd;
       }
@@ -431,8 +442,51 @@ const mouse = (target, type, x, y) =>
     set('#measure-signatures .key', '');
     await wait(300);
 
+    // Dynamics and text: added, changed and removed in the bar.
+    const saved = () => JSON.stringify(marks[2].map(({ kind, text, offset, below, to_measure, to }) =>
+      [kind, text, offset.num + '/' + offset.den, below, to_measure, to && to.num + '/' + to.den].filter((x) => x !== undefined)));
+    const markingSaves = (n) => __calls.filter((c) => c === 'set_markings').length === n;
+    check($$('.marking').length === 0, 'notes: bar 3 has no dynamics yet');
+    $('#save-work').click();
+    await wait(100);
+    check(window.__unsaved === false, 'notes: saved before the dynamics');
+    button('#markings', '+ Dynamic').click();
+    await wait(200);
+    set('.marking.dynamic select[title="Dynamic"]', 'ff');
+    await wait(200);
+    check(window.__unsaved === true, 'notes: a new dynamic is unsaved');
+    await wait(200);
+    set('.marking.dynamic select[title^="Where"]', '1/4');
+    await wait(200);
+    check(saved() === '[["dynamic","ff","1/4",true]]', 'notes: ff on beat 2, not ' + saved());
+    check($('.marking.dynamic select[title^="Where"]').selectedOptions[0].textContent === 'beat 2', 'notes: it says beat 2');
+    button('#markings', '+ Text').click();
+    await wait(200);
+    check(markingSaves(3), 'notes: a text with nothing in it is not sent');
+    check(document.activeElement === $('.marking.words input'), 'notes: a new text can be typed at once');
+    set('.marking.words input', 'Solo');
+    await wait(200);
+    button('#markings', '+ Hairpin').click();
+    await wait(200);
+    set('.marking.hairpin select[title="Bar it ends in"]', '3');
+    await wait(200);
+    check(saved().includes('["hairpin","0/1",true,3,"1/1"]') && saved().includes('["words","Solo","0/1",false]'),
+      'notes: text and a hairpin to the end of bar 4, not ' + saved());
+    check($('.marking.hairpin select[title^="Where it ends"]').selectedOptions[0].textContent === 'the end', 'notes: it ends at the end');
+    button('.marking.dynamic', '✕').click();
+    await wait(200);
+    set('.marking.words input', '');
+    await wait(200);
+    check(!saved().includes('dynamic') && !saved().includes('words'), 'notes: removed, and a cleared text goes too: ' + saved());
+    $('.box[data-key="0/1"]').click();
+    await wait(200);
+    check(text('#markings').includes('runs into this bar from bar 1'), 'notes: bar 2 names the hairpin into it: ' + text('#markings'));
+    $('.box[data-key="0/2"]').click();
+    await wait(200);
+
     key('e');
     await wait(300);
+    check($('#markings').hidden, 'notes: no dynamics while writing a bar');
     check($('#measure-signatures').hidden, 'notes: no signatures while writing a bar');
     check(!$('#editor').hidden, 'notes: E opens the rhythm editor');
     check($$('#chips .chip:not(.end)').length === 4, 'notes: the editor shows 4 notes, not ' + $$('#chips .chip:not(.end)').length);

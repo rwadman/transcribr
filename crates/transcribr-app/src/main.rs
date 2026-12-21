@@ -24,7 +24,7 @@ use tauri_plugin_dialog::{
 };
 use transcribr_pipeline::compare::Disagreement;
 use transcribr_pipeline::musescore;
-use transcribr_sanitize::{ChoiceError, Reading, ReadingError, Structure};
+use transcribr_sanitize::{BarMarkings, ChoiceError, Marking, Reading, ReadingError, Structure};
 use work::Place;
 
 /// File types the app opens.
@@ -412,6 +412,37 @@ fn lookalikes(
     state.with_doc(|doc| Ok(doc.session.lookalikes(part, measure)))
 }
 
+/// A measure's dynamics, hairpins, rehearsal and tempo marks and text.
+#[tauri::command]
+fn markings(
+    state: State<'_, AppState>,
+    part: usize,
+    measure: usize,
+) -> Result<BarMarkings, String> {
+    state.with_doc(|doc| {
+        doc.session
+            .markings(part, measure)
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// Replaces a measure's markings; returns them as they now are.
+#[tauri::command]
+fn set_markings(
+    state: State<'_, AppState>,
+    part: usize,
+    measure: usize,
+    markings: Vec<Marking>,
+) -> Result<BarMarkings, String> {
+    state.change_doc(|doc| {
+        doc.set_markings(part, measure, &markings)
+            .map_err(|e| match e {
+                ChoiceError::Unmarkable { reason, .. } => reason.to_string(),
+                e => e.to_string(),
+            })
+    })
+}
+
 /// Takes the bars as checked: the session is rebuilt from them. Returns
 /// the document as newly opened.
 #[tauri::command]
@@ -676,6 +707,8 @@ fn main() {
             link,
             unlink,
             lookalikes,
+            markings,
+            set_markings,
             set_instrument,
             export,
             save_work,

@@ -913,6 +913,44 @@ main {
   background: var(--current-fill);
 }
 
+/* Dynamics and text: a row of fields for each */
+#markings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.marking {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.marking select,
+.marking input {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 6px;
+}
+
+.marking input {
+  width: 150px;
+}
+
+.marking input.short {
+  width: 52px;
+}
+
+.marking .chip-link {
+  margin-left: auto;
+}
+
 /* Writing the rhythm by hand */
 
 #edit-rhythm {
