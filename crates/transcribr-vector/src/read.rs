@@ -14,7 +14,7 @@ use crate::extract::{Fill, Glyph, Line, VectorPage};
 
 type Head = transcribr_omr::Head;
 
-fn is_music(ch: char) -> bool {
+pub(crate) fn is_music(ch: char) -> bool {
     ('\u{E000}'..='\u{F8FF}').contains(&ch)
 }
 
@@ -1393,8 +1393,6 @@ fn staff_markings(
         })
         .collect();
     glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
-    // Text drawn more than once on the spot (for boldness) counts once.
-    glyphs.dedup_by(|a, b| a.ch == b.ch && (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5);
 
     // Rehearsal marks: the text inside a box (two upright sides of the
     // same height, a little apart).
