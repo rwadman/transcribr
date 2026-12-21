@@ -57,6 +57,8 @@ interface Measure {
   reviewed: boolean;
   /// Plays the same as this measure of its part.
   same_as?: number | null;
+  /// That link was made automatically: the bars read the same.
+  auto_linked?: boolean;
 }
 
 interface Session {
@@ -146,6 +148,9 @@ let currentBar: BarKey | null = null;
 let splitting = false;
 /// Waiting for a box to be dragged over a missed line.
 let drawing = false;
+/// The bars that look like the current one, highlighted on the page.
+let lookalikesOfCurrent: number[] = [];
+
 /// Picking bars on the page: the one the current bar is the same as
 /// ("source"), or bars to make (or stop being) the same as it
 /// ("followers").
@@ -332,6 +337,8 @@ function updateBoxes() {
     box.classList.toggle("current", same(current, [p, i]));
     const to = sourceOf([p, i]);
     box.classList.toggle("linked", to !== i);
+    box.classList.toggle("auto", to !== i && !!m.auto_linked);
+    box.classList.toggle("lookalike", !!current && current[0] === p && lookalikesOfCurrent.includes(i));
     if (to !== i) box.dataset.same = `= ${barNumbers[p][to]}`;
     else delete box.dataset.same;
   });
@@ -369,6 +376,7 @@ function updateStatus() {
 function select(key: Key) {
   closeEditor();
   setPicking(null);
+  lookalikesOfCurrent = [];
   current = key;
   updateBoxes();
   showMeasure(key);
@@ -588,6 +596,8 @@ function renderBarBoxes() {
       if (j === 0) edges.push(["start", bar.x0]);
       for (const [edge, x] of edges) {
         const handle = el("div", { className: "barline-handle", title: "Drag to move this barline" });
+        handle.dataset.key = `${i}/${j}`;
+        handle.dataset.edge = edge;
         Object.assign(handle.style, {
           left: `${(x / size.width) * 100}%`,
           top: box.style.top,
@@ -991,6 +1001,16 @@ function chip(label: string, title: string, onclick: () => void, className = "")
   return b;
 }
 
+/// A chip for a bar of the current part: hovering it highlights the bar
+/// on the page.
+function barChip(p: number, m: number, label: string, title: string, onclick: () => void, className = "") {
+  const b = chip(label, title, onclick, className);
+  const box = () => document.querySelector<HTMLElement>(`.box[data-key="${p}/${m}"]`);
+  b.addEventListener("mouseenter", () => box()?.classList.add("hovered"));
+  b.addEventListener("mouseleave", () => box()?.classList.remove("hovered"));
+  return b;
+}
+
 /// The bar's links: what it plays the same as, or what follows it and
 /// what looks like it, and the ways to change them.
 async function showSameBars(key: Key) {
@@ -999,8 +1019,9 @@ async function showSameBars(key: Key) {
   const bar = (m: number) => barNumbers[p][m];
   const to = sourceOf(key);
   if (to !== i) {
+    const how = measureAt(key).auto_linked ? " Linked automatically: they read the same." : "";
     body.replaceChildren(
-      el("p", {}, `Plays the same as bar ${bar(to)}.`),
+      el("p", {}, `Plays the same as bar ${bar(to)}.${how}`),
       el(
         "div",
         { className: "same-actions" },
@@ -1018,6 +1039,8 @@ async function showSameBars(key: Key) {
     // No suggestions, then.
   }
   if (!same(current, key)) return;
+  lookalikesOfCurrent = lookalikes;
+  updateBoxes();
   const rows: Node[] = [];
   if (followers.length) {
     rows.push(
@@ -1025,7 +1048,9 @@ async function showSameBars(key: Key) {
         "div",
         { className: "same-row" },
         el("span", { className: "same-label" }, "Followed by"),
-        ...followers.map((m) => chip(`${bar(m)} ✕`, `Unlink bar ${bar(m)}`, () => unlinkBar([p, m]), "on")),
+        ...followers.map((m) =>
+          barChip(p, m, `${bar(m)} ✕`, `Unlink bar ${bar(m)}`, () => unlinkBar([p, m]), measureAt([p, m]).auto_linked ? "on auto" : "on"),
+        ),
       ),
       el("p", { className: "same-note" }, "What you pick here goes for them too."),
     );
@@ -1036,7 +1061,7 @@ async function showSameBars(key: Key) {
         "div",
         { className: "same-row" },
         el("span", { className: "same-label" }, "Looks like"),
-        ...lookalikes.map((m) => chip(`${bar(m)} +`, `Make bar ${bar(m)} play the same as this one`, () => linkBars(p, [m]))),
+        ...lookalikes.map((m) => barChip(p, m, `${bar(m)} +`, `Make bar ${bar(m)} play the same as this one`, () => linkBars(p, [m]))),
         ...(lookalikes.length > 1
           ? [chip("Link all", "Make them all play the same as this one", () => linkBars(p, lookalikes), "all")]
           : []),

@@ -12,6 +12,8 @@
   --done: #2f8f5b;
   --done-fill: rgba(47, 143, 91, 0.12);
   --current: #2f6fe0;
+  --same: #8b5cf6;
+  --same-fill: rgba(139, 92, 246, 0.12);
   --shadow: 0 1px 2px rgba(20, 24, 40, 0.06), 0 4px 16px rgba(20, 24, 40, 0.06);
   color-scheme: light dark;
 }
@@ -716,6 +718,29 @@ main {
   background: var(--surface);
   border-radius: 3px;
   padding: 0 3px;
+}
+
+/* Linked automatically: dotted rather than dashed. */
+.box.linked.auto {
+  border-style: dotted;
+}
+
+/* The bars that look like the current one; stronger while hovered (on
+   the page, or as a chip in the panel). */
+.box.lookalike {
+  border: 2px dashed var(--same);
+  background: var(--same-fill);
+}
+
+.box.lookalike:hover,
+.box.hovered {
+  border: 2.5px solid var(--same);
+  background: rgba(139, 92, 246, 0.24);
+  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.35);
+}
+
+.chip-link.auto {
+  border-style: dotted;
 }
 
 .pages.picking .box {

@@ -53,6 +53,7 @@ impl Doc {
         let raw: Vec<RawPage> = recognized.iter().map(|p| p.layout.to_raw_page()).collect();
         let structure = Structure::of(&raw);
         let mut session = Session::from_pages(&raw);
+        session.link_lookalikes();
         session.instrument =
             transcribr_pipeline::guess_instrument(&session, &inputs).map(|i| i.name.to_string());
         let pages = recognized.iter().map(|p| png(&p.display)).collect();
@@ -116,6 +117,7 @@ impl Doc {
     pub fn set_structure(&mut self, structure: Structure) {
         let mut session = Session::from_pages(&structure.apply(&self.raw));
         session.keep_choices(&self.session);
+        session.link_lookalikes();
         session.instrument = self.session.instrument.take();
         self.session = session;
         self.structure = structure;

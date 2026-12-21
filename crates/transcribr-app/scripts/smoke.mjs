@@ -1,0 +1,366 @@
+// Smoke test of the built window (`npm run build` first): serves dist/
+// with the Tauri backend replaced by a stand-in answering from a small
+// made-up sheet, drives the Bars step and the notes step in headless
+// Chrome, and fails if anything that should render doesn't, or a script
+// error or error toast shows up. Usage: `npm run smoke` (Chrome from
+// $CHROME, else found where it's usually installed).
+
+import { spawn, spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
+import { deflateSync } from "node:zlib";
+
+// ---- The sheet: one part, two lines of four 4/4 bars ----
+
+const pitch = (step, octave = 4) => ({ step, alter: 0, octave });
+const quarter = (p) => ({ kind: "notes", duration: { num: 1, den: 4 }, pitches: [p], tied: [] });
+const reading = (events, flags = []) => ({ cost: 0, voices: [{ events, tuplets: [] }], flags });
+const RIFF = [pitch("E"), pitch("G"), pitch("B"), pitch("G")].map(quarter);
+const OTHER = [pitch("C"), pitch("D"), pitch("C"), pitch("D")].map(quarter);
+const EMPTY = { cost: 0, voices: [], flags: [] };
+const GUESSED = RIFF.map((e, i) => ({ ...e, duration: [{ num: 1, den: 2 }, { num: 1, den: 8 }, { num: 1, den: 8 }, { num: 1, den: 4 }][i] }));
+
+// Bars 1, 3 and 6 are the riff read surely; 4 the riff with its rhythm
+// guessed (to check); 5 follows 1, linked automatically.
+const kinds = ["riff", "other", "riff", "unsure", "follows", "riff", "other", "other"];
+const measures = kinds.map((kind, i) => {
+  const line = Math.floor(i / 4);
+  const x0 = 100 + (i % 4) * 200;
+  return {
+    location: { page: 0, bounds: { x0, y0: 200 + line * 300, x1: x0 + 199, y1: 240 + line * 300 } },
+    attributes: i === 0 ? { clef: { sign: "g", line: 2, octave_change: 0 }, key: 0, time: [4, 4] } : { clef: null },
+    length: { num: 1, den: 1 },
+    new_system: i === 4,
+    count: 1,
+    multi_rest: false,
+    flags: [],
+    readings:
+      kind === "other"
+        ? [reading(OTHER), EMPTY]
+        : kind === "unsure"
+          ? [reading(GUESSED, ["guessed_rhythm"]), EMPTY]
+          : [reading(RIFF), EMPTY],
+    chosen: 0,
+    reviewed: false,
+    ...(kind === "follows" ? { same_as: 0, auto_linked: true } : {}),
+  };
+});
+const structure = {
+  systems: [0, 1].map((line) => ({
+    page: 0,
+    system: line,
+    staves: [[200 + line * 300, 240 + line * 300]],
+    bars: [0, 1, 2, 3].map((j) => ({
+      x0: 100 + j * 200,
+      x1: 299 + j * 200,
+      time: line === 0 && j === 0 ? [4, 4] : null,
+      keys: [line === 0 && j === 0 ? 0 : null],
+      multi_rest: null,
+      structure: {},
+      flags: line === 0 && j === 2 ? ["uncertain_barline"] : [],
+    })),
+  })),
+};
+const opened = {
+  title: "Smoke",
+  pages: [{ width: 1000, height: 1400 }],
+  session: { parts: [{ name: "Part 1", measures }], instrument: null },
+  flagged: [[0, 3]],
+  instruments: [],
+  structure,
+  bars_checked: false,
+};
+
+// A one-bar score for every reading, so Verovio draws something.
+const MUSICXML = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0"><part-list><score-part id="P1"><part-name></part-name></score-part></part-list>
+<part id="P1"><measure number="1"><attributes><divisions>1</divisions><key><fifths>0</fifths></key>
+<time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
+<note><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure></part></score-partwise>`;
+
+/// A blank grayscale PNG.
+function png(width, height) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0);
+    body.copy(out, 4);
+    out.writeUInt32BE(crc(body), body.length + 4);
+    return out;
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  const rows = Buffer.alloc((width + 1) * height, 0xff);
+  for (let y = 0; y < height; y++) rows[y * (width + 1)] = 0;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(rows)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+// ---- In the page: the stand-in backend, then the steps ----
+
+const stub = `
+window.__errors = [];
+addEventListener('error', (e) => __errors.push('error: ' + e.message + ' (' + e.filename + ':' + e.lineno + ')'));
+addEventListener('unhandledrejection', (e) => __errors.push('rejection: ' + (e.reason && (e.reason.stack || e.reason))));
+const opened = ${JSON.stringify(opened)};
+const PNG = Uint8Array.from(atob('${png(100, 140).toString("base64")}'), (c) => c.charCodeAt(0)).buffer;
+const MUSICXML = ${JSON.stringify(MUSICXML)};
+const measures = opened.session.parts[0].measures;
+const source = (i) => (measures[i].same_as ?? null) === null ? i : source(measures[i].same_as);
+const shape = (i) => JSON.stringify(measures[i].readings[0].voices.map((v) => v.events.map((e) => e.pitches)));
+const flagged = () => opened.flagged.filter(([, i]) => !measures[i].reviewed);
+window.__calls = [];
+window.__TAURI__ = {
+  core: {
+    invoke: async (cmd, args = {}) => {
+      __calls.push(cmd);
+      switch (cmd) {
+        case 'initial_files': return ['/smoke.pdf'];
+        case 'open_files': return structuredClone(opened);
+        case 'page_image': return PNG.slice(0);
+        case 'set_structure': return { ...structuredClone(opened), structure: args.structure, bars_checked: true };
+        case 'reading_musicxml': return MUSICXML;
+        case 'draft_musicxml': throw { kind: 'short', voice: 0, by: { num: 1, den: 4 } };
+        case 'lookalikes':
+          return measures.map((_, i) => i).filter((i) => i !== args.measure && measures[i].readings[0].voices.length
+            && shape(i) === shape(args.measure) && source(i) !== source(args.measure));
+        case 'link': Object.assign(measures[args.measure], { same_as: source(args.to), reviewed: true }); return flagged();
+        case 'unlink': Object.assign(measures[args.measure], { same_as: null }); return flagged();
+        case 'choose': measures[args.measure].reviewed = true; return flagged();
+        default: throw 'not in the smoke test: ' + cmd;
+      }
+    },
+  },
+  event: { listen: async () => {} },
+  webview: { getCurrentWebview: () => ({ onDragDropEvent: async () => {} }) },
+};
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/// Waits for \`ready()\`, up to \`ms\`.
+const until = async (ready, ms = 5000) => {
+  for (let t = 0; t < ms && !ready(); t += 50) await wait(50);
+};
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => [...document.querySelectorAll(sel)];
+const text = (sel) => ($(sel)?.textContent || '').replace(/\\s+/g, ' ').trim();
+const failures = [];
+const check = (ok, what) => { if (!ok) failures.push(what); };
+const button = (sel, label) => $$(sel + ' button').find((b) => b.textContent.trim().startsWith(label));
+const key = (k) => document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+const mouse = (target, type, x, y) =>
+  target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 }));
+
+(async () => {
+  try {
+    await wait(1500);
+
+    // The Bars step.
+    check(text('#status').startsWith('8 bars on 2 lines'), 'bars: status ' + text('#status'));
+    check($$('.bar-box').length === 8, 'bars: 8 bar boxes, not ' + $$('.bar-box').length);
+    check($$('.barline-handle').length === 10, 'bars: 10 barline handles, not ' + $$('.barline-handle').length);
+    check($$('#lines li').length === 2, 'bars: 2 lines listed');
+    check($$('.bar-box.flagged').length === 1, 'bars: one unsure bar');
+    check(!$('#add-line').hidden && !$('#bars-done').hidden && $('#to-export').hidden, 'bars: header buttons');
+
+    $('.bar-box[data-key="0/1"]').click();
+    await wait(100);
+    check(text('#bar-title') === 'Bar 2', 'bars: bar 2 selected, title ' + text('#bar-title'));
+    check($$('#barline-after button').length === 6, 'bars: six barline choices');
+    check($('#bar-crop').width > 0, 'bars: the crop is drawn');
+    button('#barline-after', 'End + start').click();
+    await wait(100);
+    check($$('.mark.repeat_both').length === 1, 'bars: an end + start repeat is marked');
+
+    // Drag the barline after bar 2 to the right.
+    const handle = $('.barline-handle[data-key="0/1"][data-edge="end"]');
+    const before = $('.bar-box[data-key="0/1"]').style.width;
+    const r = handle.getBoundingClientRect();
+    mouse(handle, 'mousedown', r.x + 5, r.y + 5);
+    mouse(document, 'mousemove', r.x + 40, r.y + 5);
+    mouse(document, 'mouseup', r.x + 40, r.y + 5);
+    await wait(100);
+    check($('.bar-box[data-key="0/1"]').style.width !== before, 'bars: dragging a barline moves it');
+
+    $('#bar-join-next').click();
+    await wait(100);
+    check($$('.bar-box').length === 7, 'bars: joining leaves 7 bars');
+
+    // Add a barline back, in the middle of bar 2.
+    key('b');
+    await wait(50);
+    check($$('.bar-box.splitting').length === 1, 'bars: B waits for a click in the bar');
+    const box = $('.bar-box[data-key="0/1"]').getBoundingClientRect();
+    mouse($('.bar-box[data-key="0/1"]'), 'click', box.x + box.width / 2, box.y + 5);
+    await wait(100);
+    check($$('.bar-box').length === 8, 'bars: adding a barline makes 8 bars again');
+
+    // Draw in a missed line below the others.
+    $('#add-line').click();
+    await wait(50);
+    const page = $('.page').getBoundingClientRect();
+    const at = (fx, fy) => [page.x + fx * page.width, page.y + fy * page.height];
+    mouse($('.page img'), 'mousedown', ...at(0.1, 0.6));
+    mouse(document, 'mousemove', ...at(0.9, 0.63));
+    mouse(document, 'mouseup', ...at(0.9, 0.63));
+    await wait(100);
+    check(text('#status').startsWith('9 bars on 3 lines'), 'bars: after drawing, ' + text('#status'));
+    check(!$('#remove-line').hidden, 'bars: a drawn line can be removed');
+    $('#remove-line').click();
+    await wait(100);
+    check(text('#status').startsWith('8 bars on 2 lines'), 'bars: after removing it, ' + text('#status'));
+
+    $('#bars-done').click();
+    await wait(1500);
+
+    // The notes step, on the bar to check (bar 4).
+    check(__calls.includes('set_structure'), 'notes: the bars were sent');
+    check(text('#measure-title') === 'Bar 4', 'notes: bar 4 to check, title ' + text('#measure-title'));
+    check($('#crop').width > 0, 'notes: the crop is drawn');
+    check($$('#readings li').length === 2, 'notes: two readings listed');
+    await until(() => $$('#readings svg').length > 0 || /Couldn't draw/.test(text('#readings')), 30000);
+    check($$('#readings svg').length > 0, 'notes: readings drawn as notation: ' + text('#readings'));
+    check(text('#same-body').includes('Looks like'), 'notes: lookalikes offered: ' + text('#same-body'));
+    // Bars 1, 3 and 6, and 5, which follows 1.
+    check($$('.box.lookalike').length === 4, 'notes: 4 lookalikes highlighted, not ' + $$('.box.lookalike').length);
+    const chip = button('#same-body .same-row', '3');
+    chip.dispatchEvent(new MouseEvent('mouseenter'));
+    check($('.box[data-key="0/2"]').classList.contains('hovered'), 'notes: hovering a chip highlights its bar');
+    chip.dispatchEvent(new MouseEvent('mouseleave'));
+    check(!$('.box[data-key="0/2"]').classList.contains('hovered'), 'notes: and stops');
+    const auto = $('.box[data-key="0/4"]');
+    check(auto.classList.contains('linked') && auto.classList.contains('auto') && auto.dataset.same === '= 1',
+      'notes: bar 5 shows its automatic link to bar 1');
+
+    button('#same-body', 'Link all').click();
+    await wait(200);
+    check($$('.box.linked').length === 4, 'notes: after Link all, 4 linked bars, not ' + $$('.box.linked').length);
+    check(text('#same-body').includes('Followed by'), 'notes: the bar lists its followers');
+
+    $('.box[data-key="0/2"]').click();
+    await wait(200);
+    check(text('#same-body').startsWith('Plays the same as bar 4'), 'notes: a linked bar says so: ' + text('#same-body'));
+    check($('#choose').hidden, 'notes: a linked bar has no readings to pick');
+    button('#same-body', 'Unlink').click();
+    await wait(200);
+    check(!$('#choose').hidden && $$('#readings li').length === 2, 'notes: unlinked, its readings are back');
+
+    key('e');
+    await wait(300);
+    check(!$('#editor').hidden, 'notes: E opens the rhythm editor');
+    check($$('#chips .chip').length === 4, 'notes: the editor shows 4 notes, not ' + $$('#chips .chip').length);
+    check(text('#fit').length > 0, 'notes: the editor says whether the bar adds up');
+    key('Escape');
+    await wait(100);
+    check($('#editor').hidden, 'notes: Escape closes it');
+  } catch (e) {
+    failures.push('the steps stopped: ' + (e.stack || e));
+  }
+  check(!/Couldn't|Can't/.test(text('#toast')), 'an error toast: ' + text('#toast'));
+  const pre = document.createElement('pre');
+  pre.id = 'smoke';
+  pre.textContent = JSON.stringify({ failures, errors: __errors });
+  document.body.append(pre);
+})();
+`;
+
+// ---- Serve, run Chrome, report ----
+
+const dir = mkdtempSync(join(tmpdir(), "transcribr-smoke-"));
+/// Copies directory `from` into `to`.
+function copyDir(from, to) {
+  mkdirSync(to, { recursive: true });
+  for (const name of readdirSync(from)) {
+    const [src, dst] = [join(from, name), join(to, name)];
+    if (statSync(src).isDirectory()) copyDir(src, dst);
+    else copyFileSync(src, dst);
+  }
+}
+copyDir("dist", dir);
+writeFileSync(join(dir, "stub.js"), stub);
+const index = readFileSync(join(dir, "index.html"), "utf8");
+writeFileSync(join(dir, "index.html"), index.replace('<script type="module"', '<script src="stub.js"></script>\n<script type="module"'));
+
+const types = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css" };
+const server = createServer((req, res) => {
+  const path = join(dir, decodeURIComponent(new URL(req.url, "http://x").pathname));
+  if (!existsSync(path)) return res.writeHead(404).end();
+  res.writeHead(200, { "content-type": types[extname(path)] ?? "application/octet-stream" });
+  res.end(readFileSync(path));
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const url = `http://127.0.0.1:${server.address().port}/index.html`;
+
+const chrome = [
+  process.env.CHROME,
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Chromium.app/Contents/MacOS/Chromium",
+  "google-chrome",
+  "google-chrome-stable",
+  "chromium",
+  "chromium-browser",
+].find((c) => c && (c.includes("/") ? existsSync(c) : spawnSync("which", [c]).status === 0));
+if (!chrome) {
+  console.error("smoke: no Chrome found; set CHROME to its path");
+  process.exit(2);
+}
+// Asynchronously: this process serves the page Chrome loads.
+const run = await new Promise((resolve) => {
+  const child = spawn(chrome, [
+    "--headless=new",
+    "--disable-gpu",
+    "--no-sandbox",
+    "--window-size=1400,1000",
+    "--virtual-time-budget=60000",
+    "--dump-dom",
+    url,
+  ]);
+  let stdout = "";
+  child.stdout.on("data", (d) => (stdout += d));
+  const timer = setTimeout(() => child.kill(), 120_000);
+  child.on("close", () => {
+    clearTimeout(timer);
+    resolve({ stdout });
+  });
+});
+server.close();
+rmSync(dir, { recursive: true, force: true });
+
+const found = /<pre id="smoke">([^<]*)<\/pre>/.exec(run.stdout);
+if (!found) {
+  console.error("smoke: the page never finished\n", run.stdout.slice(-3000));
+  process.exit(1);
+}
+const unescape = (s) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+const { failures, errors } = JSON.parse(unescape(found[1]));
+for (const f of failures) console.error("✗ " + f);
+for (const e of errors) console.error("✗ " + e);
+if (failures.length || errors.length) process.exit(1);
+console.log("smoke: the Bars step and the notes step render and respond");

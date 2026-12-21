@@ -82,6 +82,12 @@ pub struct SessionMeasure {
     /// that measure's reading, whatever is chosen there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub same_as: Option<usize>,
+    /// `same_as` was set by [`Session::link_lookalikes`], not by a person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_linked: bool,
+    /// Someone unlinked it: it is never linked automatically again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_apart: bool,
 }
 
 /// A page (in the order given, counting from 0) and a box on it, in
@@ -499,6 +505,38 @@ impl SessionPart {
         measure
     }
 
+    /// Whether to show measure `measure` for review: nobody has checked
+    /// it, and recognition is unsure of the measure itself, or of the
+    /// reading it plays (its source's, which counts as checked once its
+    /// source is).
+    pub fn flagged(&self, measure: usize) -> bool {
+        let Some(m) = self.measures.get(measure) else {
+            return false;
+        };
+        if m.reviewed {
+            return false;
+        }
+        if !m.flags.is_empty() {
+            return true;
+        }
+        match self.source(measure) {
+            source if source == measure => m.flagged(),
+            source => {
+                let s = &self.measures[source];
+                !s.reviewed && !s.reading().flags.is_empty()
+            }
+        }
+    }
+
+    /// Whether two measures look alike: as long, with the same notes and
+    /// rests in the same order by their likeliest readings.
+    fn alike(&self, a: usize, b: usize) -> bool {
+        let (ma, mb) = (&self.measures[a], &self.measures[b]);
+        ma.length == mb.length
+            && SessionPart::shape(ma).is_some()
+            && SessionPart::shape(ma) == SessionPart::shape(mb)
+    }
+
     /// The reading measure `measure` plays: its own, or its source's.
     pub fn reading(&self, measure: usize) -> &Reading {
         match self.measures.get(self.source(measure)) {
@@ -725,6 +763,8 @@ impl Session {
                         structure: raw.map(|r| r.structure.clone()).unwrap_or_default(),
                         markings: raw.map(|r| r.markings.clone()).unwrap_or_default(),
                         same_as: None,
+                        auto_linked: false,
+                        keep_apart: false,
                     });
                 }
             }
@@ -747,6 +787,8 @@ impl Session {
                     structure: crate::RawStructure::default(),
                     markings: Vec::new(),
                     same_as: None,
+                    auto_linked: false,
+                    keep_apart: false,
                 });
             }
         }
@@ -903,6 +945,13 @@ impl Session {
                 m.reviewed = true;
                 m.same_as = link;
             }
+            // Measures someone unlinked stay apart, checked or not.
+            for m in &mut part.measures {
+                m.keep_apart |= old
+                    .measures
+                    .iter()
+                    .any(|o| o.keep_apart && o.location.is_some() && o.location == m.location);
+            }
         }
     }
 
@@ -934,14 +983,77 @@ impl Session {
         }
         let m = &mut self.parts[part].measures[measure];
         m.same_as = Some(source);
+        m.auto_linked = false;
         m.reviewed = true;
         Ok(())
     }
 
     /// Makes `part`'s measure `measure` play its own reading again.
+    /// Makes `part`'s measure `measure` play its own reading again, and
+    /// keeps it from being linked automatically again.
     pub fn unlink(&mut self, part: usize, measure: usize) -> Result<(), ChoiceError> {
-        self.measure_mut(part, measure)?.same_as = None;
+        let m = self.measure_mut(part, measure)?;
+        m.same_as = None;
+        m.auto_linked = false;
+        m.keep_apart = true;
         Ok(())
+    }
+
+    /// Links the measures that surely play the same, none of them checked
+    /// by anyone yet, kept apart, or linked already; returns how many.
+    /// Among measures that look alike (as [`Session::lookalikes`]):
+    ///
+    /// - if those whose rhythm recognition is sure of are at least two
+    ///   and read exactly the same, the others follow the first of them:
+    ///   a riff read cleanly six times fixes the two times it wasn't;
+    /// - otherwise, if they all read exactly the same, they follow the
+    ///   first, which changes nothing but where a fix applies.
+    ///
+    /// Measures that look alike but read differently where recognition
+    /// is sure are left alone: their rhythm may well differ.
+    pub fn link_lookalikes(&mut self) -> usize {
+        let mut linked = 0;
+        for part in &mut self.parts {
+            let open: Vec<usize> = (0..part.measures.len())
+                .filter(|&i| {
+                    let m = &part.measures[i];
+                    m.same_as.is_none() && !m.keep_apart && !m.reviewed && m.count == 1
+                })
+                .collect();
+            let mut groups: Vec<Vec<usize>> = Vec::new();
+            for &i in &open {
+                match groups.iter_mut().find(|g| part.alike(g[0], i)) {
+                    Some(group) => group.push(i),
+                    None if SessionPart::shape(&part.measures[i]).is_some() => groups.push(vec![i]),
+                    None => {}
+                }
+            }
+            for group in groups.into_iter().filter(|g| g.len() >= 2) {
+                let music = |i: usize| &part.measures[i].reading().voices;
+                // Sure of the rhythm, that is: a clef or barline recognition
+                // was unsure of says nothing about it.
+                let sure: Vec<usize> = group
+                    .iter()
+                    .copied()
+                    .filter(|&i| part.measures[i].reading().flags.is_empty())
+                    .collect();
+                let source = if sure.len() >= 2 && sure.iter().all(|&i| music(i) == music(sure[0]))
+                {
+                    sure[0]
+                } else if group.iter().all(|&i| music(i) == music(group[0])) {
+                    group[0]
+                } else {
+                    continue;
+                };
+                for i in group.into_iter().filter(|&i| i != source) {
+                    let m = &mut part.measures[i];
+                    m.same_as = Some(source);
+                    m.auto_linked = true;
+                    linked += 1;
+                }
+            }
+        }
+        linked
     }
 
     /// The other measures of `part` that look like measure `measure`
@@ -987,11 +1099,9 @@ impl Session {
             .iter()
             .enumerate()
             .flat_map(|(p, part)| {
-                part.measures
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, m)| m.flagged())
-                    .map(move |(m, _)| (p, m))
+                (0..part.measures.len())
+                    .filter(move |&i| part.flagged(i))
+                    .map(move |i| (p, i))
             })
             .collect()
     }
@@ -1039,7 +1149,7 @@ impl Session {
                     if m.new_system {
                         first = first.with_new_system();
                     }
-                    if m.flagged() {
+                    if part.flagged(index) {
                         first = first.with_flag();
                     }
                     measures.push(first);
@@ -1597,6 +1707,120 @@ mod tests {
         assert_eq!(session.parts[0].source(3), 3);
     }
 
+    /// `bars_of`, with each bar's notes read only as the lengths given
+    /// (`None`: as `bars_of` reads them).
+    fn bars_read(bars: &[([i32; 4], Lengths)]) -> Vec<RawPage> {
+        let mut pages = bars_of(&bars.iter().map(|b| b.0).collect::<Vec<_>>());
+        for (measure, (_, lengths)) in pages[0].systems[0].staves[0].measures.iter_mut().zip(bars) {
+            if let Some(lengths) = lengths {
+                for (event, &(n, d)) in measure.events.iter_mut().zip(lengths) {
+                    event.durations = vec![(Rational::new(n, d), 0.0)];
+                }
+            }
+        }
+        pages
+    }
+
+    /// The lengths a bar's four notes are read as, if not the usual.
+    type Lengths = Option<[(i64, i64); 4]>;
+
+    const RIFF: [i32; 4] = [0, 2, 4, 2];
+    /// Four eighths: they don't fill a 4/4 bar, so recognition is unsure.
+    const SHORT: Lengths = Some([(1, 8); 4]);
+
+    #[test]
+    fn bars_that_surely_play_the_same_are_linked() {
+        let pages = bars_read(&[
+            (RIFF, None),
+            (RIFF, None),
+            ([1, 1, 1, 1], None),
+            (RIFF, SHORT),
+        ]);
+        let mut session = Session::from_pages(&pages);
+        assert_eq!(session.flagged(), vec![(0, 3)]);
+        let before = xml(&session.score());
+
+        // Bars 2 and 4 follow bar 1: the clean reading fixes bar 4's.
+        assert_eq!(session.link_lookalikes(), 2);
+        let part = &session.parts[0];
+        let links: Vec<_> = part
+            .measures
+            .iter()
+            .map(|m| (m.same_as, m.auto_linked))
+            .collect();
+        assert_eq!(
+            links,
+            vec![
+                (None, false),
+                (Some(0), true),
+                (None, false),
+                (Some(0), true)
+            ]
+        );
+        assert!(session.flagged().is_empty());
+        let notes = |xml: &str, n: usize| -> String {
+            let start = xml.find(&format!("<measure number=\"{n}\"")).unwrap();
+            let measure = xml[start..].split("</measure>").next().unwrap();
+            // Without durations, which count in the score's divisions.
+            measure[measure.find("<note>").unwrap()..]
+                .lines()
+                .filter(|l| !l.contains("<duration>"))
+                .collect()
+        };
+        let after = xml(&session.score());
+        assert_eq!(notes(&after, 4), notes(&after, 1));
+        assert_ne!(notes(&before, 4), notes(&before, 1));
+        assert_eq!(notes(&after, 2), notes(&before, 2));
+        // Done once, there's nothing left to link.
+        assert_eq!(session.link_lookalikes(), 0);
+    }
+
+    #[test]
+    fn bars_read_differently_are_left_alone() {
+        let other = Some([(1, 2), (1, 4), (1, 8), (1, 8)]);
+        let pages = bars_read(&[(RIFF, None), (RIFF, other), (RIFF, SHORT)]);
+        let mut session = Session::from_pages(&pages);
+        assert_eq!(session.link_lookalikes(), 0);
+    }
+
+    #[test]
+    fn a_rhythm_read_surely_is_not_overruled_for_an_unsure_barline() {
+        // Bar 3's rhythm differs, read surely; only its barline is unsure.
+        let other = Some([(1, 2), (1, 4), (1, 8), (1, 8)]);
+        let mut pages = bars_read(&[(RIFF, None), (RIFF, None), (RIFF, other)]);
+        pages[0].systems[0].staves[0].measures[2].uncertain = true;
+        let mut session = Session::from_pages(&pages);
+        assert_eq!(session.link_lookalikes(), 0);
+    }
+
+    #[test]
+    fn bars_read_the_same_but_unsure_follow_the_first() {
+        let pages = bars_read(&[(RIFF, SHORT), ([1, 1, 1, 1], None), (RIFF, SHORT)]);
+        let mut session = Session::from_pages(&pages);
+        assert_eq!(session.link_lookalikes(), 1);
+        assert_eq!(session.parts[0].measures[2].same_as, Some(0));
+        // Unsure through bar 1, until bar 1 is checked.
+        assert_eq!(session.flagged(), vec![(0, 0), (0, 2)]);
+        session.choose(0, 0, 0).unwrap();
+        assert!(session.flagged().is_empty());
+    }
+
+    #[test]
+    fn a_bar_unlinked_stays_apart() {
+        let pages = bars_read(&[(RIFF, None), (RIFF, None), (RIFF, SHORT)]);
+        let mut session = Session::from_pages(&pages);
+        assert_eq!(session.link_lookalikes(), 2);
+        session.unlink(0, 2).unwrap();
+        assert_eq!(session.link_lookalikes(), 0);
+        assert_eq!(session.flagged(), vec![(0, 2)]);
+
+        // Also once the session is built again (after a bar correction).
+        let mut again = Session::from_pages(&pages);
+        again.keep_choices(&session);
+        assert_eq!(again.link_lookalikes(), 1);
+        assert_eq!(again.parts[0].measures[2].same_as, None);
+    }
+
     #[test]
     fn some_links_cant_be_made() {
         let mut pages = bars_of(&[[0, 2, 4, 2], [0, 2, 4, 2], [0, 2, 4, 2]]);
@@ -1691,6 +1915,7 @@ mod tests {
         ) {
             let mut session = Session::from_pages(&pages);
             let default_count = session.score().measure_count();
+            session.link_lookalikes();
             let mut i = 0;
             for p in 0..session.parts.len() {
                 for m in 0..session.parts[p].measures.len() {

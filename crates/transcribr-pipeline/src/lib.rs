@@ -167,10 +167,13 @@ pub fn recognize(
     Ok(recognized)
 }
 
-/// The review session for recognized pages, with no instrument set.
+/// The review session for recognized pages, with no instrument set and
+/// the bars that surely play the same linked ([`Session::link_lookalikes`]).
 pub fn session(pages: &[RecognizedPage]) -> Session {
     let raw: Vec<_> = pages.iter().map(|p| p.layout.to_raw_page()).collect();
-    Session::from_pages(&raw)
+    let mut session = Session::from_pages(&raw);
+    session.link_lookalikes();
+    session
 }
 
 /// The instrument the first input's file or folder name suggests for

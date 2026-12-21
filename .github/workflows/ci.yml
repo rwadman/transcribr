@@ -65,6 +65,11 @@ jobs:
       - name: Build the frontend
         run: npm ci && npm run build
 
+      # The built window in headless Chrome (preinstalled on the runner),
+      # with the backend stood in for: both review steps render and respond.
+      - name: Smoke test of the window
+        run: npm run smoke
+
       - name: cargo fmt --check
         run: cargo fmt -- --check
 
