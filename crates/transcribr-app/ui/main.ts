@@ -146,8 +146,10 @@ let currentBar: BarKey | null = null;
 let splitting = false;
 /// Waiting for a box to be dragged over a missed line.
 let drawing = false;
-/// Waiting for a click on the bar the current one is the same as.
-let picking = false;
+/// Picking bars on the page: the one the current bar is the same as
+/// ("source"), or bars to make (or stop being) the same as it
+/// ("followers").
+let picking: "source" | "followers" | null = null;
 
 // ---- DOM helpers ----
 
@@ -306,7 +308,7 @@ function renderOverlay() {
         height: `${((b.y1 - b.y0 + 1 + 2 * pad) / size.height) * 100}%`,
       });
       box.dataset.key = `${p}/${i}`;
-      box.addEventListener("click", () => (picking ? linkTo([p, i]) : select([p, i])));
+      box.addEventListener("click", () => pickBar([p, i]));
       pageElement(m.location.page).append(box);
     }),
   );
@@ -358,7 +360,7 @@ function updateStatus() {
 
 function select(key: Key) {
   closeEditor();
-  setPicking(false);
+  setPicking(null);
   current = key;
   updateBoxes();
   showMeasure(key);
@@ -395,25 +397,12 @@ function showMeasure(key: Key | null) {
 
   // Playing another bar's music: that's all there is to it.
   const to = sourceOf(key);
-  $("linked").hidden = to === i;
   $("choose").hidden = to !== i;
-  $("same").hidden = true;
+  showSameBars(key);
   if (to !== i) {
-    $("followers").hidden = true;
-    $("linked-text").textContent = `Plays the same as bar ${barNumbers[p][to]}.`;
     $("readings").replaceChildren();
     return;
   }
-  showLookalikes(key);
-  const followers = doc!.session.parts[p].measures
-    .map((_, m) => m)
-    .filter((m) => m !== i && sourceOf([p, m]) === i)
-    .map((m) => barNumbers[p][m]);
-  $("followers").hidden = followers.length === 0;
-  $("followers").textContent =
-    followers.length === 1
-      ? `Bar ${followers[0]} plays the same as this one: what you pick here goes for it too.`
-      : `Bars ${followers.join(", ")} play the same as this one: what you pick here goes for them too.`;
 
   $("readings").replaceChildren(
     ...m.readings.map((r, ri) => {
@@ -530,7 +519,7 @@ const BAR_REASONS: Record<string, string> = {
 };
 
 function enterBars() {
-  setPicking(false);
+  setPicking(null);
   step = "bars";
   setDrawing(false);
   closeEditor();
@@ -982,79 +971,153 @@ function sourceOf([p, i]: Key): number {
   return i;
 }
 
-/// Offers to link the bars that look like this one.
-async function showLookalikes(key: Key) {
-  let found: number[];
-  try {
-    found = await invoke<number[]>("lookalikes", { part: key[0], measure: key[1] });
-  } catch {
-    return;
-  }
-  if (!same(current, key) || found.length === 0) return;
-  const names = found.map((m) => barNumbers[key[0]][m]);
-  const list = names.length === 1 ? `bar ${names[0]}` : `bars ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
-  $("same-text").textContent = `This looks like ${list}. Once this bar is right, they can play the same.`;
-  $("same-link").textContent = found.length === 1 ? "Make it the same as this bar" : `Make all ${found.length} the same as this bar`;
-  $("same-link").onclick = () => linkLookalikes(key, found);
-  $("same").hidden = false;
+/// The bars following a measure: those playing the same as it.
+function followersOf([p, i]: Key): number[] {
+  return doc!.session.parts[p].measures.map((_, m) => m).filter((m) => m !== i && sourceOf([p, m]) === i);
 }
 
-async function linkLookalikes(key: Key, measures: number[]) {
+function chip(label: string, title: string, onclick: () => void, className = "") {
+  const b = el("button", { className: `chip-link ${className}`, title }, label);
+  b.addEventListener("click", onclick);
+  return b;
+}
+
+/// The bar's links: what it plays the same as, or what follows it and
+/// what looks like it, and the ways to change them.
+async function showSameBars(key: Key) {
+  const [p, i] = key;
+  const body = $("same-body");
+  const bar = (m: number) => barNumbers[p][m];
+  const to = sourceOf(key);
+  if (to !== i) {
+    body.replaceChildren(
+      el("p", {}, `Plays the same as bar ${bar(to)}.`),
+      el(
+        "div",
+        { className: "same-actions" },
+        chip(`Show bar ${bar(to)}`, "Go to the bar it plays", () => select([p, to])),
+        chip("Unlink", "Play its own music again", () => unlinkBar(key)),
+      ),
+    );
+    return;
+  }
+  const followers = followersOf(key);
+  let lookalikes: number[] = [];
+  try {
+    lookalikes = await invoke<number[]>("lookalikes", { part: p, measure: i });
+  } catch {
+    // No suggestions, then.
+  }
+  if (!same(current, key)) return;
+  const rows: Node[] = [];
+  if (followers.length) {
+    rows.push(
+      el(
+        "div",
+        { className: "same-row" },
+        el("span", { className: "same-label" }, "Followed by"),
+        ...followers.map((m) => chip(`${bar(m)} ✕`, `Unlink bar ${bar(m)}`, () => unlinkBar([p, m]), "on")),
+      ),
+      el("p", { className: "same-note" }, "What you pick here goes for them too."),
+    );
+  }
+  if (lookalikes.length) {
+    rows.push(
+      el(
+        "div",
+        { className: "same-row" },
+        el("span", { className: "same-label" }, "Looks like"),
+        ...lookalikes.map((m) => chip(`${bar(m)} +`, `Make bar ${bar(m)} play the same as this one`, () => linkBars(p, [m]))),
+        ...(lookalikes.length > 1
+          ? [chip("Link all", "Make them all play the same as this one", () => linkBars(p, lookalikes), "all")]
+          : []),
+      ),
+    );
+  }
+  rows.push(
+    el(
+      "div",
+      { className: "same-actions" },
+      chip("Same as…", "This bar plays the same as another: click it on the page (S)", () => setPicking("source")),
+      chip("Add bars…", "Click bars on the page that play the same as this one (A)", () => setPicking("followers")),
+    ),
+  );
+  body.replaceChildren(...rows);
+}
+
+/// Makes each of part `p`'s `measures` play the same as the current bar.
+async function linkBars(p: number, measures: number[]) {
+  const target = current;
+  if (!target) return;
   for (const m of measures) {
     try {
-      flagged = await invoke<Key[]>("link", { part: key[0], measure: m, to: key[1] });
+      flagged = await invoke<Key[]>("link", { part: p, measure: m, to: target[1] });
     } catch (e) {
-      toast(String(e));
+      toast(`Can't link bar ${barNumbers[p][m]}: ${e}`);
       continue;
     }
-    const linked = measureAt([key[0], m]);
-    linked.same_as = sourceOf(key);
-    linked.reviewed = true;
+    Object.assign(measureAt([p, m]), { same_as: sourceOf(target), reviewed: true });
   }
-  updateBoxes();
-  updateStatus();
-  showMeasure(key);
-  toast(`${measures.length} bar${measures.length === 1 ? "" : "s"} now play${measures.length === 1 ? "s" : ""} the same as bar ${barNumbers[key[0]][key[1]]}.`);
+  refreshLinks();
 }
 
-function setPicking(on: boolean) {
-  picking = on && step === "notes" && current !== null;
-  $("pages").classList.toggle("picking", picking);
-  $("pick-hint").hidden = !picking;
-}
-
-/// The current bar plays the same as `to`, picked on the page.
-async function linkTo(to: Key) {
-  const key = current;
-  setPicking(false);
-  if (!key || to[0] !== key[0]) {
-    toast("Pick a bar of the same part.");
-    return;
-  }
+async function unlinkBar(key: Key) {
   try {
-    flagged = await invoke<Key[]>("link", { part: key[0], measure: key[1], to: to[1] });
-  } catch (e) {
-    toast(`Can't link those: ${e}`);
-    return;
-  }
-  const m = measureAt(key);
-  m.same_as = sourceOf(to);
-  m.reviewed = true;
-  onward();
-}
-
-async function unlink() {
-  if (!current) return;
-  try {
-    flagged = await invoke<Key[]>("unlink", { part: current[0], measure: current[1] });
+    flagged = await invoke<Key[]>("unlink", { part: key[0], measure: key[1] });
   } catch (e) {
     toast(String(e));
     return;
   }
-  measureAt(current).same_as = null;
+  measureAt(key).same_as = null;
+  refreshLinks();
+}
+
+function refreshLinks() {
   updateBoxes();
   updateStatus();
-  showMeasure(current);
+  if (current) showMeasure(current);
+}
+
+function setPicking(mode: "source" | "followers" | null) {
+  picking = mode && step === "notes" && current !== null ? mode : null;
+  $("pages").classList.toggle("picking", picking !== null);
+  $("pick-hint").hidden = picking === null;
+  if (!picking || !current) return;
+  const bar = barNumbers[current[0]][current[1]];
+  $("pick-text").textContent =
+    picking === "source"
+      ? `Click the bar that bar ${bar} plays the same as.`
+      : `Click the bars that play the same as bar ${bar}; click one again to unlink it.`;
+  $("pick-done").textContent = picking === "source" ? "cancels." : "when done.";
+}
+
+/// A click on a measure's box: picking a link, or selecting it.
+async function pickBar(key: Key) {
+  if (!picking || !current) {
+    select(key);
+    return;
+  }
+  if (key[0] !== current[0]) {
+    toast("Pick a bar of the same part.");
+    return;
+  }
+  if (picking === "followers") {
+    if (key[1] === current[1]) return;
+    if (sourceOf(key) === current[1]) await unlinkBar(key);
+    else await linkBars(key[0], [key[1]]);
+    return;
+  }
+  // The current bar plays the same as the one clicked.
+  const target = current;
+  setPicking(null);
+  try {
+    flagged = await invoke<Key[]>("link", { part: target[0], measure: target[1], to: key[1] });
+  } catch (e) {
+    toast(`Can't link those: ${e}`);
+    return;
+  }
+  Object.assign(measureAt(target), { same_as: sourceOf(key), reviewed: true });
+  onward();
 }
 
 // ---- Writing the rhythm by hand ----
@@ -1348,11 +1411,6 @@ $("save").addEventListener("click", save);
 $("instrument").addEventListener("change", setInstrument);
 $("musescore").addEventListener("click", openInMuseScore);
 $("edit-rhythm").addEventListener("click", openEditor);
-$("same-as").addEventListener("click", () => setPicking(!picking));
-$("unlink").addEventListener("click", unlink);
-$("linked-show").addEventListener("click", () => {
-  if (current) select([current[0], sourceOf(current)]);
-});
 $("edit-cancel").addEventListener("click", closeEditor);
 $("edit-use").addEventListener("click", useDraft);
 $("values").replaceChildren(
@@ -1391,10 +1449,11 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (picking && e.key === "Escape") {
-    setPicking(false);
+    setPicking(null);
     e.preventDefault();
-  } else if (e.key === "s" && current) {
-    setPicking(!picking);
+  } else if ((e.key === "s" || e.key === "a") && current && sourceOf(current) === current[1]) {
+    const mode = e.key === "s" ? "source" : "followers";
+    setPicking(picking === mode ? null : mode);
     e.preventDefault();
   } else if (e.key === "e" && current && sourceOf(current) === current[1]) {
     openEditor();

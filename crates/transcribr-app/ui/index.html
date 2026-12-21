@@ -93,24 +93,14 @@
               <span class="measure-where" id="measure-where"></span>
             </div>
             <ul class="reasons" id="reasons"></ul>
-            <p class="followers" id="followers" hidden></p>
-            <div class="crop-wrap"><canvas id="crop"></canvas></div>
-            <div class="linked" id="linked" hidden>
-              <p id="linked-text"></p>
-              <div class="linked-actions">
-                <button id="linked-show">Show it</button>
-                <button id="unlink">Unlink</button>
-              </div>
-            </div>
-            <div class="same" id="same" hidden>
-              <p id="same-text"></p>
-              <button id="same-link" class="primary">Make them the same as this bar</button>
+            <div class="same-bars" id="same-bars">
+              <h3>Same bars</h3>
+              <div id="same-body"></div>
             </div>
             <div id="choose">
               <h3>Which matches the page?</h3>
               <ol class="readings" id="readings"></ol>
               <button id="edit-rhythm" class="link" title="Write the rhythm yourself (E)">None of them? Write the rhythm yourself</button>
-              <button id="same-as" class="link" title="Play the same as another bar: click it on the page (S)">Same as another bar? Pick it <kbd>S</kbd></button>
             </div>
             <div class="editor" id="editor" hidden>
               <h3>Your rhythm</h3>
@@ -165,7 +155,7 @@
     </main>
 
     <div class="toast" id="toast" role="alert" hidden></div>
-    <div class="draw-hint" id="pick-hint" hidden>Click the bar this one plays the same as. <kbd>Esc</kbd> cancels.</div>
+    <div class="draw-hint" id="pick-hint" hidden><span id="pick-text"></span> <kbd>Esc</kbd> <span id="pick-done"></span></div>
     <div class="draw-hint" id="draw-hint" hidden>Drag a box over the missed line, from the top of its first staff to the bottom of its last. <kbd>Esc</kbd> cancels.</div>
     <div class="drop-hint" id="drop-hint" hidden>Drop to open</div>
   </body>

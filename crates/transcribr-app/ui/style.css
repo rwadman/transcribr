@@ -722,40 +722,50 @@ main {
   cursor: copy;
 }
 
-.linked,
-.same {
-  margin-top: 16px;
-  padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  background: var(--surface-2);
-}
-
-.linked p,
-.same p {
-  margin: 0 0 8px;
-}
-
-.linked {
-  border-color: rgba(47, 143, 91, 0.6);
-}
-
-.linked-actions {
+.same-bars #same-body {
   display: flex;
+  flex-direction: column;
   gap: 8px;
 }
 
-/* Links between bars: who follows the current one. */
-.followers {
-  color: var(--done);
-  font-size: 12px;
-  margin: 6px 0 0;
+.same-bars p {
+  margin: 0;
 }
 
-#same-as {
-  display: block;
-  padding-left: 0;
+.same-row,
+.same-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
 }
+
+.same-label {
+  color: var(--muted);
+  font-size: 12px;
+  margin-right: 4px;
+}
+
+.same-note {
+  color: var(--done);
+  font-size: 12px;
+}
+
+.chip-link {
+  padding: 2px 8px;
+  font-size: 12px;
+  border-radius: 999px;
+}
+
+.chip-link.on {
+  border-color: rgba(47, 143, 91, 0.6);
+  background: var(--done-fill);
+}
+
+.chip-link.all {
+  border-style: dashed;
+}
+
 
 /* Writing the rhythm by hand */
 
