@@ -196,12 +196,20 @@ async function openFiles(paths: string[]) {
   $("loading-title").textContent = `Reading ${baseName(paths[0])}…`;
   $("loading-detail").textContent = "Finding staves, bars and notes";
   show("loading");
+  let opened: Opened;
   try {
-    const opened = await invoke<Opened>("open_files", { paths });
-    await load(opened);
+    opened = await invoke<Opened>("open_files", { paths });
   } catch (e) {
     show(doc ? "review" : "start");
     toast(`Couldn't read that file: ${e}`);
+    return;
+  }
+  // A failure from here on is the window's, not the file's.
+  try {
+    await load(opened);
+  } catch (e) {
+    console.error(e);
+    toast(`Couldn't show it: ${e}`);
   }
 }
 
