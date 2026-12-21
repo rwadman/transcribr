@@ -301,7 +301,8 @@ fn writable(duration: Rational) -> bool {
     })
 }
 
-fn key_alter(step: Step, fifths: i8) -> i8 {
+/// What the key signature makes of a step: 1 sharp, -1 flat, 0 natural.
+pub(crate) fn key_alter(step: Step, fifths: i8) -> i8 {
     const SHARPS: [Step; 7] = [
         Step::F,
         Step::C,

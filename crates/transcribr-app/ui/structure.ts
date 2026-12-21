@@ -128,6 +128,35 @@ export const TIMES: [number, number][] = [
   [3, 8], [5, 8], [6, 8], [7, 8], [9, 8], [12, 8],
 ];
 
+export const timeName = ([beats, type]: [number, number]) => `${beats}/${type}`;
+
+/// A time signature as typed ("11/8"), if it can be one: up to 32 beats
+/// of a whole note to a 32nd.
+export function parseTime(text: string): [number, number] | null {
+  const match = /^\s*(\d+)\s*\/\s*(\d+)\s*$/.exec(text);
+  if (!match) return null;
+  const [beats, type] = [Number(match[1]), Number(match[2])];
+  return beats >= 1 && beats <= 32 && [1, 2, 4, 8, 16, 32].includes(type) ? [beats, type] : null;
+}
+
+/// The bar whose staff `staff` is over these columns of a page, with that
+/// staff's top line at `y0`: where a measure of the notes step is.
+export function barOn(s: Structure, page: number, staff: number, x0: number, y0: number): BarKey | null {
+  return (
+    keys(s).find(([i, j]) => {
+      const line = s.systems[i];
+      return line.page === page && line.staves[staff]?.[0] === y0 && line.bars[j].x0 === x0;
+    }) ?? null
+  );
+}
+
+/// The time and keys a bar changes to, in short ("3/4 2♭"), or "". Keys
+/// that differ between staves are all given, once each.
+export function signatures(bar: Bar): string {
+  const changes = [...new Set(bar.keys.filter((k): k is number => k !== null))];
+  return [bar.time ? timeName(bar.time) : "", ...changes.map(keySign)].filter(Boolean).join(" ");
+}
+
 /// How many bars a bar stands for: a multi-bar rest's count, else one.
 export const span = (bar: Bar) => (bar.multi_rest !== null && bar.multi_rest >= 2 ? bar.multi_rest : 1);
 
@@ -239,8 +268,11 @@ export function addLine(s: Structure, page: number, x0: number, x1: number, y0: 
 
 const MAJOR = ["C♭", "G♭", "D♭", "A♭", "E♭", "B♭", "F", "C", "G", "D", "A", "E", "B", "F♯", "C♯"];
 
+/// "2♭", or "♮" for no sharps or flats.
+const keySign = (fifths: number) => (fifths === 0 ? "♮" : `${Math.abs(fifths)}${fifths < 0 ? "♭" : "♯"}`);
+
 /// "2♭ (B♭ major)".
 export function keyName(fifths: number): string {
-  const sign = fifths === 0 ? "No sharps or flats" : `${Math.abs(fifths)}${fifths < 0 ? "♭" : "♯"}`;
+  const sign = fifths === 0 ? "No sharps or flats" : keySign(fifths);
   return `${sign} (${MAJOR[fifths + 7]} major)`;
 }

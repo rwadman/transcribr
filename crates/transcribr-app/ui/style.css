@@ -648,6 +648,28 @@ main {
   margin-top: 14px;
 }
 
+.field input[type="text"] {
+  width: 90px;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+.signature-note {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* The time and key a bar changes to, after its number. */
+.bar-number .signatures {
+  color: var(--text);
+  margin-left: 4px;
+}
+
 .check {
   display: flex;
   align-items: center;

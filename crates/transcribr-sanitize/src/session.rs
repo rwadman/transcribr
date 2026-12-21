@@ -479,6 +479,18 @@ impl SessionMeasure {
 }
 
 impl SessionPart {
+    /// The key in force at each measure, in sharps (positive) or flats.
+    fn keys(&self) -> Vec<i8> {
+        let mut key = 0;
+        self.measures
+            .iter()
+            .map(|m| {
+                key = m.attributes.key.unwrap_or(key);
+                key
+            })
+            .collect()
+    }
+
     /// The measure that measure `measure` takes its reading from: the one
     /// it's the same as, through any chain of them; itself if it isn't
     /// the same as another, or the link is broken (a measure that isn't
@@ -901,12 +913,15 @@ impl Session {
     /// Takes the choices made in `earlier`, a session of the same pages
     /// before the bars were corrected, for every measure that is still the
     /// same: in the same place, with the same recognized readings. A
-    /// reading written by hand comes along.
+    /// reading written by hand comes along. Where only the key changed,
+    /// the readings are the same ones in the new key, and one written by
+    /// hand is put in it too.
     pub fn keep_choices(&mut self, earlier: &Session) {
         let recognized = |m: &SessionMeasure| -> Vec<Reading> {
             m.readings.iter().filter(|r| !r.by_hand).cloned().collect()
         };
         for (part, old) in self.parts.iter_mut().zip(&earlier.parts) {
+            let (keys, old_keys) = (part.keys(), old.keys());
             // A link carries over if what it links to is still there, by
             // its place on the page.
             let now_at = |earlier: usize, length: Fraction| {
@@ -915,28 +930,41 @@ impl Session {
                     .iter()
                     .position(|n| n.location == Some(location) && n.length == length)
             };
-            let kept: Vec<(usize, &SessionMeasure, Option<usize>)> = part
+            let kept: Vec<_> = part
                 .measures
                 .iter()
                 .enumerate()
                 .filter_map(|(i, m)| {
-                    let same = old.measures.iter().find(|o| {
+                    let (at, same) = old.measures.iter().enumerate().find(|(_, o)| {
                         o.reviewed
                             && o.location.is_some()
                             && o.location == m.location
                             && o.length == m.length
-                            && recognized(o) == recognized(m)
                     })?;
+                    let (from, to) = (old_keys[at], keys[i]);
+                    let mut readings = recognized(m);
+                    let unchanged = if from == to {
+                        recognized(same) == readings
+                    } else {
+                        let (was, is) = (recognized(same), &readings);
+                        was.len() == is.len()
+                            && was.iter().zip(is).all(|(a, b)| a.same_but_for_key(b))
+                    };
+                    if !unchanged {
+                        return None;
+                    }
+                    // Written by hand: always after the recognized ones.
+                    readings.extend(same.readings.iter().filter(|r| r.by_hand).map(|r| {
+                        let mut r = r.clone();
+                        r.change_key(from, to);
+                        r
+                    }));
                     let link = same
                         .same_as
                         .and_then(|to| now_at(to, m.length))
                         .filter(|&to| to != i);
-                    Some((i, same, link))
+                    Some((i, readings, same.chosen, link))
                 })
-                .collect();
-            let kept: Vec<_> = kept
-                .into_iter()
-                .map(|(i, same, link)| (i, same.readings.clone(), same.chosen, link))
                 .collect();
             for (i, readings, chosen, link) in kept {
                 let m = &mut part.measures[i];
@@ -1231,9 +1259,83 @@ fn reading_of(voices: &MeasureVoices) -> Reading {
 }
 
 impl Reading {
+    /// The same notes and rhythm as `other`, whatever their sharps and
+    /// flats.
+    fn same_but_for_key(&self, other: &Reading) -> bool {
+        let plain = |r: &Reading| {
+            let mut r = r.clone();
+            for p in r
+                .voices
+                .iter_mut()
+                .flat_map(|v| &mut v.events)
+                .flat_map(ReadingEvent::pitches_mut)
+            {
+                p.alter = 0;
+            }
+            r
+        };
+        plain(self) == plain(other)
+    }
+
+    /// Puts it in another key, as if the key signature before it were
+    /// changed: the notes that follow the key follow the new one, those
+    /// with an accidental (or after one on their line) keep it.
+    fn change_key(&mut self, from: i8, to: i8) {
+        if from == to {
+            return;
+        }
+        // The notes in the order they sound: an accidental holds for all
+        // voices.
+        let mut order = Vec::new();
+        for (v, voice) in self.voices.iter().enumerate() {
+            let mut at = Rational::ZERO;
+            for (e, event) in voice.events.iter().enumerate() {
+                order.push((at, v, e));
+                let (ReadingEvent::Rest { duration } | ReadingEvent::Notes { duration, .. }) =
+                    event;
+                at = at + duration.to_rational().unwrap_or(Rational::ZERO);
+            }
+        }
+        order.sort();
+        let mut held: Vec<(StepName, i8)> = Vec::new();
+        for (_, v, e) in order {
+            let ReadingEvent::Notes { pitches, tied, .. } = &mut self.voices[v].events[e] else {
+                continue;
+            };
+            for p in pitches {
+                let Some(step) = p.to_pitch().map(|p| p.step()) else {
+                    continue;
+                };
+                let line = (p.step, p.octave);
+                if held.contains(&line) {
+                    continue;
+                }
+                if p.alter != music::key_alter(step, from) {
+                    held.push(line);
+                    continue;
+                }
+                let alter = music::key_alter(step, to);
+                for t in tied.iter_mut().filter(|t| **t == *p) {
+                    t.alter = alter;
+                }
+                p.alter = alter;
+            }
+        }
+    }
+
     /// The IR voices and their ties, if every one passes the IR's checks.
     fn to_voices(&self, length: Rational) -> Option<(Vec<Voice>, Vec<Ties>)> {
         self.voices.iter().map(|v| v.to_voice(length)).collect()
+    }
+}
+
+impl ReadingEvent {
+    /// Its pitches, those tied on among them; none for a rest.
+    fn pitches_mut(&mut self) -> Vec<&mut SessionPitch> {
+        match self {
+            ReadingEvent::Rest { .. } => Vec::new(),
+            ReadingEvent::Notes { pitches, tied, .. } => pitches.iter_mut().chain(tied).collect(),
+        }
     }
 }
 

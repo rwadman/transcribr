@@ -422,6 +422,7 @@ impl SystemBars {
 mod tests {
     use super::*;
     use crate::arb::arb_event;
+    use crate::session::{ReadingEvent, SessionPitch};
     use crate::{RawClef, RawEvent, RawEventKind, RawHead, Session};
     use proptest::prelude::*;
     use transcribr_ir::{Rational, Score};
@@ -558,6 +559,13 @@ mod tests {
         structure.systems[0].bars[1].keys = vec![Some(-2)];
         let after = session(&structure, &pages);
         assert!(after.flagged().is_empty());
+        // The window finds a measure's bar by these.
+        let bounds = after.parts[0].measures[1].location.unwrap().bounds;
+        let system = &structure.systems[0];
+        assert_eq!(
+            (bounds.x0, bounds.y0),
+            (system.bars[1].x0, system.staves[0].0)
+        );
         let xml = xml(&after.score());
         let second = &xml[xml.find("<measure number=\"2\"").unwrap()..];
         assert!(second.contains("<beats>3</beats>"), "{xml}");
@@ -765,6 +773,60 @@ mod tests {
         third.keep_choices(&second);
         assert_eq!(third.parts[0].measures[0].chosen, index);
         assert!(third.parts[0].measures[0].reading().by_hand);
+    }
+
+    #[test]
+    fn choices_outlive_a_corrected_key() {
+        // Bars on C5, F5, F5, B4, really in G major: the key was missed.
+        let mut pages = page(&[4, 4]);
+        for measure in &mut pages[0].systems[0].staves[0].measures {
+            for (event, position) in measure.events.iter_mut().zip([5, 8, 8, 4]) {
+                event.kind = RawEventKind::Notes(vec![RawHead::plain(position)]);
+            }
+        }
+        let mut first = Session::from_pages(&pages);
+        first.choose(0, 0, 0).unwrap();
+        // Bar 2 by hand: a natural-looking F, then a B flat before a B on
+        // the same line, which that accidental holds for.
+        let alters = |s: &Session, m: usize| -> Vec<i8> {
+            let events = &s.parts[0].measures[m].reading().voices[0].events;
+            let pitch = |e: &ReadingEvent| match e {
+                ReadingEvent::Notes { pitches, .. } => pitches[0].alter,
+                ReadingEvent::Rest { .. } => panic!("a rest"),
+            };
+            events.iter().map(pitch).collect()
+        };
+        let mut hand = first.parts[0].measures[1].readings[0].clone();
+        let flat = SessionPitch {
+            alter: -1,
+            ..match &hand.voices[0].events[3] {
+                ReadingEvent::Notes { pitches, .. } => pitches[0],
+                ReadingEvent::Rest { .. } => panic!("a rest"),
+            }
+        };
+        for (i, event) in hand.voices[0].events.iter_mut().enumerate().skip(2) {
+            if let ReadingEvent::Notes { pitches, .. } = event {
+                pitches[0] = flat;
+                assert!(i < 4);
+            }
+        }
+        first.edit(0, 1, hand).unwrap();
+        assert_eq!(alters(&first, 1), vec![0, 0, -1, -1]);
+
+        let mut structure = Structure::of(&pages);
+        structure.systems[0].bars[0].keys = vec![Some(1)];
+        let mut second = session(&structure, &pages);
+        second.keep_choices(&first);
+        assert!(second.parts[0].measures.iter().all(|m| m.reviewed));
+        assert_eq!(alters(&second, 0), vec![0, 1, 1, 0]);
+        assert!(second.parts[0].measures[1].reading().by_hand);
+        assert_eq!(alters(&second, 1), vec![0, 1, -1, -1]);
+        xml(&second.score());
+
+        // Changed back, they are as they were.
+        let mut third = session(&Structure::of(&pages), &pages);
+        third.keep_choices(&second);
+        assert_eq!(alters(&third, 1), vec![0, 0, -1, -1]);
     }
 
     /// Recognized pages as they come from a clean scan: every staff of a

@@ -27,15 +27,19 @@ import {
   barlineAfter,
   barlinesAfter,
   barCount,
+  barOn,
   barNumbers as numberBars,
   inForce,
   join,
   keyName,
   keys as allBars,
+  parseTime,
   setBarlineAfter,
+  signatures,
   span,
   split,
   Structure,
+  timeName,
   TIMES,
 } from "./structure.js";
 
@@ -432,6 +436,7 @@ function showMeasure(key: Key | null) {
         : [el("li", { className: "ok" }, "Looks fine")]),
   );
   drawCrop(m);
+  showMeasureSignatures(key);
 
   // Playing another bar's music: that's all there is to it.
   const to = sourceOf(key);
@@ -606,7 +611,9 @@ function renderBarBoxes() {
       box.dataset.key = `${i}/${j}`;
       const n = numbers[i][j];
       const label = span(bar) > 1 ? `${n}–${n + span(bar) - 1}` : String(n);
-      box.append(el("span", { className: "bar-number" }, label));
+      const number = el("span", { className: "bar-number" }, label);
+      if (signatures(bar)) number.append(el("span", { className: "signatures" }, signatures(bar)));
+      box.append(number);
       // Its barlines: at a line break, a repeat's end is drawn at the end
       // of the line and its start at the start of the next.
       const last = j + 1 === system.bars.length;
@@ -774,6 +781,77 @@ function option(value: string, label: string, selected: boolean) {
   return el("option", { value, selected }, label);
 }
 
+/// Fields for a bar's time signature and the keys of `staves`; `change`
+/// is given what to do to the bar. "No change" shows what's in force from
+/// before; the piece's first bar must state both.
+function signatureFields(key: BarKey, staves: number[], change: (f: (bar: Bar) => void) => void): HTMLElement[] {
+  const all = allBars(bars);
+  const previous = all[all.findIndex((k) => sameBar(k, key)) - 1];
+  const before = previous ? inForce(bars, previous) : null;
+  const bar = barAt(bars, key);
+  const field = (label: string, ...inputs: HTMLElement[]) =>
+    el("label", { className: "field" }, el("span", { className: "field-label" }, label), ...inputs);
+
+  const now = bar.time ? timeName(bar.time) : "";
+  const names = TIMES.map(timeName);
+  if (now && !names.includes(now)) names.push(now);
+  const time = el(
+    "select",
+    { className: "time" },
+    ...(before ? [option("", `No change (${timeName(before.time)})`, !now)] : []),
+    ...names.map((t) => option(t, t, t === now)),
+    option("other", "Other…", false),
+  );
+  const other = el("input", { type: "text", className: "time-other", placeholder: "e.g. 11/8", hidden: true });
+  const setTime = (t: [number, number] | null) => change((b) => (b.time = t));
+  const leaveOther = () => {
+    other.hidden = true;
+    other.value = "";
+    time.hidden = false;
+    time.value = now;
+  };
+  time.addEventListener("change", () => {
+    if (time.value !== "other") {
+      setTime(parseTime(time.value));
+      return;
+    }
+    time.hidden = true;
+    other.hidden = false;
+    other.focus();
+  });
+  other.addEventListener("change", () => {
+    const t = parseTime(other.value);
+    if (t) setTime(t);
+    else if (other.value.trim()) toast(`“${other.value.trim()}” isn't a time signature: write it like 11/8.`);
+  });
+  other.addEventListener("blur", leaveOther);
+  other.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    // Nothing typed is taken.
+    other.value = "";
+    other.blur();
+  });
+
+  const keyFields = staves.map((staff) => {
+    const set = bar.keys[staff] ?? null;
+    const select = el(
+      "select",
+      { className: "key" },
+      ...(before ? [option("", `No change (${keyName(before.keys[staff] ?? 0)})`, set === null)] : []),
+      ...Array.from({ length: 15 }, (_, f) => option(String(f - 7), keyName(f - 7), set === f - 7)),
+    );
+    select.addEventListener("change", () =>
+      change((b) => {
+        while (b.keys.length <= staff) b.keys.push(null);
+        b.keys[staff] = select.value === "" ? null : Number(select.value);
+      }),
+    );
+    return field(staves.length > 1 ? `Key signature, staff ${staff + 1}` : "Key signature", select);
+  });
+  const note = el("p", { className: "signature-note" }, "A change holds from this bar to the next change.");
+  return [field("Time signature", time, other), ...keyFields, note];
+}
+
 function showBar(key: BarKey | null) {
   $("panel-bars-empty").hidden = key !== null;
   $("panel-bar").hidden = key === null;
@@ -795,35 +873,7 @@ function showBar(key: BarKey | null) {
   );
   drawPagePart($<HTMLCanvasElement>("bar-crop"), system.page, lineBounds(i, bar), system.staves[0][1] - system.staves[0][0]);
 
-  // Time and keys: "no change" shows what's in force from before.
-  const first = i === 0 && j === 0;
-  const before = j > 0 ? inForce(bars, [i, j - 1]) : i > 0 ? inForce(bars, [i - 1, bars.systems[i - 1].bars.length - 1]) : null;
-  const time = $<HTMLSelectElement>("bar-time");
-  const fmt = (t: [number, number]) => `${t[0]}/${t[1]}`;
-  const times = TIMES.some((t) => bar.time && fmt(t) === fmt(bar.time)) || !bar.time ? TIMES : [...TIMES, bar.time];
-  time.replaceChildren(
-    ...(first ? [] : [option("", `No change (${fmt(before!.time)})`, !bar.time)]),
-    ...times.map((t) => option(fmt(t), fmt(t), !!bar.time && fmt(t) === fmt(bar.time))),
-  );
-  $("bar-keys").replaceChildren(
-    ...system.staves.map((_, k) => {
-      const select = el("select");
-      const set = bar.keys[k] ?? null;
-      const was = before?.keys[k] ?? 0;
-      select.append(
-        ...(first ? [] : [option("", `No change (${keyName(was)})`, set === null)]),
-        ...Array.from({ length: 15 }, (_, f) => option(String(f - 7), keyName(f - 7), set === f - 7)),
-      );
-      select.addEventListener("change", () =>
-        changeBar((b) => {
-          while (b.keys.length <= k) b.keys.push(null);
-          b.keys[k] = select.value === "" ? null : Number(select.value);
-        }),
-      );
-      const label = system.staves.length > 1 ? `Key signature, staff ${k + 1}` : "Key signature";
-      return el("label", { className: "field" }, el("span", { className: "field-label" }, label), select);
-    }),
-  );
+  $("bar-signatures").replaceChildren(...signatureFields(key, system.staves.map((_, k) => k), changeBar));
 
   const resting = bar.multi_rest !== null && bar.multi_rest >= 2;
   $<HTMLInputElement>("bar-rest").checked = resting;
@@ -899,12 +949,50 @@ function joinBars(key: BarKey | null) {
   }
 }
 
+/// Reads the notes into `structure`'s bars. Bars checked before stay so,
+/// unless they aren't the same any more.
+async function readInto(structure: Structure) {
+  const checked = () => doc!.session.parts.flatMap((p) => p.measures).filter((m) => m.reviewed).length;
+  const before = checked();
+  takeOpened(await invoke<Opened>("set_structure", { structure }));
+  const lost = before - checked();
+  if (lost > 0) {
+    toast(`${lost} bar${lost === 1 ? "" : "s"} you'd checked changed with this: check ${lost === 1 ? "it" : "them"} again.`);
+  }
+}
+
+/// The current measure's time and key, to change without going back to
+/// the bars.
+function showMeasureSignatures([p, i]: Key) {
+  const at = doc!.session.parts[p].measures[i].location;
+  const key = at && barOn(bars, at.page, p, at.bounds.x0, at.bounds.y0);
+  $("measure-signatures").replaceChildren(
+    ...(key ? signatureFields(key, [p], (f) => changeSignature([p, i], key, f)) : []),
+  );
+}
+
+/// Changes the time or key at a measure's bar and reads the notes again
+/// with it, staying on that measure.
+async function changeSignature(measure: Key, key: BarKey, f: (bar: Bar) => void) {
+  const structure = structuredClone(bars);
+  f(barAt(structure, key));
+  try {
+    await readInto(structure);
+  } catch (e) {
+    toast(`Couldn't change it: ${e}`);
+    showMeasureSignatures(measure);
+    return;
+  }
+  renderOverlay();
+  select(measure);
+}
+
 /// The bars are right: the notes are read into them.
 async function confirmBars() {
   // Every bar counts as checked now.
   bars.systems.forEach((s) => s.bars.forEach((b) => (b.flags = [])));
   try {
-    takeOpened(await invoke<Opened>("set_structure", { structure: bars }));
+    await readInto(bars);
   } catch (e) {
     toast(`Couldn't use these bars: ${e}`);
     return;
@@ -1210,6 +1298,7 @@ function openEditor() {
   }
   draft = new Draft(structuredClone(m.readings[m.chosen]), m.length, middleLine(clef), key, tiedFrom);
   $("choose").hidden = true;
+  $("measure-signatures").hidden = true;
   $("editor").hidden = false;
   $("draft-notation").replaceChildren();
   renderEditor();
@@ -1218,6 +1307,7 @@ function openEditor() {
 function closeEditor() {
   draft = null;
   $("choose").hidden = false;
+  $("measure-signatures").hidden = false;
   $("editor").hidden = true;
 }
 
@@ -1486,10 +1576,6 @@ $("next").addEventListener("click", () => {
 });
 $("to-bars").addEventListener("click", enterBars);
 $("bars-done").addEventListener("click", confirmBars);
-$("bar-time").addEventListener("change", () => {
-  const value = $<HTMLSelectElement>("bar-time").value;
-  changeBar((b) => (b.time = value ? (value.split("/").map(Number) as [number, number]) : null));
-});
 $("bar-rest").addEventListener("change", () =>
   changeBar((b) => (b.multi_rest = $<HTMLInputElement>("bar-rest").checked ? Math.max(2, b.multi_rest ?? 2) : null)),
 );

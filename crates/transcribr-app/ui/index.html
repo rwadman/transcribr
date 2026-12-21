@@ -47,7 +47,7 @@
           </div>
           <div class="panel-empty" id="panel-bars-empty" hidden>
             <h2>First, check the bars</h2>
-            <p>The notes are read into these bars, so get them right first: how many there are, their barlines, and the time and key signatures. Orange bars are the ones transcribr isn't sure of. Click a bar to change it. If a whole line wasn't found, use <b>+ Missed line</b> to draw it in.</p>
+            <p>The notes are read into these bars, so get them right first: how many there are, their barlines, and the time and key signatures (shown by a bar's number where they change). Orange bars are the ones transcribr isn't sure of. Click a bar to change it. If a whole line wasn't found, use <b>+ Missed line</b> to draw it in.</p>
             <ol class="lines" id="lines"></ol>
           </div>
           <div class="panel-bar" id="panel-bar" hidden>
@@ -58,11 +58,7 @@
             <ul class="reasons" id="bar-reasons"></ul>
             <div class="crop-wrap"><canvas id="bar-crop"></canvas></div>
             <div class="bar-fields">
-              <label class="field">
-                <span class="field-label">Time signature</span>
-                <select id="bar-time"></select>
-              </label>
-              <div id="bar-keys"></div>
+              <div id="bar-signatures"></div>
               <div class="field">
                 <span class="field-label">Rest</span>
                 <label class="check">
@@ -94,6 +90,7 @@
             </div>
             <ul class="reasons" id="reasons"></ul>
             <div class="crop-wrap"><canvas id="crop"></canvas></div>
+            <div class="bar-fields" id="measure-signatures"></div>
             <div class="same-bars" id="same-bars">
               <h3>Same bars</h3>
               <div id="same-body"></div>

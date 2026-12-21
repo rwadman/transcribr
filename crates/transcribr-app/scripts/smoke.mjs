@@ -148,7 +148,11 @@ window.__TAURI__ = {
         case 'initial_files': return ['/smoke.pdf'];
         case 'open_files': return structuredClone(opened);
         case 'page_image': return PNG.slice(0);
-        case 'set_structure': return { ...structuredClone(opened), structure: args.structure, bars_checked: true };
+        case 'set_structure':
+          // The measures are where the bars are now.
+          args.structure.systems.flatMap((l) => l.bars).forEach((b, i) =>
+            Object.assign(measures[i].location.bounds, { x0: b.x0, x1: b.x1 }));
+          return structuredClone({ ...opened, structure: args.structure, bars_checked: true });
         case 'reading_musicxml': return MUSICXML;
         case 'draft_musicxml': throw { kind: 'short', voice: 0, by: { num: 1, den: 4 } };
         case 'lookalikes':
@@ -182,7 +186,8 @@ const mouse = (target, type, x, y) =>
 
 (async () => {
   try {
-    await wait(1500);
+    await until(() => $$('.bar-box').length > 0, 15000);
+    await wait(100);
 
     // The Bars step.
     check(text('#status').startsWith('8 bars on 2 lines'), 'bars: status ' + text('#status'));
@@ -200,6 +205,24 @@ const mouse = (target, type, x, y) =>
     button('#barline-after', 'End + start').click();
     await wait(100);
     check($$('.mark.repeat_both').length === 1, 'bars: an end + start repeat is marked');
+
+    // The time and key: where they're set, by the bar's number.
+    const signs = () => $$('.bar-number .signatures').map((s) => s.closest('.box').dataset.key + ' ' + s.textContent).join(', ');
+    const set = (sel, value) => { $(sel).value = value; $(sel).dispatchEvent(new Event('change')); };
+    check(signs() === '0/0 4/4 ♮', 'bars: only bar 1 states its signatures: ' + signs());
+    set('#bar-signatures .time', '3/4');
+    set('#bar-signatures .key', '-2');
+    await wait(50);
+    check(signs() === '0/0 4/4 ♮, 0/1 3/4 2♭', 'bars: bar 2 set to 3/4 and 2 flats: ' + signs());
+    set('#bar-signatures .time', 'other');
+    check($('#bar-signatures .time').hidden && !$('.time-other').hidden, 'bars: another time can be typed');
+    set('.time-other', '11/8');
+    await wait(50);
+    check($('#bar-signatures .time').value === '11/8', 'bars: 11/8 taken, not ' + $('#bar-signatures .time').value);
+    set('#bar-signatures .time', '');
+    set('#bar-signatures .key', '');
+    await wait(50);
+    check(signs() === '0/0 4/4 ♮', 'bars: back to no change: ' + signs());
 
     // Drag the barline after bar 2 to the right.
     const handle = $('.barline-handle[data-key="0/1"][data-edge="end"]');
@@ -278,8 +301,21 @@ const mouse = (target, type, x, y) =>
     await wait(200);
     check(!$('#choose').hidden && $$('#readings li').length === 2, 'notes: unlinked, its readings are back');
 
+    // Its key can be set here too: the notes are read again, and it
+    // stays on the bar.
+    const sent = __calls.filter((c) => c === 'set_structure').length;
+    check($('#measure-signatures .key').value === '', 'notes: bar 3 has no key change');
+    set('#measure-signatures .key', '1');
+    await wait(300);
+    check(__calls.filter((c) => c === 'set_structure').length === sent + 1, 'notes: a key change is sent');
+    check(text('#measure-title') === 'Bar 3', 'notes: it stays on bar 3, not ' + text('#measure-title'));
+    check($('#measure-signatures .key').value === '1', 'notes: bar 3 shows its key');
+    set('#measure-signatures .key', '');
+    await wait(300);
+
     key('e');
     await wait(300);
+    check($('#measure-signatures').hidden, 'notes: no signatures while writing a bar');
     check(!$('#editor').hidden, 'notes: E opens the rhythm editor');
     check($$('#chips .chip:not(.end)').length === 4, 'notes: the editor shows 4 notes, not ' + $$('#chips .chip:not(.end)').length);
     check(text('#fit').length > 0, 'notes: the editor says whether the bar adds up');
