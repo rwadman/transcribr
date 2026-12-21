@@ -5,8 +5,8 @@
 //! what each one is is known; only where it belongs is worked out here.
 
 use transcribr_omr::{
-    Barline, Dynamic, Hairpin, HeadKind, HeaderReading, MeasureBox, MultiRest, PageLayout, Rest,
-    RestKind, Staff, StaffLayout, Stem, SystemLayout,
+    metronome_note, text_markings, Barline, Dynamic, Hairpin, HeadKind, HeaderReading, MeasureBox,
+    MultiRest, PageLayout, Rest, RestKind, Staff, StaffLayout, Stem, SystemLayout,
 };
 use transcribr_sanitize::RawClef;
 
@@ -14,9 +14,7 @@ use crate::extract::{Fill, Glyph, Line, VectorPage};
 
 type Head = transcribr_omr::Head;
 
-pub(crate) fn is_music(ch: char) -> bool {
-    ('\u{E000}'..='\u{F8FF}').contains(&ch)
-}
+pub(crate) use transcribr_omr::is_music;
 
 /// What a SMuFL glyph is, for the ones read here.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1275,19 +1273,6 @@ fn dynamic_letters(ch: char) -> Option<&'static str> {
     })
 }
 
-/// A metronome-mark note glyph's value (the denominator of the note
-/// value: 4 for a quarter).
-fn metronome_note(ch: char) -> Option<u32> {
-    Some(match ch as u32 {
-        0xECA2 | 0xE1D2 => 1,
-        0xECA3 | 0xECA4 | 0xE1D3 | 0xE1D4 => 2,
-        0xECA5 | 0xECA6 | 0xE1D5 | 0xE1D6 => 4,
-        0xECA7 | 0xECA8 | 0xE1D7 | 0xE1D8 => 8,
-        0xECA9 | 0xECAA | 0xE1D9 | 0xE1DA => 16,
-        _ => return None,
-    })
-}
-
 /// The markings around a staff (its band runs from `above` to `below`;
 /// text under it only down to `text_below`):
 /// where each belongs (its left edge; a hairpin gives its start and its
@@ -1491,97 +1476,8 @@ fn staff_markings(
             None => {}
         }
     }
-    // A row of four or more separate words on one baseline is lyrics.
-    let lyric_rows: Vec<f64> = lines
-        .iter()
-        .map(|l| l.2)
-        .filter(|&y| {
-            lines
-                .iter()
-                .filter(|o| (o.2 - y).abs() < 0.25 * o.3)
-                .count()
-                >= 4
-        })
-        .collect();
-    for (x0, x1, y, size, raw) in lines {
-        let text: String = raw
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .replace('ﬁ', "fi")
-            .replace('ﬂ', "fl");
-        if text.is_empty() || lyric_rows.iter().any(|&r| (r - y).abs() < 0.25 * size) {
-            continue;
-        }
-        // Credits ("Arr: …"), set high and flush with the right margin.
-        if x1 > right - 1.5 * sp && y < top - 3.0 * sp {
-            continue;
-        }
-        // A metronome mark: note glyph, "=", a number.
-        if let Some(note) = text.chars().find_map(metronome_note) {
-            let dotted = text.contains('\u{ECB7}');
-            let digits: String = text
-                .split('=')
-                .nth(1)
-                .unwrap_or("")
-                .chars()
-                .filter(|c| c.is_ascii_digit())
-                .collect();
-            if let Ok(per_minute) = digits.parse::<u32>() {
-                out.push((
-                    x0.max(left),
-                    K::Tempo {
-                        beat_den: note,
-                        dotted,
-                        per_minute,
-                    },
-                    false,
-                ));
-            }
-            continue;
-        }
-        let lower = text.to_lowercase();
-        let jump = lower.contains("d.s.")
-            || lower.contains("d.c.")
-            || lower.contains("to coda")
-            || lower
-                .split(|c: char| !c.is_alphabetic())
-                .any(|w| w == "fine");
-        // "(4)": how many times through, worth keeping; bare numbers
-        // (measure numbers) and ending labels are not text.
-        let count = text.starts_with('(')
-            && text.ends_with(')')
-            && text[1..text.len() - 1].chars().all(|c| c.is_ascii_digit());
-        if !count
-            && (jump
-                || chord_sequence(&text)
-                || text.chars().any(is_music)
-                || !text.chars().any(|c| c.is_alphabetic()))
-        {
-            continue;
-        }
-        out.push((x0.max(left), K::Words(text), y > bottom));
-    }
+    out.extend(text_markings(&lines, (left, right), (top, bottom), sp));
     out
-}
-
-/// Whether `text` is chord symbols run together ("A♭6/9E♭6sus2"): split
-/// before each note name that follows something else, every piece reads
-/// as a chord.
-fn chord_sequence(text: &str) -> bool {
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    let mut pieces: Vec<String> = Vec::new();
-    for c in compact.chars() {
-        let starts = matches!(c, 'A'..='G') && pieces.last().is_some_and(|p| !p.ends_with('/'));
-        if starts || pieces.is_empty() {
-            pieces.push(String::new());
-        }
-        pieces.last_mut().unwrap().push(c);
-    }
-    !pieces.is_empty()
-        && pieces
-            .iter()
-            .all(|p| transcribr_sanitize::parse_chord(p).is_some())
 }
 
 /// Chord symbols printed above `staff` between `x0` and `x1` (with

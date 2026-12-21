@@ -12,8 +12,9 @@ FITNESS FOR A PARTICULAR PURPOSE. The full text is in [LICENSE](LICENSE).
 The scores you make with transcribr are yours: the license doesn't cover its
 output.
 
-The trained symbol detector (`detector.onnx`, the model the installers bring
-along) is part of transcribr and is licensed on the same terms.
+The trained symbol detector and text reader (`detector.onnx` and `text.onnx`,
+the models the installers bring along) are part of transcribr and are licensed
+on the same terms.
 
 ## Additional permission
 
@@ -35,7 +36,7 @@ the additional permission.
 |---|---|---|
 | Rust crates | Permissive licenses and MPL-2.0, per crate | [rust-crates.txt](licenses/rust-crates.txt) |
 | [Verovio](https://www.verovio.org), which draws the notation in the app | LGPL-3.0-or-later | [verovio.txt](licenses/verovio.txt), [LGPL-3.0.txt](licenses/LGPL-3.0.txt), [GPL-3.0.txt](licenses/GPL-3.0.txt) |
-| [ONNX Runtime](https://onnxruntime.ai) 1.31, which runs the symbol detector | MIT | [onnxruntime.txt](licenses/onnxruntime.txt), [onnxruntime-third-party.txt](licenses/onnxruntime-third-party.txt) |
+| [ONNX Runtime](https://onnxruntime.ai) 1.31, which runs the symbol detector and the text reader | MIT | [onnxruntime.txt](licenses/onnxruntime.txt), [onnxruntime-third-party.txt](licenses/onnxruntime-third-party.txt) |
 
 The templates transcribr recognizes digits, clefs and accidentals by
 (`signature_templates.txt` and `digit_templates.txt` in

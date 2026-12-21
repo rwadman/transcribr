@@ -184,11 +184,12 @@ npm ci
 cargo tauri build --bundles nsis
 ```
 
-That installer leaves out the detector's model. To include it, download
-`detector.onnx` from the release that
-[models/detector.toml](crates/transcribr-app/models/detector.toml) names, put
-it in `crates\transcribr-app\models`, and add `--config tauri.model.json` to
-the build command.
+That installer leaves out the models. To include them, download `detector.onnx`
+and `text.onnx` from the releases that
+[models/detector.toml](crates/transcribr-app/models/detector.toml) and
+[models/text.toml](crates/transcribr-app/models/text.toml) name, put them in
+`crates\transcribr-app\models`, and add `--config tauri.model.json` to the
+build command.
 
 The installer ends up in `target\release\bundle\nsis`, in the `transcribr`
 folder.
@@ -211,26 +212,29 @@ program file.
 
 ### Scans and photos
 
-Scans and photos read much better with the learned symbol detector. The app's
-installers include its model. It isn't kept in the repository: each model is
-attached to a GitHub release of its own, and `cargo xtask model fetch`
-downloads the one the code goes with (see
+Scans and photos read much better with the learned symbol detector, and their
+chord symbols, rehearsal and tempo marks and other text are read only with the
+text reader beside it. The app's installers include both models. They aren't
+kept in the repository: each model is attached to a GitHub release of its own,
+and `cargo xtask model fetch` downloads the ones the code goes with (see
 [crates/transcribr-app/README.md](crates/transcribr-app/README.md)). The
-command-line tool, and the app if you want another model than its own, load it
-from:
+command-line tool, and the app if you want other models than its own, load them
+from this folder:
 
-| System | Path |
+| System | Folder |
 |---|---|
-| macOS | `~/Library/Application Support/transcribr/detector.onnx` |
-| Linux | `~/.local/share/transcribr/detector.onnx` |
-| Windows | `%APPDATA%\transcribr\detector.onnx` |
+| macOS | `~/Library/Application Support/transcribr/` |
+| Linux | `~/.local/share/transcribr/` |
+| Windows | `%APPDATA%\transcribr\` |
+
+The detector is `detector.onnx` and the text reader `text.onnx`.
 
 ## Developing
 
 - [PLAN.md](PLAN.md): design, testing strategy and milestones
 - [crates/transcribr-app/README.md](crates/transcribr-app/README.md): running
   and checking the desktop app, and its Windows build
-- [ml/README.md](ml/README.md): training the symbol detector
+- [ml/README.md](ml/README.md): training the symbol detector and the text reader
 
 ## License
 

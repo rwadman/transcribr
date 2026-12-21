@@ -18,6 +18,7 @@ use crate::notes::{detect_heads, Head};
 use crate::rests::{detect_rests, Rest};
 use crate::signatures::{read_header, shapes_in, HeaderReading, SignatureTemplates, Symbol};
 use crate::staff::{detect_staves, Staff};
+use crate::text;
 use crate::ties::attach_ties;
 
 /// A barline, or a group of lines read as one (double or final barline).
@@ -331,8 +332,25 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
     let signature_templates = SignatureTemplates::builtin();
     // Over the whole page at once: what is under one system's last staff
     // isn't also over the next one's first.
-    let markings: Option<Vec<_>> =
-        found.map(|found| markings::markings(&without_lines, &staves, found));
+    let markings: Option<Vec<_>> = found.map(|found| {
+        let dynamics = markings::markings(&without_lines, &staves, found);
+        let text = text::scan_text(&staves, found, without_lines.height() as f64);
+        dynamics
+            .into_iter()
+            .zip(text)
+            .map(|(dynamics, (chords, marks))| {
+                let chords = chords
+                    .into_iter()
+                    .map(|(x, root, text)| Placed::Chord(x, root, text));
+                dynamics
+                    .into_iter()
+                    .chain(marks)
+                    .map(Placed::Marking)
+                    .chain(chords)
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    });
     let systems = group_systems(binary, &staves)
         .into_iter()
         .map(|members| {
@@ -433,8 +451,19 @@ fn read_music(
 
 /// The `markings` of each of the page's staves, in the measures of this
 /// system they stand in.
-fn place_markings(system: &mut SystemLayout, markings: &[Vec<(f64, RawMarkingKind, bool)>]) {
+fn place_markings(system: &mut SystemLayout, markings: &[Vec<Placed>]) {
     let last = system.measures.len().saturating_sub(1);
+    // A rehearsal mark marks the start of a measure, and is often printed
+    // a little before its barline: it goes with the nearest start.
+    let starts: Vec<f64> = system.measures.iter().map(|m| m.x0 as f64).collect();
+    let at = |m: &(f64, RawMarkingKind, bool)| match m.1 {
+        RawMarkingKind::Rehearsal(_) => starts
+            .iter()
+            .copied()
+            .min_by(|a, b| (a - m.0).abs().total_cmp(&(b - m.0).abs()))
+            .unwrap_or(m.0),
+        _ => m.0,
+    };
     for (i, measure) in system.measures.iter_mut().enumerate() {
         // Some stand a little outside the system's first and last bars.
         let from = if i == 0 { 0.0 } else { measure.x0 as f64 };
@@ -443,18 +472,44 @@ fn place_markings(system: &mut SystemLayout, markings: &[Vec<(f64, RawMarkingKin
         } else {
             measure.x1 as f64
         };
+        let here = |x: f64| x >= from && x < to;
         measure.markings = system
             .staves
             .iter()
             .map(|&k| {
                 markings[k]
                     .iter()
-                    .filter(|(x, _, _)| *x >= from && *x < to)
-                    .cloned()
+                    .filter_map(|p| match p {
+                        Placed::Marking(m) if here(at(m)) => Some((at(m), m.1.clone(), m.2)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        // A chord's measure is the one its root is over: it can start
+        // just before the barline.
+        measure.chords = system
+            .staves
+            .iter()
+            .map(|&k| {
+                markings[k]
+                    .iter()
+                    .filter_map(|p| match p {
+                        Placed::Chord(x, root, text) if here(*root) => Some((*x, text.clone())),
+                        _ => None,
+                    })
                     .collect()
             })
             .collect();
     }
+}
+
+/// What a scan says around a staff, before it is placed in its measures.
+#[derive(Clone, Debug)]
+pub(crate) enum Placed {
+    Marking((f64, RawMarkingKind, bool)),
+    /// Left edge, the middle of the root, text.
+    Chord(f64, f64, String),
 }
 
 /// [`read_music`] with the noteheads and rests from the learned
