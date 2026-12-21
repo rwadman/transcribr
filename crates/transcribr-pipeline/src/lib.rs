@@ -13,8 +13,8 @@ use transcribr_ir::Score;
 use transcribr_omr::learned::Found;
 use transcribr_omr::PageLayout;
 use transcribr_sanitize::{
-    Attributes, ChoiceError, Fraction, Reading, ReadingError, ReadingEvent, ReadingVoice, Session,
-    SessionPitch,
+    Attributes, ChoiceError, Fraction, Marking, Reading, ReadingError, ReadingEvent, ReadingVoice,
+    Session, SessionPitch,
 };
 
 pub use instrument::Instrument;
@@ -306,6 +306,31 @@ pub fn edit(
     session.edit(part, measure, reading)
 }
 
+/// [`Session::set_markings`], if the part can still be written with them:
+/// if it couldn't, the whole score would come out blank.
+pub fn set_markings(
+    session: &mut Session,
+    part: usize,
+    measure: usize,
+    markings: &[Marking],
+) -> Result<(), ChoiceError> {
+    let mut marked = session.clone();
+    marked.set_markings(part, measure, markings)?;
+    let alone = Session {
+        parts: vec![marked.parts[part].clone()],
+        instrument: None,
+    };
+    if transcribr_musicxml::write_verified(&alone.score()).fell_back_to_skeleton {
+        return Err(ChoiceError::Unmarkable {
+            part,
+            measure,
+            reason: "the score can't be written with these",
+        });
+    }
+    *session = marked;
+    Ok(())
+}
+
 /// How many measures back a chain of ties is followed for the accidental
 /// it carries.
 const LONGEST_CHAIN: usize = 8;
@@ -330,6 +355,7 @@ fn snippet(session: &Session, part: usize, measure: usize, reading: &Reading) ->
         one.new_system = false;
         one.count = 1;
         one.multi_rest = false;
+        one.markings = session.markings_alone(part, at);
         one.readings = vec![reading];
         one.chosen = 0;
         one.same_as = None;

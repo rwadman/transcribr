@@ -12,8 +12,8 @@ use transcribr_ir::Key;
 
 use crate::session::{Bounds, Flag};
 use crate::{
-    consensus_time, RawChord, RawEvent, RawMarking, RawMeasure, RawPage, RawStaff, RawStructure,
-    RawSystem,
+    consensus_time, past, RawChord, RawEvent, RawMarking, RawMeasure, RawPage, RawStaff,
+    RawStructure, RawSystem,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -371,10 +371,13 @@ impl SystemBars {
                 // event, `at` across it): they go to the bar of that event
                 // (or, after the last, the bar at their column) and are
                 // placed again among its events.
-                let place = |m: usize, before: usize, at: f64| -> (usize, usize, usize, f64) {
-                    let column = staff.measures[m].bounds.map_or(0.0, |b| {
+                let column = |m: usize, at: f64| {
+                    staff.measures[m].bounds.map_or(0.0, |b| {
                         b.x0 as f64 + at.clamp(0.0, 1.0) * (b.x1 - b.x0) as f64
-                    });
+                    })
+                };
+                let place = |m: usize, before: usize, at: f64| -> (usize, usize, usize, f64) {
+                    let column = column(m, at);
                     let bar = events
                         .iter()
                         .find(|(at, _, _)| *at == (m, before))
@@ -403,10 +406,32 @@ impl SystemBars {
                     }
                     for marking in &measure.markings {
                         let (bar, before, before_upper, at) = place(m, marking.before, marking.at);
+                        // A bar moved or cut: how far a hairpin's end is
+                        // between its notes there.
+                        let past = match staff.measures[m].bounds {
+                            Some(b) if (b.x0, b.x1) != (bars[bar].x0, bars[bar].x1) => {
+                                let sp = b.y1.saturating_sub(b.y0) as f64 / 4.0;
+                                let upper: Vec<f64> = events
+                                    .iter()
+                                    .filter(|(_, e, b)| *b == bar && e.voice != Some(2))
+                                    .map(|(_, e, _)| e.x as f64)
+                                    .collect();
+                                let last = before_upper.checked_sub(1);
+                                past(
+                                    column(m, marking.at) + marking.kind.gap() * sp,
+                                    last.and_then(|i| upper.get(i)).copied(),
+                                    upper.get(before_upper).copied(),
+                                    bars[bar].x1 as f64,
+                                    sp,
+                                )
+                            }
+                            _ => marking.past,
+                        };
                         measures[bar].markings.push(RawMarking {
                             before,
                             before_upper,
                             at,
+                            past,
                             ..marking.clone()
                         });
                     }

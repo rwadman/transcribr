@@ -4,14 +4,15 @@
 
 use image::{GrayImage, Luma};
 use transcribr_sanitize::{
-    Bounds, RawChord, RawMarking, RawMarkingKind, RawMeasure, RawPage, RawStaff, RawStructure,
-    RawSystem,
+    past, Bounds, RawChord, RawMarking, RawMarkingKind, RawMeasure, RawPage, RawStaff,
+    RawStructure, RawSystem,
 };
 
 use crate::accidentals::attach_accidentals;
 use crate::digits::DigitTemplates;
 use crate::events::staff_events_at;
 use crate::learned::{self, Found};
+use crate::markings;
 use crate::multirest::{count_glyphs, find_bar, read_count, MultiRest};
 use crate::notes::{detect_heads, Head};
 use crate::rests::{detect_rests, Rest};
@@ -154,10 +155,18 @@ impl PageLayout {
                                             let (before, before_upper, at) =
                                                 position(*x, &events, staff.staff_space, m);
                                             RawMarking {
+                                                past: past_events(
+                                                    *x + kind.gap() * staff.staff_space,
+                                                    before_upper,
+                                                    &events,
+                                                    staff.staff_space,
+                                                    m,
+                                                ),
                                                 kind: kind.clone(),
                                                 before,
                                                 before_upper,
                                                 at,
+                                                offset: None,
                                                 below: *below,
                                             }
                                         })
@@ -232,6 +241,29 @@ fn position(
     )
 }
 
+/// How far column `x`, after `before` events not in voice 2, is from the
+/// last of them to the next ([`past`]).
+fn past_events(
+    x: f64,
+    before: usize,
+    events: &[(f64, transcribr_sanitize::RawEvent)],
+    sp: f64,
+    m: &MeasureBox,
+) -> f64 {
+    let upper: Vec<f64> = events
+        .iter()
+        .filter(|e| e.1.voice != Some(2))
+        .map(|e| e.0)
+        .collect();
+    past(
+        x,
+        before.checked_sub(1).and_then(|i| upper.get(i)).copied(),
+        upper.get(before).copied(),
+        m.x1 as f64,
+        sp,
+    )
+}
+
 /// `staves` placed at the parts they belong to, out of `count`; a part
 /// with no staff in the system rests throughout it (as a measure rest,
 /// or the same multi-bar rest as the staves shown).
@@ -297,12 +329,19 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
 
     let templates = DigitTemplates::builtin();
     let signature_templates = SignatureTemplates::builtin();
+    // Over the whole page at once: what is under one system's last staff
+    // isn't also over the next one's first.
+    let markings: Option<Vec<_>> =
+        found.map(|found| markings::markings(&without_lines, &staves, found));
     let systems = group_systems(binary, &staves)
         .into_iter()
         .map(|members| {
             let mut system = build_system(&staves, members);
             detect_multi_rests(binary, &without_lines, &staves, &mut system, &templates);
             read_signatures(&without_lines, &staves, &mut system, &signature_templates);
+            if let Some(markings) = &markings {
+                place_markings(&mut system, markings);
+            }
             match found {
                 Some(found) => read_music_learned(&without_lines, &staves, &mut system, found),
                 None => read_music(&without_lines, &staves, &mut system, &signature_templates),
@@ -388,6 +427,32 @@ fn read_music(
         measure.tuplet_marks = ranges
             .iter()
             .map(|&(i, from)| tuplet_marks(clean, &staves[i].staff, from, measure.x1, templates))
+            .collect();
+    }
+}
+
+/// The `markings` of each of the page's staves, in the measures of this
+/// system they stand in.
+fn place_markings(system: &mut SystemLayout, markings: &[Vec<(f64, RawMarkingKind, bool)>]) {
+    let last = system.measures.len().saturating_sub(1);
+    for (i, measure) in system.measures.iter_mut().enumerate() {
+        // Some stand a little outside the system's first and last bars.
+        let from = if i == 0 { 0.0 } else { measure.x0 as f64 };
+        let to = if i == last {
+            f64::INFINITY
+        } else {
+            measure.x1 as f64
+        };
+        measure.markings = system
+            .staves
+            .iter()
+            .map(|&k| {
+                markings[k]
+                    .iter()
+                    .filter(|(x, _, _)| *x >= from && *x < to)
+                    .cloned()
+                    .collect()
+            })
             .collect();
     }
 }

@@ -78,6 +78,9 @@ pub struct SessionMeasure {
     /// Dynamics, hairpins, rehearsal and tempo marks, text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markings: Vec<crate::RawMarking>,
+    /// Someone has changed the markings ([`Session::set_markings`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub marked_by_hand: bool,
     /// Plays the same as this measure of its part (by index): it takes
     /// that measure's reading, whatever is chosen there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -306,6 +309,12 @@ pub enum ChoiceError {
         to: usize,
         reason: &'static str,
     },
+    #[error("part {part}, measure {measure}: {reason}")]
+    Unmarkable {
+        part: usize,
+        measure: usize,
+        reason: &'static str,
+    },
 }
 
 /// The chord symbols over `measure` (as built from its chosen reading),
@@ -329,7 +338,7 @@ fn harmonies(chords: &[crate::RawChord], measure: &Measure, length: Rational) ->
 
 /// Where in a measure (as built from its chosen reading) something
 /// printed over it stands.
-struct Place {
+pub(crate) struct Place {
     /// The first voice's event onsets.
     onsets: Vec<Rational>,
     rest_only: bool,
@@ -338,7 +347,7 @@ struct Place {
 }
 
 impl Place {
-    fn of(measure: &Measure, length: Rational) -> Place {
+    pub(crate) fn of(measure: &Measure, length: Rational) -> Place {
         let events = measure.voices().first().map_or(&[][..], |v| v.events());
         let mut onsets = Vec::with_capacity(events.len());
         let mut at = Rational::ZERO;
@@ -371,6 +380,106 @@ impl Place {
             self.onsets[i.min(self.onsets.len() - 1)]
         }
     }
+
+    /// Where a hairpin's end stands: at the note or beat nearest to where
+    /// it is printed between two notes. It can start under a long note, and
+    /// end before the next one or at the measure's end.
+    fn hairpin_end(&self, m: &crate::RawMarking) -> Rational {
+        let starts = matches!(m.kind, crate::RawMarkingKind::WedgeStart { .. });
+        let (from, to, past) = if self.rest_only || self.onsets.is_empty() {
+            (Rational::ZERO, self.length, m.at)
+        } else {
+            let before = if self.two_voices {
+                m.before_upper
+            } else {
+                m.before
+            };
+            let Some(i) = before.min(self.onsets.len()).checked_sub(1) else {
+                return Rational::ZERO;
+            };
+            let next = self.onsets.get(i + 1).copied().unwrap_or(self.length);
+            (self.onsets[i], next, m.past)
+        };
+        let value = |r: Rational| r.num() as f64 / r.den() as f64;
+        let at = value(from) + past.clamp(0.0, 1.0) * (value(to) - value(from));
+        let beats = (1..)
+            .map(|n| Rational::new(n, 4))
+            .skip_while(|&b| b <= from)
+            .take_while(|&b| b < to);
+        std::iter::once(from)
+            .chain(beats)
+            .chain([to])
+            .filter(|&o| !starts || o < self.length)
+            .min_by(|&a, &b| (value(a) - at).abs().total_cmp(&(value(b) - at).abs()))
+            .unwrap_or(from)
+    }
+
+    /// Where a marking stands: where someone put it, else by the notes it
+    /// was printed at. One put past the end (the bar has been made shorter
+    /// since) goes to the last event, a hairpin's end to the bar's end.
+    fn marking(&self, m: &crate::RawMarking) -> Rational {
+        match m.offset.and_then(Fraction::to_offset) {
+            Some(offset) if offset < self.length => offset,
+            Some(_) if matches!(m.kind, crate::RawMarkingKind::WedgeStop) => self.length,
+            Some(_) => self.onsets.last().copied().unwrap_or(Rational::ZERO),
+            None if crate::markings::is_wedge(m) => self.hairpin_end(m),
+            None => self.offset(m.before, m.before_upper, m.at),
+        }
+    }
+
+    /// `markings` with their offsets and indices, in the order they'll be
+    /// written: by offset, a hairpin's end before anything else at the
+    /// same place and its start after.
+    pub(crate) fn in_order<'a>(
+        &self,
+        markings: &'a [crate::RawMarking],
+    ) -> Vec<(Rational, usize, &'a crate::RawMarking)> {
+        use crate::RawMarkingKind as K;
+        let rank = |m: &crate::RawMarking| match m.kind {
+            K::WedgeStop => 0,
+            K::WedgeStart { .. } => 2,
+            _ => 1,
+        };
+        let mut sorted: Vec<_> = markings
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (self.marking(m), i, m))
+            .collect();
+        // A short hairpin, read with its end right after its start, still
+        // reaches the next note.
+        for i in 1..sorted.len() {
+            let (start, _, a) = sorted[i - 1];
+            let (stop, _, b) = sorted[i];
+            if matches!(a.kind, K::WedgeStart { .. })
+                && matches!(b.kind, K::WedgeStop)
+                && b.offset.is_none()
+                && stop <= start
+            {
+                let next = self.onsets.iter().find(|&&o| o > start);
+                sorted[i].0 = next.copied().unwrap_or(self.length);
+            }
+        }
+        sorted.sort_by(|a, b| a.0.cmp(&b.0).then(rank(a.2).cmp(&rank(b.2))));
+        sorted
+    }
+}
+
+/// The notes of `reading` as a measure `length` long, and their ties; a
+/// measure rest if they don't fit it.
+pub(crate) fn notes(
+    reading: &Reading,
+    length: Rational,
+    attributes: MeasureAttributes,
+) -> (Measure, Vec<Ties>) {
+    match reading.to_voices(length) {
+        Some((voices, ties)) if !voices.is_empty() => {
+            match Measure::new(attributes.clone(), voices) {
+                Ok(measure) => (measure, ties),
+                Err(_) => (Measure::rest(length, attributes), Vec::new()),
+            }
+        }
+        _ => (Measure::rest(length, attributes), Vec::new()),
+    }
 }
 
 /// The markings over `measure` as directions, with `open` (a hairpin
@@ -385,19 +494,7 @@ fn directions(
     use crate::RawMarkingKind as K;
     let place = Place::of(measure, length);
     let mut out = Vec::new();
-    // Paired in the order they'll be written: by offset, a hairpin's
-    // end before anything else at the same place and its start after.
-    let rank = |m: &crate::RawMarking| match m.kind {
-        K::WedgeStop => 0,
-        K::WedgeStart { .. } => 2,
-        _ => 1,
-    };
-    let mut sorted: Vec<(Rational, &crate::RawMarking)> = markings
-        .iter()
-        .map(|m| (place.offset(m.before, m.before_upper, m.at), m))
-        .collect();
-    sorted.sort_by(|a, b| a.0.cmp(&b.0).then(rank(a.1).cmp(&rank(b.1))));
-    for (offset, m) in sorted {
+    for (offset, _, m) in place.in_order(markings) {
         let kind = match &m.kind {
             K::Dynamic(d) => DirectionKind::Dynamic(d.clone()),
             K::WedgeStart { crescendo } => {
@@ -788,6 +885,7 @@ impl Session {
                         chords: raw.map(|r| r.chords.clone()).unwrap_or_default(),
                         structure: raw.map(|r| r.structure.clone()).unwrap_or_default(),
                         markings: raw.map(|r| r.markings.clone()).unwrap_or_default(),
+                        marked_by_hand: false,
                         same_as: None,
                         auto_linked: false,
                         keep_apart: false,
@@ -812,6 +910,7 @@ impl Session {
                     chords: Vec::new(),
                     structure: crate::RawStructure::default(),
                     markings: Vec::new(),
+                    marked_by_hand: false,
                     same_as: None,
                     auto_linked: false,
                     keep_apart: false,
@@ -986,8 +1085,17 @@ impl Session {
                 m.reviewed = true;
                 m.same_as = link;
             }
-            // Measures someone unlinked stay apart, checked or not.
             for m in &mut part.measures {
+                // Markings someone changed stay as they made them.
+                if let Some(o) = old
+                    .measures
+                    .iter()
+                    .find(|o| o.marked_by_hand && o.location.is_some() && o.location == m.location)
+                {
+                    m.markings = o.markings.clone();
+                    m.marked_by_hand = true;
+                }
+                // Measures someone unlinked stay apart, checked or not.
                 m.keep_apart |= old
                     .measures
                     .iter()
@@ -1164,15 +1272,7 @@ impl Session {
                     let length = m.length.to_rational()?;
                     let attributes = m.attributes.to_attributes();
                     let reading = part.reading(index);
-                    let (mut first, measure_ties) = match reading.to_voices(length) {
-                        Some((voices, voice_ties)) if !voices.is_empty() => {
-                            match Measure::new(attributes.clone(), voices) {
-                                Ok(measure) => (measure, voice_ties),
-                                Err(_) => (Measure::rest(length, attributes), Vec::new()),
-                            }
-                        }
-                        _ => (Measure::rest(length, attributes), Vec::new()),
-                    };
+                    let (mut first, measure_ties) = notes(reading, length, attributes);
                     let harmonies = harmonies(&m.chords, &first, length);
                     first = first.with_harmonies(harmonies);
                     let directions = directions(&m.markings, &first, length, &mut wedge_open);
@@ -1444,7 +1544,7 @@ impl ReadingVoice {
 }
 
 impl Fraction {
-    fn of(r: Rational) -> Fraction {
+    pub(crate) fn of(r: Rational) -> Fraction {
         Fraction {
             num: r.num(),
             den: r.den(),
@@ -1452,8 +1552,13 @@ impl Fraction {
     }
 
     /// The duration, if it is a positive one.
-    fn to_rational(self) -> Option<Rational> {
-        (self.den > 0 && self.num > 0).then(|| Rational::new(self.num, self.den))
+    pub(crate) fn to_rational(self) -> Option<Rational> {
+        self.to_offset().filter(Rational::is_positive)
+    }
+
+    /// The place in a measure, if it isn't before its start.
+    pub(crate) fn to_offset(self) -> Option<Rational> {
+        (self.den > 0 && self.num >= 0).then(|| Rational::new(self.num, self.den))
     }
 }
 

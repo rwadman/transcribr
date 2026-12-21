@@ -23,6 +23,14 @@ checked) and its blue outline what it has to do with the selected bar:
 solid if it plays the same, dashed if it looks similar. The legend over
 the page names the ones there are.
 
+A bar's dynamics, hairpins, tempo and rehearsal marks and other text are
+listed under its picture when checking the notes. (Scans are read for
+dynamics and hairpins only, vector PDFs for all of them.) Add, change or remove them there: a
+change is taken at once, and shows in the readings below. A hairpin is
+listed in the bar it starts in and can end in a later one; where two would
+overlap, the later one cuts the earlier one short. What you've set stays
+when the bars are read again, unless the bar itself moves.
+
 The app is its own Cargo workspace, so the library crates' CI doesn't
 need a webview. It builds into the main `target/` directory, where
 `transcribr --review sheet.pdf` finds it next to the CLI.
