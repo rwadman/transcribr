@@ -3,6 +3,18 @@
 // picking among its readings, export. All the music work is done by the
 // Rust commands; this only shows it.
 
+import {
+  BarMarkings,
+  BEATS,
+  compare,
+  DYNAMICS,
+  KINDS,
+  Marking,
+  newMarking,
+  placeName,
+  placeOf,
+  placeValue,
+} from "./markings.js";
 import { renderSnippet, Snippet } from "./notation.js";
 import {
   Clef,
@@ -69,6 +81,8 @@ interface Measure {
   same_as?: number | null;
   /// That link was made automatically: the bars read the same.
   auto_linked?: boolean;
+  /// Someone has changed its dynamics or text.
+  marked_by_hand?: boolean;
 }
 
 interface Session {
@@ -540,6 +554,7 @@ function showMeasure(key: Key | null) {
   );
   drawCrop(m);
   showMeasureSignatures(key);
+  showMarkings(key);
 
   // Playing another bar's music: that's all there is to it.
   const to = sourceOf(key);
@@ -549,7 +564,11 @@ function showMeasure(key: Key | null) {
     $("readings").replaceChildren();
     return;
   }
+  showReadings(key);
+}
 
+function showReadings(key: Key) {
+  const m = measureAt(key);
   $("readings").replaceChildren(
     ...m.readings.map((r, ri) => {
       const picked = m.reviewed && m.chosen === ri;
@@ -1124,13 +1143,23 @@ function joinBars(key: BarKey | null) {
 /// unless they aren't the same any more.
 async function readInto(structure: Structure) {
   const checked = () => doc!.session.parts.flatMap((p) => p.measures).filter((m) => m.reviewed).length;
+  const markedAt = () =>
+    doc!.session.parts.flatMap((p) => p.measures.filter((m) => m.marked_by_hand).map((m) => JSON.stringify(m.location)));
   const before = checked();
+  const markedBefore = markedAt();
   takeOpened(await invoke<Opened>("set_structure", { structure }));
   markChanged();
   const lost = before - checked();
+  const markedNow = markedAt();
+  const unmarked = markedBefore.filter((at) => !markedNow.includes(at)).length;
+  const messages: string[] = [];
   if (lost > 0) {
-    toast(`${lost} bar${lost === 1 ? "" : "s"} you'd checked changed with this: check ${lost === 1 ? "it" : "them"} again.`);
+    messages.push(`${lost} bar${lost === 1 ? "" : "s"} you'd checked changed with this: check ${lost === 1 ? "it" : "them"} again.`);
   }
+  if (unmarked > 0) {
+    messages.push(`The dynamics and text you'd set in ${unmarked} bar${unmarked === 1 ? "" : "s"} are gone: the bars moved.`);
+  }
+  if (messages.length) toast(messages.join(" "));
 }
 
 /// The current measure's time and key, to change without going back to
@@ -1354,7 +1383,7 @@ async function showSameBars(key: Key) {
           return barChip(p, m, `${bar(m)} ✕`, `Unlink bar ${bar(m)}${auto}`, () => unlinkBar([p, m]), "linked");
         }),
       ),
-      el("p", { className: "same-note" }, "What you pick here goes for them too."),
+      el("p", { className: "same-note" }, "The notes you pick go for them too; dynamics and text don't."),
     );
   }
   if (lookalikes.length) {
@@ -1462,6 +1491,214 @@ async function pickBar(key: Key) {
   onward();
 }
 
+// ---- Dynamics and text ----
+
+/// The current bar's, as last sent or received; a text being added has
+/// nothing in it yet and isn't sent.
+let marked: BarMarkings | null = null;
+
+const markingsOf = ([part, measure]: Key) => invoke<BarMarkings>("markings", { part, measure });
+
+async function showMarkings(key: Key) {
+  marked = null;
+  $("markings-body").replaceChildren();
+  try {
+    const now = await markingsOf(key);
+    if (!same(current, key)) return;
+    marked = now;
+    renderMarkings(key);
+  } catch (e) {
+    if (same(current, key)) $("markings-body").replaceChildren(el("p", { className: "same-note" }, `Couldn't read them: ${e}`));
+  }
+}
+
+function renderMarkings(key: Key) {
+  const now = marked!;
+  const [p, i] = key;
+  const add = KINDS.map(([kind, name]) =>
+    chip(`+ ${name}`, `Add a ${name.toLowerCase()} to this bar`, () => {
+      const made = newMarking(kind, now, i, measureAt(key).length);
+      if (!made) {
+        toast("A hairpin already runs to the end of this bar.");
+        return;
+      }
+      now.markings.push(made);
+      renderMarkings(key);
+      if (isBlank(made)) [...document.querySelectorAll<HTMLElement>("#markings-body .marking input")].pop()?.focus();
+      else saveMarkings(key);
+    }),
+  );
+  $("markings-body").replaceChildren(
+    ...now.hairpins_from.map((from) =>
+      el(
+        "div",
+        { className: "same-row" },
+        el("span", {}, "A hairpin runs into this bar from "),
+        barChip(p, from, `bar ${barNumbers[p][from]}`, "Go to the bar it starts in", () => select([p, from])),
+      ),
+    ),
+    ...now.markings.map((m) => markingRow(key, m)),
+    el("div", { className: "same-actions" }, ...add),
+  );
+}
+
+const isBlank = (m: Marking) => "text" in m && !m.text.trim();
+
+/// The fields of one marking; what's changed is saved at once.
+function markingRow(key: Key, m: Marking): HTMLElement {
+  const now = marked!;
+  const save = () => saveMarkings(key);
+  const picker = (label: string, options: HTMLElement[], change: (value: string) => void) => {
+    const select = el("select", { ariaLabel: label, title: label }, ...options);
+    select.addEventListener("change", () => {
+      change(select.value);
+      save();
+    });
+    return select;
+  };
+  const input = (label: string, value: string, className: string, change: (value: string) => void) => {
+    const field = el("input", { type: "text", ariaLabel: label, title: label, placeholder: label, value, className });
+    field.addEventListener("change", () => {
+      change(field.value.trim());
+      // Not drawn again: another field may just have been clicked.
+      saveMarkings(key, false);
+    });
+    field.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === "Escape") field.blur();
+    });
+    return field;
+  };
+  /// Places to choose from, and `chosen` whether it's among them or not.
+  const places = (all: Fraction[], chosen: Fraction, beatDen: number) =>
+    [...all.filter((f) => compare(f, chosen) !== 0), chosen]
+      .sort(compare)
+      .map((f) => option(placeValue(f), placeName(f, beatDen), f === chosen));
+
+  const fields: (HTMLElement | string)[] = [];
+  switch (m.kind) {
+    case "dynamic": {
+      const names = DYNAMICS.includes(m.text) ? DYNAMICS : [...DYNAMICS, m.text];
+      fields.push(picker("Dynamic", names.map((d) => option(d, d, d === m.text)), (v) => (m.text = v)));
+      break;
+    }
+    case "hairpin":
+      fields.push(
+        picker(
+          "Hairpin",
+          [option("cresc", "< Crescendo", m.crescendo), option("dim", "> Diminuendo", !m.crescendo)],
+          (v) => (m.crescendo = v === "cresc"),
+        ),
+      );
+      break;
+    case "tempo": {
+      const value = `${m.beat_den}${m.dotted ? "." : ""}`;
+      const beats = BEATS.map(([den, dotted, name]) => [`${den}${dotted ? "." : ""}`, name]);
+      if (!beats.some(([v]) => v === value)) beats.push([value, `1/${value}`]);
+      fields.push(
+        picker("Beat", beats.map(([v, name]) => option(v, name, v === value)), (v) => {
+          m.beat_den = parseInt(v);
+          m.dotted = v.endsWith(".");
+        }),
+        "=",
+        input("Beats a minute", String(m.per_minute), "short", (v) => (m.per_minute = Math.round(Number(v)) || 0)),
+      );
+      break;
+    }
+    case "words":
+      fields.push(input("Text", m.text, "", (v) => (m.text = v)));
+      break;
+    case "rehearsal":
+      fields.push(input("Rehearsal mark", m.text, "short", (v) => (m.text = v)));
+      break;
+  }
+  const at = picker("Where in the bar", places(now.places, m.offset, now.beat_den), (v) => (m.offset = placeOf(v)));
+  fields.push(m.kind === "hairpin" ? "from" : "at", at);
+  if (m.kind === "hairpin") fields.push("to", ...hairpinEnd(key, m, save));
+  // Rehearsal and tempo marks always go above.
+  if (m.kind !== "rehearsal" && m.kind !== "tempo") {
+    fields.push(
+      picker(
+        "Above or below the staff",
+        [option("below", "below", m.below), option("above", "above", !m.below)],
+        (v) => (m.below = v === "below"),
+      ),
+    );
+  }
+  const remove = chip("✕", "Remove it", () => {
+    now.markings.splice(now.markings.indexOf(m), 1);
+    renderMarkings(key);
+    save();
+  });
+  remove.ariaLabel = "Remove";
+  return el("div", { className: `marking ${m.kind}` }, ...fields, remove);
+}
+
+/// Where a hairpin ends: the bar, and the place in it. The places are
+/// those of the bar it ends in.
+function hairpinEnd(key: Key, m: Extract<Marking, { kind: "hairpin" }>, save: () => void): HTMLElement[] {
+  const [p, i] = key;
+  const measures = doc!.session.parts[p].measures;
+  // Two lines of music or so; further if it's there already.
+  const last = Math.min(measures.length - 1, Math.max(i + 12, m.to_measure));
+  const bar = el(
+    "select",
+    { ariaLabel: "Bar it ends in", title: "Bar it ends in" },
+    ...Array.from({ length: last - i + 1 }, (_, n) => {
+      const to = i + n;
+      return option(String(to), n === 0 ? "this bar" : `bar ${barNumbers[p][to]}`, to === m.to_measure);
+    }),
+  );
+  bar.addEventListener("change", () => {
+    m.to_measure = Number(bar.value);
+    m.to = measures[m.to_measure].length;
+    save();
+  });
+  const place = el("select", { ariaLabel: "Where it ends in that bar", title: "Where it ends in that bar" });
+  const fill = (to: BarMarkings) => {
+    const end = measures[m.to_measure].length;
+    const all = to.places.filter((f) => m.to_measure > i || compare(f, m.offset) > 0);
+    if (compare(m.to, end) !== 0 && !all.some((f) => compare(f, m.to) === 0)) all.push(m.to);
+    place.replaceChildren(
+      ...all.sort(compare).map((f) => option(placeValue(f), placeName(f, to.beat_den), compare(f, m.to) === 0)),
+      option(placeValue(end), "the end", compare(m.to, end) === 0),
+    );
+  };
+  if (m.to_measure === i) fill(marked!);
+  else markingsOf([p, m.to_measure]).then(fill, () => {});
+  place.addEventListener("change", () => {
+    m.to = placeOf(place.value);
+    save();
+  });
+  return [bar, place];
+}
+
+let markingsSent = 0;
+/// Saves the bar's markings and shows them as they came out (hairpins
+/// can cut each other short), in the readings' notation too.
+async function saveMarkings(key: Key, redraw = true) {
+  const [part, measure] = key;
+  const ticket = ++markingsSent;
+  const blank = marked!.markings.filter(isBlank);
+  const markings = marked!.markings.filter((m) => !isBlank(m));
+  let now: BarMarkings;
+  try {
+    now = await invoke<BarMarkings>("set_markings", { part, measure, markings });
+  } catch (e) {
+    toast(`Couldn't change that: ${e}`);
+    if (ticket === markingsSent && same(current, key)) showMarkings(key);
+    return;
+  }
+  measureAt(key).marked_by_hand = true;
+  for (const m of now.markings) if (m.kind === "hairpin") measureAt([part, m.to_measure]).marked_by_hand = true;
+  markChanged();
+  if (ticket !== markingsSent || !same(current, key)) return;
+  if (redraw) {
+    marked = { ...now, markings: [...now.markings, ...blank] };
+    renderMarkings(key);
+  }
+  if (sourceOf(key) === measure) showReadings(key);
+}
+
 // ---- Writing the rhythm by hand ----
 
 function openEditor() {
@@ -1488,6 +1725,7 @@ function openEditor() {
   draftStart = JSON.stringify(draft.reading());
   $("choose").hidden = true;
   $("measure-signatures").hidden = true;
+  $("markings").hidden = true;
   $("editor").hidden = false;
   $("draft-notation").replaceChildren();
   renderEditor();
@@ -1497,6 +1735,7 @@ function closeEditor() {
   draft = null;
   $("choose").hidden = false;
   $("measure-signatures").hidden = false;
+  $("markings").hidden = false;
   $("editor").hidden = true;
   tellUnsaved();
 }

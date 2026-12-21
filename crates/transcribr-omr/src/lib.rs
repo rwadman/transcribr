@@ -8,6 +8,7 @@ mod digits;
 mod events;
 mod layout;
 pub mod learned;
+mod markings;
 mod multirest;
 mod notes;
 mod rests;
@@ -22,6 +23,7 @@ pub use layout::{
     analyze_page, analyze_page_with, remove_staff_lines, Barline, MeasureBox, PageLayout,
     StaffLayout, SystemLayout,
 };
+pub use markings::{Dynamic, Hairpin};
 pub use multirest::MultiRest;
 pub use notes::{detect_heads, Head, HeadKind, Stem};
 pub use rests::{detect_rests, Rest, RestKind};

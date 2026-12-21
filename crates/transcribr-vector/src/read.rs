@@ -5,8 +5,8 @@
 //! what each one is is known; only where it belongs is worked out here.
 
 use transcribr_omr::{
-    Barline, HeadKind, HeaderReading, MeasureBox, MultiRest, PageLayout, Rest, RestKind, Staff,
-    StaffLayout, Stem, SystemLayout,
+    Barline, Dynamic, Hairpin, HeadKind, HeaderReading, MeasureBox, MultiRest, PageLayout, Rest,
+    RestKind, Staff, StaffLayout, Stem, SystemLayout,
 };
 use transcribr_sanitize::RawClef;
 
@@ -1316,23 +1316,28 @@ fn staff_markings(
         .filter(|g| g.y < top - 0.5 * sp || g.y > bottom + 0.5 * sp)
         .collect();
     dynamics.sort_by(|a, b| a.x.total_cmp(&b.x));
-    let mut runs: Vec<(f64, f64, f64, String)> = Vec::new(); // x0, x1, y, letters
+    let mut runs: Vec<Dynamic> = Vec::new();
     for g in dynamics {
         let width = g.width.unwrap_or(0.4 * g.size);
         let letters = dynamic_letters(g.ch).unwrap_or("");
         match runs
             .iter_mut()
-            .find(|r| (r.2 - g.y).abs() < 0.3 * sp && g.x - r.1 < 0.15 * g.size && g.x >= r.0)
+            .find(|r| (r.y - g.y).abs() < 0.3 * sp && g.x - r.x1 < 0.15 * g.size && g.x >= r.x0)
         {
             Some(r) => {
-                r.1 = r.1.max(g.x + width);
-                r.3.push_str(letters);
+                r.x1 = r.x1.max(g.x + width);
+                r.letters.push_str(letters);
             }
-            None => runs.push((g.x, g.x + width, g.y, letters.to_string())),
+            None => runs.push(Dynamic {
+                x0: g.x,
+                x1: g.x + width,
+                y: g.y,
+                letters: letters.to_string(),
+            }),
         }
     }
-    for (x0, _, y, letters) in runs {
-        out.push((x0, K::Dynamic(letters), under(y)));
+    for r in &runs {
+        out.push((r.x0, K::Dynamic(r.letters.clone()), under(r.y)));
     }
 
     // Hairpins: two straight, nearly level lines meeting at a tip.
@@ -1372,9 +1377,15 @@ fn staff_markings(
             let x0 = a.left().min(b.left());
             let x1 = a.right().max(b.right());
             let y = (a.y0 + a.y1 + b.y0 + b.y1) / 4.0;
-            out.push((x0, K::WedgeStart { crescendo }, under(y)));
-            // Its end can reach just over the next barline.
-            out.push((x1 - 0.5 * sp, K::WedgeStop, under(y)));
+            let hairpin = Hairpin {
+                x0,
+                x1,
+                y,
+                crescendo,
+            };
+            let (start, stop) = hairpin.ends(&runs, sp);
+            out.push((start, K::WedgeStart { crescendo }, under(y)));
+            out.push((stop, K::WedgeStop, under(y)));
         }
     }
 
@@ -1926,6 +1937,11 @@ mod tests {
             "{first:?}"
         );
         assert!(first.contains(&K::WedgeStop), "{first:?}");
+        // The hairpin starts where the "mf" before it is.
+        let start = measures[0].markings[0]
+            .iter()
+            .find(|(_, k, _)| matches!(k, K::WedgeStart { .. }));
+        assert_eq!(start.map(|(x, _, _)| *x), Some(200.0));
         assert!(first.contains(&K::Tempo {
             beat_den: 4,
             dotted: false,

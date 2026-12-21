@@ -22,7 +22,7 @@ use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, Window, WindowEve
 use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
 };
-use transcribr_sanitize::{ChoiceError, Reading, ReadingError, Structure};
+use transcribr_sanitize::{BarMarkings, ChoiceError, Marking, Reading, ReadingError, Structure};
 
 /// File types the app opens.
 const INPUT_TYPES: &[&str] = &["pdf", "png", "jpg", "jpeg", "tif", "tiff", "bmp"];
@@ -267,6 +267,40 @@ fn lookalikes(
     measure: usize,
 ) -> Result<Vec<usize>, String> {
     state.with_doc(|doc| Ok(doc.session.lookalikes(part, measure)))
+}
+
+/// A measure's dynamics, hairpins, rehearsal and tempo marks and text.
+#[tauri::command]
+fn markings(
+    state: State<'_, AppState>,
+    part: usize,
+    measure: usize,
+) -> Result<BarMarkings, String> {
+    state.with_doc(|doc| {
+        doc.session
+            .markings(part, measure)
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// Replaces a measure's markings; returns them as they now are.
+#[tauri::command]
+fn set_markings(
+    state: State<'_, AppState>,
+    part: usize,
+    measure: usize,
+    markings: Vec<Marking>,
+) -> Result<BarMarkings, String> {
+    state.with_doc(|doc| {
+        let now = doc
+            .set_markings(part, measure, &markings)
+            .map_err(|e| match e {
+                ChoiceError::Unmarkable { reason, .. } => reason.to_string(),
+                e => e.to_string(),
+            })?;
+        doc.saved_is_current = false;
+        Ok(now)
+    })
 }
 
 /// Takes the bars as checked: the session is rebuilt from them. Returns
@@ -516,6 +550,8 @@ fn main() {
             link,
             unlink,
             lookalikes,
+            markings,
+            set_markings,
             set_instrument,
             export,
             save_work,

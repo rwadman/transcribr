@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use transcribr_pipeline::{Instrument, RecognizedPage};
-use transcribr_sanitize::{ChoiceError, RawPage, Reading, Session, Structure};
+use transcribr_sanitize::{
+    BarMarkings, ChoiceError, Marking, RawPage, Reading, Session, Structure,
+};
 
 use crate::project::Place;
 
@@ -162,6 +164,18 @@ impl Doc {
         Ok((index, self.session.flagged()))
     }
 
+    /// Replaces a measure's dynamics, hairpins and text; returns them as
+    /// they now are.
+    pub fn set_markings(
+        &mut self,
+        part: usize,
+        measure: usize,
+        markings: &[Marking],
+    ) -> Result<BarMarkings, ChoiceError> {
+        transcribr_pipeline::set_markings(&mut self.session, part, measure, markings)?;
+        self.session.markings(part, measure)
+    }
+
     /// Sets what the part is played on (`None`: unnamed, concert pitch).
     /// Returns the instrument's name as stored.
     pub fn set_instrument(&mut self, name: Option<&str>) -> Result<Option<&'static str>, String> {
@@ -226,6 +240,23 @@ mod tests {
         assert!(mxl.bytes.starts_with(b"PK"));
         // The session must reach the window as JSON.
         assert!(serde_json::to_string(&opened).is_ok());
+    }
+
+    #[test]
+    fn markings_are_set_and_written() {
+        let mut doc = Doc::new(vec![PathBuf::from("/x/a.pdf")], &[blank_page()]);
+        // As the window sends them.
+        let markings: Vec<Marking> = serde_json::from_str(
+            r#"[{"kind": "dynamic", "text": "mf", "offset": {"num": 1, "den": 4}, "below": true},
+                {"kind": "hairpin", "crescendo": true, "offset": {"num": 1, "den": 2},
+                 "to_measure": 0, "to": {"num": 1, "den": 1}, "below": true}]"#,
+        )
+        .unwrap();
+        let now = doc.set_markings(0, 0, &markings).unwrap();
+        assert_eq!(now.markings, markings);
+        let xml = String::from_utf8(doc.write(Path::new("a.musicxml")).bytes).unwrap();
+        assert!(xml.contains("<mf/>") && xml.contains(r#"type="crescendo""#));
+        assert!(doc.set_markings(0, 7, &markings).is_err());
     }
 
     #[test]

@@ -12,11 +12,13 @@ mod arb;
 mod chords;
 #[cfg(test)]
 mod legacy;
+mod markings;
 mod music;
 mod session;
 mod structure;
 
 pub use chords::parse as parse_chord;
+pub use markings::{BarMarkings, Marking, MarkingKind};
 pub use music::{
     measure_readings, measure_voices, pitch_at, solve, solve_k, MeasureVoices, RawEvent,
     RawEventKind, RawHead, Ties,
@@ -123,6 +125,15 @@ pub struct RawMarking {
     pub before: usize,
     pub before_upper: usize,
     pub at: f64,
+    /// For a hairpin's end, how far it is printed from the event before it
+    /// to the next one, or to the end of the measure ([`past`]). Sessions
+    /// saved without it have them at the next one.
+    #[serde(default = "at_next")]
+    pub past: f64,
+    /// Where someone put it, from the start of the measure, whatever
+    /// notes it was printed at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<Fraction>,
     #[serde(default)]
     pub below: bool,
 }
@@ -143,6 +154,35 @@ pub enum RawMarkingKind {
         per_minute: u32,
     },
     Words(String),
+}
+
+fn at_next() -> f64 {
+    1.0
+}
+
+impl RawMarkingKind {
+    /// How much room is left between it and what it reaches, in staff
+    /// spaces: a hairpin is drawn to end a little before the next note or
+    /// the barline.
+    pub fn gap(&self) -> f64 {
+        match self {
+            RawMarkingKind::WedgeStop => 1.0,
+            _ => 0.0,
+        }
+    }
+}
+
+/// How far column `x` is from the event before it to the one after it
+/// (their centres; `sp` is the staff space), or to the measure's `end`:
+/// 0 to 1. Before the first event, 0.
+pub fn past(x: f64, before: Option<f64>, after: Option<f64>, end: f64, sp: f64) -> f64 {
+    // From where their heads start.
+    let left = |centre: f64| centre - 0.6 * sp;
+    let Some(from) = before.map(left) else {
+        return 0.0;
+    };
+    let to = after.map_or(end, left);
+    ((x - from) / (to - from).max(1.0)).clamp(0.0, 1.0)
 }
 
 /// A chord symbol over a measure, as printed, and where it is: how many

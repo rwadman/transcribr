@@ -1,0 +1,106 @@
+// A bar's dynamics, hairpins, rehearsal and tempo marks and text, as the
+// window shows and changes them (see transcribr_sanitize::markings).
+
+import { Fraction } from "./rhythm.js";
+
+export type Marking = { offset: Fraction; below: boolean } & (
+  | { kind: "dynamic" | "rehearsal" | "words"; text: string }
+  | { kind: "hairpin"; crescendo: boolean; to_measure: number; to: Fraction }
+  | { kind: "tempo"; beat_den: number; dotted: boolean; per_minute: number }
+);
+
+export type MarkingKind = Marking["kind"];
+
+export interface BarMarkings {
+  /// A hairpin is listed in the bar it starts in.
+  markings: Marking[];
+  /// The measures where hairpins start that run into this one.
+  hairpins_from: number[];
+  /// The beats, and where notes start.
+  places: Fraction[];
+  /// The note value of a beat (4: quarters).
+  beat_den: number;
+}
+
+/// The kinds there are to add, with their names.
+export const KINDS: [MarkingKind, string][] = [
+  ["dynamic", "Dynamic"],
+  ["hairpin", "Hairpin"],
+  ["words", "Text"],
+  ["tempo", "Tempo"],
+  ["rehearsal", "Rehearsal mark"],
+];
+
+/// Softest to loudest, then the accented ones.
+export const DYNAMICS = ["ppp", "pp", "p", "mp", "mf", "f", "ff", "fff", "fp", "sf", "sfz", "sffz", "sfp", "fz", "rfz"];
+
+/// Beats a tempo can count: value (4: a quarter), dotted, name.
+export const BEATS: [number, boolean, string][] = [
+  [2, false, "Half"],
+  [2, true, "Dotted half"],
+  [4, false, "Quarter"],
+  [4, true, "Dotted quarter"],
+  [8, false, "Eighth"],
+  [8, true, "Dotted eighth"],
+];
+
+const PARTS: Record<string, string> = {
+  "1/2": "½",
+  "1/3": "⅓",
+  "2/3": "⅔",
+  "1/4": "¼",
+  "3/4": "¾",
+  "1/6": "⅙",
+  "5/6": "⅚",
+  "1/8": "⅛",
+  "3/8": "⅜",
+  "5/8": "⅝",
+  "7/8": "⅞",
+};
+
+export const compare = (a: Fraction, b: Fraction) => a.num * b.den - b.num * a.den;
+
+/// `f` as a field's value, and back.
+export const placeValue = (f: Fraction) => `${f.num}/${f.den}`;
+export function placeOf(value: string): Fraction {
+  const [num, den] = value.split("/").map(Number);
+  return { num, den };
+}
+
+/// A place in a bar by its beat, counting from 1: "beat 2½".
+export function placeName(f: Fraction, beatDen: number): string {
+  const num = f.num * beatDen;
+  const whole = Math.floor(num / f.den);
+  let [rest, den] = [num - whole * f.den, f.den];
+  for (let [a, b] = [rest, den]; ; [a, b] = [b, a % b]) {
+    if (b === 0) {
+      [rest, den] = [rest / a, den / a];
+      break;
+    }
+  }
+  const part = rest === 0 ? "" : PARTS[`${rest}/${den}`] ?? ` + ${rest}/${den}`;
+  return `beat ${whole + 1}${part}`;
+}
+
+/// A new marking of `kind` for measure `measure`, `length` long, or null
+/// if there's no room for one: hairpins can't overlap.
+export function newMarking(kind: MarkingKind, now: BarMarkings, measure: number, length: Fraction): Marking | null {
+  const start = { num: 0, den: 1 };
+  switch (kind) {
+    case "dynamic":
+      return { kind, text: "mf", offset: start, below: true };
+    case "words":
+    case "rehearsal":
+      return { kind, text: "", offset: start, below: false };
+    case "tempo":
+      return { kind, beat_den: 4, dotted: false, per_minute: 120, offset: start, below: false };
+    case "hairpin": {
+      // After the bar's last hairpin, to the end of the bar.
+      const last = [...now.markings].reverse().find((m) => m.kind === "hairpin");
+      if (last?.kind === "hairpin" && last.to_measure > measure) return null;
+      const from = last?.kind === "hairpin" ? last.to : start;
+      const offset = now.places.find((p) => compare(p, from) >= 0);
+      return offset ? { kind, crescendo: true, offset, to_measure: measure, to: length, below: true } : null;
+    }
+  }
+}

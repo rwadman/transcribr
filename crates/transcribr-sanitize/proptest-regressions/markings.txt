@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b54131bfb804e9d7cbc98316c55bb3edc7b4a59c0098920dcb3e53dc9b621c20 # shrinks to pages = [RawPage { systems: [RawSystem { staves: [] }, RawSystem { staves: [] }] }], edits = [(Index(0), Index(9223372036854775808), Index(0), 1, false), (Index(0), Index(0), Index(0), 1, true)]

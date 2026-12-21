@@ -171,7 +171,10 @@ fn page_name(index: usize) -> String {
 mod tests {
     use super::*;
     use std::io::Cursor;
-    use transcribr_sanitize::{RawEvent, RawEventKind, RawHead, RawMeasure, RawStaff, RawSystem};
+    use transcribr_sanitize::{
+        Fraction, Marking, MarkingKind, RawEvent, RawEventKind, RawHead, RawMeasure, RawStaff,
+        RawSystem,
+    };
 
     /// Two bars of four quarters, with costs that aren't round numbers,
     /// placed on one page.
@@ -224,6 +227,15 @@ mod tests {
         }
     }
 
+    /// An "f" set by hand at the start of a bar.
+    fn forte() -> Marking {
+        Marking {
+            offset: Fraction { num: 0, den: 1 },
+            below: true,
+            kind: MarkingKind::Dynamic { text: "f".into() },
+        }
+    }
+
     fn saved(doc: &Doc) -> Vec<u8> {
         write(doc, Cursor::new(Vec::new())).unwrap().into_inner()
     }
@@ -245,6 +257,7 @@ mod tests {
         let mut before = doc();
         before.set_instrument(Some("alto sax")).unwrap();
         before.choose(0, 1, 1).unwrap();
+        before.set_markings(0, 1, &[forte()]).unwrap();
         before.place = Some(Place {
             step: Step::Notes,
             selected: Some((0, 1)),
@@ -264,6 +277,7 @@ mod tests {
         let mut before = doc();
         before.set_structure(before.structure.clone());
         before.choose(0, 1, 1).unwrap();
+        before.set_markings(0, 1, &[forte()]).unwrap();
         let mut after = read(Cursor::new(saved(&before))).unwrap();
         let mut structure = after.structure.clone();
         structure.systems[0].bars[0].x1 -= 5;
@@ -271,6 +285,7 @@ mod tests {
         let kept = &after.session.parts[0].measures[1];
         assert!(kept.reviewed);
         assert_eq!(kept.chosen, 1);
+        assert_eq!(after.session.markings(0, 1).unwrap().markings, [forte()]);
     }
 
     #[test]
