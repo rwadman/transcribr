@@ -1,6 +1,7 @@
-// The transcribr window: open a sheet, check the bars recognition is
-// unsure of by picking among its readings, export. All the music work is
-// done by the Rust commands; this only shows it.
+// The transcribr window: open a sheet, check its bars (how many, their
+// barlines, time and key), then the notes recognition is unsure of by
+// picking among its readings, export. All the music work is done by the
+// Rust commands; this only shows it.
 
 import { renderMusicXml } from "./notation.js";
 import {
@@ -14,6 +15,22 @@ import {
   ReadingError,
   VALUES,
 } from "./rhythm.js";
+import {
+  BAR_STYLES,
+  Bar,
+  BarKey,
+  barAt,
+  barCount,
+  barNumbers as numberBars,
+  inForce,
+  join,
+  keyName,
+  keys as allBars,
+  span,
+  split,
+  Structure,
+  TIMES,
+} from "./structure.js";
 
 // ---- Types sent by the Rust side (see transcribr_sanitize::Session) ----
 
@@ -46,6 +63,9 @@ interface Opened {
   session: Session;
   flagged: [number, number][];
   instruments: string[];
+  structure: Structure;
+  /// The bars have been checked and the notes read into them.
+  bars_checked: boolean;
 }
 
 interface Edited {
@@ -110,6 +130,14 @@ const notation = new Map<string, Promise<string>>();
 /// The rhythm being written for the current measure, if any.
 let draft: Draft | null = null;
 
+/// Checking the bars first, then the notes.
+let step: "bars" | "notes" = "bars";
+/// The bars as being checked.
+let bars: Structure = { systems: [] };
+let currentBar: BarKey | null = null;
+/// Waiting for a click where a new barline goes in the current bar.
+let splitting = false;
+
 // ---- DOM helpers ----
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -170,13 +198,23 @@ async function pickAndOpen() {
 }
 
 async function load(opened: Opened) {
-  doc = opened;
   instrumentPicked = false;
-  flagged = opened.flagged;
-  current = null;
-  notation.clear();
   pageImages.forEach((img) => URL.revokeObjectURL(img.src));
   pageImages = await Promise.all(opened.pages.map((_, i) => loadPage(i)));
+  $("doc-title").textContent = opened.title;
+  takeOpened(opened);
+  renderPages();
+  if (opened.bars_checked) enterNotes();
+  else enterBars();
+}
+
+/// The document as the Rust side has it now.
+function takeOpened(opened: Opened) {
+  doc = opened;
+  flagged = opened.flagged;
+  bars = structuredClone(opened.structure);
+  current = null;
+  notation.clear();
   barNumbers = opened.session.parts.map((part) => {
     let bar = 1;
     return part.measures.map((m) => {
@@ -185,8 +223,16 @@ async function load(opened: Opened) {
       return n;
     });
   });
-  $("doc-title").textContent = opened.title;
-  renderPages();
+}
+
+/// The notes step: the bars recognition is unsure of, one by one.
+function enterNotes() {
+  step = "notes";
+  splitting = false;
+  currentBar = null;
+  $("panel-bars-empty").hidden = true;
+  $("panel-bar").hidden = true;
+  renderOverlay();
   showMeasure(null);
   if (flagged.length === 0) {
     showExport();
@@ -221,6 +267,19 @@ function renderPages() {
     page.append(img, el("span", { className: "page-number" }, `Page ${i + 1}`));
     pages.append(page);
   });
+  renderOverlay();
+}
+
+const pageElement = (page: number) => $("pages").querySelector<HTMLElement>(`[data-page="${page}"]`)!;
+
+/// The boxes over the pages: bars in the bars step, measures to pick
+/// readings for in the notes step.
+function renderOverlay() {
+  document.querySelectorAll(".box, .split-guide").forEach((box) => box.remove());
+  if (step === "bars") {
+    renderBarBoxes();
+    return;
+  }
   doc!.session.parts.forEach((part, p) =>
     part.measures.forEach((m, i) => {
       if (!m.location) return;
@@ -237,14 +296,14 @@ function renderPages() {
       });
       box.dataset.key = `${p}/${i}`;
       box.addEventListener("click", () => select([p, i]));
-      pages.querySelector<HTMLElement>(`[data-page="${m.location.page}"]`)!.append(box);
+      pageElement(m.location.page).append(box);
     }),
   );
   updateBoxes();
 }
 
 function updateBoxes() {
-  document.querySelectorAll<HTMLElement>(".box").forEach((box) => {
+  document.querySelectorAll<HTMLElement>(".box:not(.bar-box)").forEach((box) => {
     const [p, i] = box.dataset.key!.split("/").map(Number);
     const m = measureAt([p, i]);
     box.classList.toggle("flagged", isFlagged([p, i]));
@@ -257,6 +316,17 @@ function updateStatus() {
   const status = $("status");
   if (!doc || !$("loading").hidden) {
     status.textContent = "";
+    return;
+  }
+  for (const id of ["to-export", "to-bars"]) $(id).hidden = step !== "notes";
+  $("bars-done").hidden = step !== "bars";
+  if (step === "bars") {
+    const total = barCount(bars);
+    const unsure = allBars(bars).filter((k) => barAt(bars, k).flags.length > 0).length;
+    const lines = bars.systems.length;
+    status.textContent = `${total} bar${total === 1 ? "" : "s"} on ${lines} line${lines === 1 ? "" : "s"}${unsure ? ` · ${unsure} to check` : ""}`;
+    ($("prev") as HTMLButtonElement).disabled = !unsureBar(-1);
+    ($("next") as HTMLButtonElement).disabled = !unsureBar(1);
     return;
   }
   const reviewed = doc.session.parts.flatMap((p) => p.measures).filter((m) => m.reviewed).length;
@@ -357,10 +427,15 @@ function drawCrop(m: Measure) {
     ctx.fillText("This bar wasn't found on this staff.", 16, 36);
     return;
   }
-  const img = pageImages[m.location.page];
   const b = m.location.bounds;
-  const staff = b.y1 - b.y0;
-  // Room for ledger lines above and below, and a little either side.
+  drawPagePart(canvas, m.location.page, b, b.y1 - b.y0);
+}
+
+/// Part of a page onto `canvas`: the box `b`, with room for ledger lines
+/// above and below (by the height of a staff) and a little either side.
+function drawPagePart(canvas: HTMLCanvasElement, page: number, b: Bounds, staff: number) {
+  const ctx = canvas.getContext("2d")!;
+  const img = pageImages[page];
   const x0 = Math.max(0, b.x0 - staff * 0.4);
   const x1 = Math.min(img.naturalWidth, b.x1 + staff * 0.4);
   const y0 = Math.max(0, b.y0 - staff * 1.1);
@@ -404,6 +479,308 @@ function neighbour(direction: 1 | -1): Key | null {
     ? flagged.filter((f) => after(f, current!))
     : flagged.filter((f) => after(current!, f)).reverse();
   return candidates[0] ?? null;
+}
+
+// ---- The bars step ----
+
+const BAR_REASONS: Record<string, string> = {
+  missing_measure: "Not found on every staff",
+  uncertain_barline: "Barlines unclear",
+  multi_rest_count: "Unsure how many bars' rest",
+  disputed_time: "Time signature unclear",
+};
+
+function enterBars() {
+  step = "bars";
+  closeEditor();
+  current = null;
+  currentBar = null;
+  splitting = false;
+  $("panel-empty").hidden = true;
+  $("panel-measure").hidden = true;
+  show("review");
+  renderOverlay();
+  showBar(null);
+}
+
+const sameBar = (a: BarKey | null, b: BarKey | null) => !!a && !!b && a[0] === b[0] && a[1] === b[1];
+
+/// Where a line's bars are on its page: across all its staves.
+function lineBounds(system: number, bar: Bar): Bounds {
+  const staves = bars.systems[system].staves;
+  return { x0: bar.x0, x1: bar.x1, y0: staves[0][0], y1: staves[staves.length - 1][1] };
+}
+
+function renderBarBoxes() {
+  const numbers = numberBars(bars);
+  bars.systems.forEach((system, i) => {
+    const size = doc!.pages[system.page];
+    const staff = system.staves[0][1] - system.staves[0][0];
+    system.bars.forEach((bar, j) => {
+      const b = lineBounds(i, bar);
+      const pad = staff * 0.45;
+      const box = el("div", { className: "box bar-box" });
+      Object.assign(box.style, {
+        left: `${(b.x0 / size.width) * 100}%`,
+        width: `${((b.x1 - b.x0 + 1) / size.width) * 100}%`,
+        top: `${((b.y0 - pad) / size.height) * 100}%`,
+        height: `${((b.y1 - b.y0 + 1 + 2 * pad) / size.height) * 100}%`,
+      });
+      box.dataset.key = `${i}/${j}`;
+      const n = numbers[i][j];
+      const label = span(bar) > 1 ? `${n}–${n + span(bar) - 1}` : String(n);
+      box.append(el("span", { className: "bar-number" }, label));
+      if (bar.repeat_start) box.append(el("span", { className: "mark start-repeat", title: "Start repeat" }));
+      if (bar.barline !== "regular") {
+        const name = BAR_STYLES.find(([style]) => style === bar.barline)![1];
+        box.append(el("span", { className: `mark end ${bar.barline}`, title: `${name} barline` }));
+      }
+      box.addEventListener("click", (e) => clickBar([i, j], e));
+      box.addEventListener("mousemove", (e) => moveGuide([i, j], e));
+      box.addEventListener("mouseleave", () => ($("pages").querySelector<HTMLElement>(".split-guide")?.remove()));
+      pageElement(system.page).append(box);
+    });
+  });
+  updateBarBoxes();
+}
+
+function updateBarBoxes() {
+  document.querySelectorAll<HTMLElement>(".bar-box").forEach((box) => {
+    const [i, j] = box.dataset.key!.split("/").map(Number);
+    box.classList.toggle("flagged", barAt(bars, [i, j]).flags.length > 0);
+    box.classList.toggle("current", sameBar(currentBar, [i, j]));
+    box.classList.toggle("splitting", splitting && sameBar(currentBar, [i, j]));
+  });
+}
+
+/// The page column under the pointer.
+function pageX(page: number, e: MouseEvent): number {
+  const rect = pageElement(page).getBoundingClientRect();
+  return Math.round(((e.clientX - rect.left) / rect.width) * doc!.pages[page].width);
+}
+
+function clickBar(key: BarKey, e: MouseEvent) {
+  if (splitting && sameBar(currentBar, key)) {
+    const page = bars.systems[key[0]].page;
+    const second = split(bars, key, pageX(page, e));
+    if (second) {
+      splitting = false;
+      changed();
+    }
+    return;
+  }
+  selectBar(key);
+}
+
+/// While adding a barline, a line where it would go.
+function moveGuide(key: BarKey, e: MouseEvent) {
+  if (!splitting || !sameBar(currentBar, key)) return;
+  const system = bars.systems[key[0]];
+  const page = pageElement(system.page);
+  let guide = page.querySelector<HTMLElement>(".split-guide");
+  if (!guide) {
+    guide = el("div", { className: "split-guide" });
+    page.append(guide);
+  }
+  const size = doc!.pages[system.page];
+  const b = lineBounds(key[0], barAt(bars, key));
+  const pad = (system.staves[0][1] - system.staves[0][0]) * 0.45;
+  Object.assign(guide.style, {
+    left: `${(pageX(system.page, e) / size.width) * 100}%`,
+    top: `${((b.y0 - pad) / size.height) * 100}%`,
+    height: `${((b.y1 - b.y0 + 1 + 2 * pad) / size.height) * 100}%`,
+  });
+}
+
+function selectBar(key: BarKey | null) {
+  currentBar = key;
+  splitting = false;
+  $("pages").querySelector(".split-guide")?.remove();
+  updateBarBoxes();
+  showBar(key);
+  updateStatus();
+  if (key) {
+    const box = document.querySelector<HTMLElement>(`.bar-box[data-key="${key[0]}/${key[1]}"]`);
+    box?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
+}
+
+/// After a change to the bars: redraw them and the current one.
+function changed() {
+  renderOverlay();
+  showBar(currentBar);
+  updateStatus();
+}
+
+/// Changes the current bar; it counts as checked.
+function changeBar(f: (bar: Bar) => void) {
+  if (!currentBar) return;
+  const bar = barAt(bars, currentBar);
+  f(bar);
+  bar.flags = [];
+  changed();
+}
+
+function option(value: string, label: string, selected: boolean) {
+  return el("option", { value, selected }, label);
+}
+
+function showBar(key: BarKey | null) {
+  $("panel-bars-empty").hidden = key !== null;
+  $("panel-bar").hidden = key === null;
+  if (!key) {
+    showLines();
+    return;
+  }
+  const [i, j] = key;
+  const system = bars.systems[i];
+  const bar = barAt(bars, key);
+  const n = numberBars(bars)[i][j];
+  $("bar-title").textContent = span(bar) > 1 ? `Bars ${n}–${n + span(bar) - 1}` : `Bar ${n}`;
+  const line = bars.systems.slice(0, i + 1).filter((s) => s.page === system.page).length;
+  $("bar-where").textContent = `page ${system.page + 1} · line ${line}`;
+  $("bar-reasons").replaceChildren(
+    ...(bar.flags.length
+      ? bar.flags.map((f) => el("li", {}, BAR_REASONS[f] ?? reason(f)))
+      : [el("li", { className: "ok" }, "Looks fine")]),
+  );
+  drawPagePart($<HTMLCanvasElement>("bar-crop"), system.page, lineBounds(i, bar), system.staves[0][1] - system.staves[0][0]);
+
+  // Time and keys: "no change" shows what's in force from before.
+  const first = i === 0 && j === 0;
+  const before = j > 0 ? inForce(bars, [i, j - 1]) : i > 0 ? inForce(bars, [i - 1, bars.systems[i - 1].bars.length - 1]) : null;
+  const time = $<HTMLSelectElement>("bar-time");
+  const fmt = (t: [number, number]) => `${t[0]}/${t[1]}`;
+  const times = TIMES.some((t) => bar.time && fmt(t) === fmt(bar.time)) || !bar.time ? TIMES : [...TIMES, bar.time];
+  time.replaceChildren(
+    ...(first ? [] : [option("", `No change (${fmt(before!.time)})`, !bar.time)]),
+    ...times.map((t) => option(fmt(t), fmt(t), !!bar.time && fmt(t) === fmt(bar.time))),
+  );
+  $("bar-keys").replaceChildren(
+    ...system.staves.map((_, k) => {
+      const select = el("select");
+      const set = bar.keys[k] ?? null;
+      const was = before?.keys[k] ?? 0;
+      select.append(
+        ...(first ? [] : [option("", `No change (${keyName(was)})`, set === null)]),
+        ...Array.from({ length: 15 }, (_, f) => option(String(f - 7), keyName(f - 7), set === f - 7)),
+      );
+      select.addEventListener("change", () =>
+        changeBar((b) => {
+          while (b.keys.length <= k) b.keys.push(null);
+          b.keys[k] = select.value === "" ? null : Number(select.value);
+        }),
+      );
+      const label = system.staves.length > 1 ? `Key signature, staff ${k + 1}` : "Key signature";
+      return el("label", { className: "field" }, el("span", { className: "field-label" }, label), select);
+    }),
+  );
+
+  const resting = bar.multi_rest !== null && bar.multi_rest >= 2;
+  $<HTMLInputElement>("bar-rest").checked = resting;
+  const count = $<HTMLInputElement>("bar-rest-count");
+  count.disabled = !resting;
+  count.value = resting ? String(bar.multi_rest) : "";
+  $<HTMLInputElement>("bar-repeat-start").checked = bar.repeat_start;
+  $("bar-barline").replaceChildren(
+    ...BAR_STYLES.map(([style, name]) => {
+      const b = el("button", { className: bar.barline === style ? "on" : "" }, name);
+      b.addEventListener("click", () => changeBar((x) => (x.barline = style)));
+      return b;
+    }),
+  );
+
+  ($("bar-join-prev") as HTMLButtonElement).disabled = j === 0;
+  ($("bar-join-next") as HTMLButtonElement).disabled = j + 1 >= system.bars.length;
+  $("bar-split").classList.toggle("on", splitting);
+  $("bar-split-hint").hidden = !splitting;
+}
+
+/// With no bar selected: each line's bars, to compare with the sheet.
+function showLines() {
+  const numbers = numberBars(bars);
+  let line = 0;
+  $("lines").replaceChildren(
+    ...bars.systems.map((system, i) => {
+      line = i > 0 && bars.systems[i - 1].page === system.page ? line + 1 : 1;
+      const first = numbers[i][0];
+      const last = first + system.bars.reduce((n, b) => n + span(b), 0) - 1;
+      const unsure = system.bars.some((b) => b.flags.length > 0);
+      const item = el(
+        "button",
+        { className: `line${unsure ? " unsure" : ""}` },
+        el("span", {}, `Page ${system.page + 1}, line ${line}`),
+        el("span", { className: "hint" }, first === last ? `bar ${first}` : `bars ${first}–${last}`),
+      );
+      item.addEventListener("click", () => selectBar([i, 0]));
+      return el("li", {}, item);
+    }),
+  );
+}
+
+/// The next (+1) or previous (-1) bar recognition is unsure of.
+function unsureBar(direction: 1 | -1): BarKey | null {
+  const unsure = allBars(bars).filter((k) => barAt(bars, k).flags.length > 0);
+  const after = (a: BarKey, b: BarKey) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
+  if (!currentBar) return direction === 1 ? unsure[0] ?? null : null;
+  const candidates = direction === 1
+    ? unsure.filter((k) => after(k, currentBar!))
+    : unsure.filter((k) => after(currentBar!, k)).reverse();
+  return candidates[0] ?? null;
+}
+
+/// The bar next to the current one (+1 after, -1 before), on any line.
+function nextBar(direction: 1 | -1): BarKey | null {
+  const all = allBars(bars);
+  if (!currentBar) return all[0] ?? null;
+  const index = all.findIndex((k) => sameBar(k, currentBar));
+  return all[index + direction] ?? null;
+}
+
+function joinBars(key: BarKey | null) {
+  if (key && join(bars, key)) {
+    currentBar = key;
+    barAt(bars, key).flags = [];
+    changed();
+  }
+}
+
+/// The bars are right: the notes are read into them.
+async function confirmBars() {
+  // Every bar counts as checked now.
+  bars.systems.forEach((s) => s.bars.forEach((b) => (b.flags = [])));
+  try {
+    takeOpened(await invoke<Opened>("set_structure", { structure: bars }));
+  } catch (e) {
+    toast(`Couldn't use these bars: ${e}`);
+    return;
+  }
+  enterNotes();
+}
+
+function barKey(e: KeyboardEvent): boolean {
+  if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+    const k = nextBar(e.key === "ArrowRight" ? 1 : -1);
+    if (k) selectBar(k);
+  } else if (e.key === "Escape") {
+    if (splitting) {
+      splitting = false;
+      $("pages").querySelector(".split-guide")?.remove();
+      updateBarBoxes();
+      showBar(currentBar);
+    } else {
+      selectBar(null);
+    }
+  } else if (e.key === "b" && currentBar) {
+    splitting = !splitting;
+    updateBarBoxes();
+    showBar(currentBar);
+  } else if (e.key === "j") {
+    joinBars(currentBar);
+  } else {
+    return false;
+  }
+  return true;
 }
 
 // ---- Writing the rhythm by hand ----
@@ -643,12 +1020,47 @@ async function openInMuseScore() {
 $("open").addEventListener("click", pickAndOpen);
 $("open-another").addEventListener("click", pickAndOpen);
 $("prev").addEventListener("click", () => {
+  if (step === "bars") {
+    const k = unsureBar(-1);
+    if (k) selectBar(k);
+    return;
+  }
   const k = neighbour(-1);
   if (k) select(k);
 });
 $("next").addEventListener("click", () => {
+  if (step === "bars") {
+    const k = unsureBar(1);
+    if (k) selectBar(k);
+    return;
+  }
   const k = neighbour(1);
   if (k) select(k);
+});
+$("to-bars").addEventListener("click", enterBars);
+$("bars-done").addEventListener("click", confirmBars);
+$("bar-time").addEventListener("change", () => {
+  const value = $<HTMLSelectElement>("bar-time").value;
+  changeBar((b) => (b.time = value ? (value.split("/").map(Number) as [number, number]) : null));
+});
+$("bar-rest").addEventListener("change", () =>
+  changeBar((b) => (b.multi_rest = $<HTMLInputElement>("bar-rest").checked ? Math.max(2, b.multi_rest ?? 2) : null)),
+);
+$("bar-rest-count").addEventListener("change", () => {
+  const n = Math.round(Number($<HTMLInputElement>("bar-rest-count").value));
+  changeBar((b) => (b.multi_rest = n >= 2 ? n : null));
+});
+$("bar-repeat-start").addEventListener("change", () =>
+  changeBar((b) => (b.repeat_start = $<HTMLInputElement>("bar-repeat-start").checked)),
+);
+$("bar-split").addEventListener("click", () => {
+  splitting = !splitting;
+  updateBarBoxes();
+  showBar(currentBar);
+});
+$("bar-join-next").addEventListener("click", () => joinBars(currentBar));
+$("bar-join-prev").addEventListener("click", () => {
+  if (currentBar && currentBar[1] > 0) joinBars([currentBar[0], currentBar[1] - 1]);
 });
 $("to-export").addEventListener("click", showExport);
 $("save").addEventListener("click", save);
@@ -682,6 +1094,12 @@ $("back-to-review").addEventListener("click", () => {
 
 document.addEventListener("keydown", (e) => {
   if ($("review").hidden || e.metaKey || e.ctrlKey || e.altKey) return;
+  // Typing in a field isn't a shortcut.
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+  if (step === "bars") {
+    if (barKey(e)) e.preventDefault();
+    return;
+  }
   if (draft) {
     if (editorKey(e)) e.preventDefault();
     return;

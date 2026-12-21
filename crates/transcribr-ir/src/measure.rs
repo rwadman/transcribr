@@ -170,6 +170,20 @@ pub struct MeasureAttributes {
     pub time: Option<Time>,
 }
 
+/// The barline that closes a measure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Barline {
+    #[default]
+    Regular,
+    /// Two thin lines: the end of a section.
+    Double,
+    /// A thin and a thick line: the end of the piece.
+    Final,
+    /// The end of a repeated passage: back to the last start-repeat, or
+    /// to the beginning.
+    RepeatEnd,
+}
+
 #[derive(Error, Debug)]
 pub enum MeasureError {
     #[error("measure has no voices")]
@@ -185,6 +199,9 @@ pub struct Measure {
     new_system: bool,
     multi_rest: Option<u32>,
     flagged: bool,
+    /// A repeated passage starts here.
+    repeat_start: bool,
+    barline: Barline,
 }
 
 impl Measure {
@@ -203,6 +220,8 @@ impl Measure {
             new_system: false,
             multi_rest: None,
             flagged: false,
+            repeat_start: false,
+            barline: Barline::Regular,
         })
     }
 
@@ -218,6 +237,8 @@ impl Measure {
             new_system: false,
             multi_rest: None,
             flagged: false,
+            repeat_start: false,
+            barline: Barline::Regular,
         }
     }
 
@@ -247,6 +268,26 @@ impl Measure {
     pub fn with_flag(mut self) -> Self {
         self.flagged = true;
         self
+    }
+
+    /// The same measure with a start-repeat barline at its start.
+    pub fn with_repeat_start(mut self) -> Self {
+        self.repeat_start = true;
+        self
+    }
+
+    /// The same measure closed by `barline`.
+    pub fn with_barline(mut self, barline: Barline) -> Self {
+        self.barline = barline;
+        self
+    }
+
+    pub fn repeat_start(&self) -> bool {
+        self.repeat_start
+    }
+
+    pub fn barline(&self) -> Barline {
+        self.barline
     }
 
     pub fn new_system(&self) -> bool {

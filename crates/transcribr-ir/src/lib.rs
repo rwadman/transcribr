@@ -17,7 +17,7 @@ pub use attributes::{
     Clef, ClefError, ClefSign, Key, KeyError, Time, TimeError, TimeSymbol, Transpose,
 };
 pub use event::{Event, NoteHead};
-pub use measure::{Measure, MeasureAttributes, MeasureError, Tuplet, Voice, VoiceError};
+pub use measure::{Barline, Measure, MeasureAttributes, MeasureError, Tuplet, Voice, VoiceError};
 pub use part::{Part, PartBuilder, PartError};
 pub use pitch::{Pitch, PitchError, Step};
 pub use rational::Rational;

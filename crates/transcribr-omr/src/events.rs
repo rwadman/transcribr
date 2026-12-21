@@ -163,6 +163,7 @@ pub fn staff_events(
                     durations,
                     voice: note_voice(first.stem.map(|s| s.up)),
                     tuplet: None,
+                    x: pixel(x),
                 },
             )
         })
@@ -189,6 +190,7 @@ pub fn staff_events(
                 durations,
                 voice,
                 tuplet: None,
+                x: pixel(rest.x),
             },
         ));
     }
@@ -256,6 +258,11 @@ pub fn staff_events(
         }
     }
     events.into_iter().map(|(_, _, e)| e).collect()
+}
+
+/// A column on the page.
+fn pixel(x: f64) -> u32 {
+    x.max(0.0).round() as u32
 }
 
 /// The value as a triplet note (two thirds of it), for an undotted half

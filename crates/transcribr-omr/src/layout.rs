@@ -123,6 +123,8 @@ impl PageLayout {
                                         }
                                         _ => Vec::new(),
                                     },
+                                    // Barline styles aren't recognized yet.
+                                    ..RawMeasure::default()
                                 }
                             })
                             .collect(),

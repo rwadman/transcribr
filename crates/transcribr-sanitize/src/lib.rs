@@ -13,16 +13,18 @@ mod arb;
 mod legacy;
 mod music;
 mod session;
+mod structure;
 
 pub use music::{
     measure_readings, measure_voices, pitch_at, solve, solve_k, MeasureVoices, RawEvent,
     RawEventKind, RawHead, Ties,
 };
 pub use session::{
-    Attributes, Bounds, Choice, ChoiceError, Flag, Fraction, Location, Reading, ReadingError,
-    ReadingEvent, ReadingVoice, Session, SessionClef, SessionMeasure, SessionPart, SessionPitch,
-    SignName, StepName, TupletSpan, READINGS,
+    Attributes, BarStyle, Bounds, Choice, ChoiceError, Flag, Fraction, Location, Reading,
+    ReadingError, ReadingEvent, ReadingVoice, Session, SessionClef, SessionMeasure, SessionPart,
+    SessionPitch, SignName, StepName, TupletSpan, READINGS,
 };
+pub use structure::{Bar, Structure, SystemBars};
 
 use transcribr_ir::{Clef, ClefSign, Measure, Pitch, Score, SpanRegistry, Time};
 
@@ -64,6 +66,10 @@ pub struct RawMeasure {
     pub time: Option<(u32, u32)>,
     /// The measure's notes and rests in order; none means a measure rest.
     pub events: Vec<RawEvent>,
+    /// A start-repeat barline at its start.
+    pub repeat_start: bool,
+    /// The barline that closes it.
+    pub barline: BarStyle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -312,6 +318,7 @@ mod tests {
                 durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
                 voice: None,
                 tuplet: None,
+                x: 0,
             }],
             ..Default::default()
         };
@@ -391,6 +398,7 @@ mod tests {
             durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
             voice: None,
             tuplet: None,
+            x: 0,
         };
         // F#4 tied over two barlines to F4 heads drawn without a sharp.
         let measures = vec![

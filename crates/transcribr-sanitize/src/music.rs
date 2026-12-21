@@ -20,6 +20,9 @@ pub struct RawEvent {
     /// (1 stems up or a rest raised, 2 stems down or a rest lowered);
     /// `None` when there's no telling, or only one voice.
     pub voice: Option<u8>,
+    /// Where it is across the page, in pixels: what decides which bar it
+    /// belongs to when the bars are corrected ([`crate::Structure`]).
+    pub x: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -648,6 +651,7 @@ fn rests_for(mut left: Rational) -> Vec<RawEvent> {
                 durations: vec![(value, 0.0)],
                 voice: None,
                 tuplet: None,
+                x: 0,
             });
             left = left - value;
         }
@@ -668,6 +672,7 @@ mod tests {
                 .collect(),
             voice: None,
             tuplet: None,
+            x: 0,
         }
     }
 
@@ -732,6 +737,7 @@ mod tests {
             durations: vec![(Rational::QUARTER, 0.0)],
             voice: None,
             tuplet: None,
+            x: 0,
         };
         // F5 in G major is F#; a natural cancels it for later F5s in the
         // measure but not for F4.

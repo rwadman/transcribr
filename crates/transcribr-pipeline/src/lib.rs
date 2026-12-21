@@ -232,6 +232,7 @@ mod tests {
             durations: vec![(Rational::new(duration.0, duration.1), 0.0)],
             tuplet: None,
             voice: None,
+            x: 0,
         }
     }
 

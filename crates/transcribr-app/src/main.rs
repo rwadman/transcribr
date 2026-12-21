@@ -15,7 +15,7 @@ use serde::Serialize;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
-use transcribr_sanitize::{ChoiceError, Reading, ReadingError};
+use transcribr_sanitize::{ChoiceError, Reading, ReadingError, Structure};
 
 /// File types the app opens.
 const INPUT_TYPES: &[&str] = &["pdf", "png", "jpg", "jpeg", "tif", "tiff", "bmp"];
@@ -197,6 +197,17 @@ fn edit(
     })
 }
 
+/// Takes the bars as checked: the session is rebuilt from them. Returns
+/// the document as newly opened.
+#[tauri::command]
+fn set_structure(state: State<'_, AppState>, structure: Structure) -> Result<Opened, String> {
+    state.with_doc(|doc| {
+        doc.saved_is_current = false;
+        doc.set_structure(structure);
+        Ok(doc.opened())
+    })
+}
+
 /// Sets what a single-part sheet is played on; `None` leaves it unnamed
 /// at concert pitch. Returns the name as stored.
 #[tauri::command]
@@ -298,6 +309,7 @@ fn main() {
             reading_musicxml,
             draft_musicxml,
             edit,
+            set_structure,
             set_instrument,
             export,
             open_in_musescore,

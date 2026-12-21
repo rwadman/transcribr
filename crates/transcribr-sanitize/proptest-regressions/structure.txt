@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c5e63c8ee84006e52b13902d070524f4f0968b7cfc05a3185889de18302ae6b2 # shrinks to pages = [RawPage { systems: [RawSystem { staves: [RawStaff { measures: [RawMeasure { multi_rest: None, uncertain: false, count_uncertain: false, bounds: Some(Bounds { x0: 0, y0: 0, x1: 99, y1: 40 }), clef: Some(Treble), key: Some(0), time: Some((4, 4)), events: [], repeat_start: false, barline: Regular }] }] }, RawSystem { staves: [RawStaff { measures: [RawMeasure { multi_rest: None, uncertain: false, count_uncertain: false, bounds: Some(Bounds { x0: 0, y0: 0, x1: 99, y1: 40 }), clef: Some(Treble), key: Some(-1), time: None, events: [], repeat_start: false, barline: Regular }] }, RawStaff { measures: [RawMeasure { multi_rest: None, uncertain: false, count_uncertain: false, bounds: Some(Bounds { x0: 0, y0: 100, x1: 99, y1: 140 }), clef: Some(Treble), key: Some(-1), time: None, events: [], repeat_start: false, barline: Regular }] }] }] }]

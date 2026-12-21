@@ -9,7 +9,7 @@
 use proptest::prelude::*;
 use proptest::strategy::Strategy;
 use transcribr_ir::{
-    Event, Key, Measure, MeasureAttributes, NoteHead, Pitch, Rational, Score, Step, Time,
+    Barline, Event, Key, Measure, MeasureAttributes, NoteHead, Pitch, Rational, Score, Step, Time,
 };
 
 fn arb_step() -> impl Strategy<Value = Step> {
@@ -105,12 +105,24 @@ fn arb_voice_events(length: Rational) -> impl Strategy<Value = Vec<Event>> {
     })
 }
 
+fn arb_barline() -> impl Strategy<Value = Barline> {
+    prop_oneof![
+        Just(Barline::Regular),
+        Just(Barline::Double),
+        Just(Barline::Final),
+        Just(Barline::RepeatEnd),
+    ]
+}
+
 fn arb_score() -> impl Strategy<Value = Score> {
     let time = Time::new(4, 4).unwrap();
     let length = time.measure_length();
     (1usize..=3, 1usize..=6).prop_flat_map(move |(part_count, measure_count)| {
         prop::collection::vec(
-            prop::collection::vec(arb_voice_events(length), measure_count),
+            prop::collection::vec(
+                (arb_voice_events(length), any::<bool>(), arb_barline()),
+                measure_count,
+            ),
             part_count,
         )
         .prop_map(move |per_part_measures| {
@@ -122,7 +134,7 @@ fn arb_score() -> impl Strategy<Value = Score> {
                     let measures = measures_events
                         .into_iter()
                         .enumerate()
-                        .map(|(i, events)| {
+                        .map(|(i, (events, repeat_start, barline))| {
                             let voice = transcribr_ir::Voice::new(events, length).unwrap();
                             let attrs = if i == 0 {
                                 MeasureAttributes {
@@ -133,7 +145,14 @@ fn arb_score() -> impl Strategy<Value = Score> {
                             } else {
                                 MeasureAttributes::default()
                             };
-                            Measure::new(attrs, vec![voice]).unwrap()
+                            let measure = Measure::new(attrs, vec![voice])
+                                .unwrap()
+                                .with_barline(barline);
+                            if repeat_start {
+                                measure.with_repeat_start()
+                            } else {
+                                measure
+                            }
                         })
                         .collect();
                     builder

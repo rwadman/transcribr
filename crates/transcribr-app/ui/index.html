@@ -13,9 +13,11 @@
       <div class="doc-title" id="doc-title"></div>
       <div class="status" id="status"></div>
       <nav class="actions" id="review-actions" hidden>
-        <button id="prev" title="Previous measure to check (←)">← Previous</button>
-        <button id="next" title="Next measure to check (→)">Next →</button>
+        <button id="to-bars" title="Back to checking the bars">← Bars</button>
+        <button id="prev" title="Previous bar to check">← Previous</button>
+        <button id="next" title="Next bar to check">Next →</button>
         <button id="to-export" class="primary">Finish</button>
+        <button id="bars-done" class="primary" title="Read the notes into these bars">Bars look right →</button>
       </nav>
     </header>
 
@@ -41,6 +43,44 @@
           <div class="panel-empty" id="panel-empty">
             <h2>Click a highlighted bar</h2>
             <p>Orange bars are the ones transcribr isn't sure of. Pick the reading that matches the page, or use <kbd>→</kbd> to go through them in order.</p>
+          </div>
+          <div class="panel-empty" id="panel-bars-empty" hidden>
+            <h2>First, check the bars</h2>
+            <p>The notes are read into these bars, so get them right first: how many there are, their barlines, and the time and key signatures. Orange bars are the ones transcribr isn't sure of. Click a bar to change it.</p>
+            <ol class="lines" id="lines"></ol>
+          </div>
+          <div class="panel-bar" id="panel-bar" hidden>
+            <div class="measure-head">
+              <h2 id="bar-title"></h2>
+              <span class="measure-where" id="bar-where"></span>
+            </div>
+            <ul class="reasons" id="bar-reasons"></ul>
+            <div class="crop-wrap"><canvas id="bar-crop"></canvas></div>
+            <div class="bar-fields">
+              <label class="field">
+                <span class="field-label">Time signature</span>
+                <select id="bar-time"></select>
+              </label>
+              <div id="bar-keys"></div>
+              <div class="field">
+                <span class="field-label">Rest</span>
+                <label class="check">
+                  <input type="checkbox" id="bar-rest" /> Multi-bar rest of
+                  <input type="number" id="bar-rest-count" min="2" max="999" /> bars
+                </label>
+              </div>
+              <div class="field">
+                <span class="field-label">Barlines</span>
+                <label class="check"><input type="checkbox" id="bar-repeat-start" /> Starts a repeat</label>
+                <div class="segmented" id="bar-barline"></div>
+              </div>
+            </div>
+            <div class="bar-actions">
+              <button id="bar-split" title="Add a barline in this bar (B)">Add a barline <kbd>B</kbd></button>
+              <button id="bar-join-prev" title="Remove the barline before this bar">Join with previous</button>
+              <button id="bar-join-next" title="Remove the barline after this bar (J)">Join with next <kbd>J</kbd></button>
+            </div>
+            <p class="split-hint" id="bar-split-hint" hidden>Click in the bar where the barline goes. <kbd>Esc</kbd> cancels.</p>
           </div>
           <div class="panel-measure" id="panel-measure" hidden>
             <div class="measure-head">

@@ -12,8 +12,8 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use transcribr_ir::{
-    skeleton, Clef, ClefSign, Event, Key, Measure, MeasureAttributes, NoteHead, PartBuilder, Pitch,
-    Rational, Score, Step, Time, Tuplet, Voice,
+    skeleton, Barline, Clef, ClefSign, Event, Key, Measure, MeasureAttributes, NoteHead,
+    PartBuilder, Pitch, Rational, Score, Step, Time, Tuplet, Voice,
 };
 
 use crate::music::{self, MeasureVoices, Ties};
@@ -68,6 +68,39 @@ pub struct SessionMeasure {
     pub chosen: usize,
     /// Someone has chosen a reading here: it is no longer flagged.
     pub reviewed: bool,
+    /// A start-repeat barline at its start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeat_start: bool,
+    /// The barline that closes it (after the last bar of a multi-bar
+    /// rest).
+    #[serde(default, skip_serializing_if = "BarStyle::is_regular")]
+    pub barline: BarStyle,
+}
+
+/// The barline that closes a measure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BarStyle {
+    #[default]
+    Regular,
+    Double,
+    Final,
+    RepeatEnd,
+}
+
+impl BarStyle {
+    fn is_regular(&self) -> bool {
+        *self == BarStyle::Regular
+    }
+
+    fn to_barline(self) -> Barline {
+        match self {
+            BarStyle::Regular => Barline::Regular,
+            BarStyle::Double => Barline::Double,
+            BarStyle::Final => Barline::Final,
+            BarStyle::RepeatEnd => Barline::RepeatEnd,
+        }
+    }
 }
 
 /// A page (in the order given, counting from 0) and a box on it, in
@@ -483,6 +516,8 @@ impl Session {
                         readings,
                         chosen: 0,
                         reviewed: false,
+                        repeat_start: raw.is_some_and(|r| r.repeat_start),
+                        barline: raw.map_or(BarStyle::Regular, |r| r.barline),
                     });
                 }
             }
@@ -501,6 +536,8 @@ impl Session {
                     readings: vec![REST.clone()],
                     chosen: 0,
                     reviewed: false,
+                    repeat_start: false,
+                    barline: BarStyle::Regular,
                 });
             }
         }
@@ -610,6 +647,32 @@ impl Session {
             .ok_or(ChoiceError::NoMeasure { part, measure })
     }
 
+    /// Takes the choices made in `earlier`, a session of the same pages
+    /// before the bars were corrected, for every measure that is still the
+    /// same: in the same place, with the same recognized readings. A
+    /// reading written by hand comes along.
+    pub fn keep_choices(&mut self, earlier: &Session) {
+        let recognized = |m: &SessionMeasure| -> Vec<Reading> {
+            m.readings.iter().filter(|r| !r.by_hand).cloned().collect()
+        };
+        for (part, old) in self.parts.iter_mut().zip(&earlier.parts) {
+            for m in &mut part.measures {
+                let Some(same) = old.measures.iter().find(|o| {
+                    o.reviewed
+                        && o.location.is_some()
+                        && o.location == m.location
+                        && o.length == m.length
+                        && recognized(o) == recognized(m)
+                }) else {
+                    continue;
+                };
+                m.readings.clone_from(&same.readings);
+                m.chosen = same.chosen;
+                m.reviewed = true;
+            }
+        }
+    }
+
     /// Applies [`Session::choose`] for each choice in turn, stopping at
     /// the first that doesn't fit.
     pub fn apply(&mut self, choices: &[Choice]) -> Result<(), ChoiceError> {
@@ -668,6 +731,9 @@ impl Session {
                     if m.flagged() {
                         first = first.with_flag();
                     }
+                    if m.repeat_start {
+                        first = first.with_repeat_start();
+                    }
                     measures.push(first);
                     ties.push(measure_ties);
                     ties.extend((1..count).map(|_| Vec::new()));
@@ -679,6 +745,10 @@ impl Session {
                             rest.with_flag()
                         }
                     }));
+                    // The barline closes the last of the bars it stands for.
+                    if let Some(last) = measures.pop() {
+                        measures.push(last.with_barline(m.barline.to_barline()));
+                    }
                 }
                 if measures.is_empty() {
                     return None;
@@ -930,6 +1000,7 @@ mod tests {
             durations: vec![(Rational::QUARTER, 0.0), (Rational::HALF, half_cost)],
             voice: None,
             tuplet: None,
+            x: 0,
         };
         let measure = RawMeasure {
             clef: Some(RawClef::Treble),

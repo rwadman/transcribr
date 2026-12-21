@@ -4,7 +4,8 @@ use std::io::Cursor;
 use thiserror::Error;
 
 use transcribr_ir::{
-    Clef, ClefSign, Key, Measure, MeasureAttributes, Score, Time, TimeSymbol, Transpose, Tuplet,
+    Barline, Clef, ClefSign, Key, Measure, MeasureAttributes, Score, Time, TimeSymbol, Transpose,
+    Tuplet,
 };
 
 use crate::divisions::{divisions_for, event_ticks};
@@ -101,6 +102,10 @@ fn write_measure(
         w.write_event(Event::Empty(print))?;
     }
 
+    if measure.repeat_start() {
+        write_barline(w, "left", "heavy-light", Some("forward"))?;
+    }
+
     write_attributes(
         w,
         measure.attributes(),
@@ -145,7 +150,35 @@ fn write_measure(
         }
     }
 
+    match measure.barline() {
+        Barline::Regular => {}
+        Barline::Double => write_barline(w, "right", "light-light", None)?,
+        Barline::Final => write_barline(w, "right", "light-heavy", None)?,
+        Barline::RepeatEnd => write_barline(w, "right", "light-heavy", Some("backward"))?,
+    }
+
     w.write_event(Event::End(quick_xml::events::BytesEnd::new("measure")))?;
+    Ok(())
+}
+
+/// A `<barline>` at the measure's `location` ("left" or "right"), with a
+/// repeat sign facing `repeat` ("forward" or "backward") if given.
+fn write_barline(
+    w: &mut XmlWriter<Cursor<Vec<u8>>>,
+    location: &str,
+    style: &str,
+    repeat: Option<&str>,
+) -> Result<(), WriteError> {
+    let mut barline = BytesStart::new("barline");
+    barline.push_attribute(("location", location));
+    w.write_event(Event::Start(barline))?;
+    write_text_element(w, "bar-style", style)?;
+    if let Some(direction) = repeat {
+        let mut sign = BytesStart::new("repeat");
+        sign.push_attribute(("direction", direction));
+        w.write_event(Event::Empty(sign))?;
+    }
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new("barline")))?;
     Ok(())
 }
 
