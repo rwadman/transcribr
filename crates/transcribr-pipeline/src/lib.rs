@@ -532,7 +532,7 @@ mod tests {
         assert!(!session.flagged().is_empty());
         for (p, part) in session.parts.iter().enumerate() {
             for (m, measure) in part.measures.iter().enumerate() {
-                for r in 0..measure.readings.len() {
+                for (r, reading) in measure.readings.iter().enumerate() {
                     let Snippet {
                         musicxml: xml,
                         measure: shown,
@@ -541,7 +541,7 @@ mod tests {
                     assert!(transcribr_musicxml::check_musicxml(&xml).is_ok(), "{at}");
                     // With its neighbours where ties cross the barlines.
                     let count = xml.matches("<measure ").count();
-                    let empty = measure.readings[r].voices.is_empty();
+                    let empty = reading.voices.is_empty();
                     let expected = match m {
                         0 if !empty => (2, 1),
                         1 => (2, 2),
