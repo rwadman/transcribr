@@ -53,8 +53,17 @@ pub fn write_musicxml(score: &Score) -> Result<String, WriteError> {
         part_start.push_attribute(("id", part_id.as_str()));
         w.write_event(Event::Start(part_start))?;
 
+        let mut key = Key::c_major();
         for (measure_index, measure) in part.measures().iter().enumerate() {
-            write_measure(&mut w, measure, measure_index, divisions, part.transpose())?;
+            key = measure.attributes().key.unwrap_or(key);
+            write_measure(
+                &mut w,
+                measure,
+                measure_index,
+                divisions,
+                part.transpose(),
+                key,
+            )?;
         }
 
         w.write_event(Event::End(quick_xml::events::BytesEnd::new("part")))?;
@@ -90,6 +99,7 @@ fn write_measure(
     measure_index: usize,
     divisions: i64,
     transpose: Option<Transpose>,
+    key: Key,
 ) -> Result<(), WriteError> {
     let mut measure_start = BytesStart::new("measure");
     measure_start.push_attribute(("number", (measure_index + 1).to_string().as_str()));
@@ -155,6 +165,7 @@ fn write_measure(
         write_flag(w)?;
     }
 
+    let accidentals = accidentals(measure, key);
     for (voice_index, voice) in measure.voices().iter().enumerate() {
         let voice_number = (voice_index + 1).to_string();
         let voice_length = measure_voice_length(measure);
@@ -206,6 +217,7 @@ fn write_measure(
                     voice.tuplet_of(event_index),
                     &voice_number,
                     divisions,
+                    &accidentals[voice_index][event_index],
                     EventIndex {
                         measure: measure_index,
                         voice: voice_index,
@@ -284,6 +296,91 @@ fn write_measure(
 
     w.write_event(Event::End(quick_xml::events::BytesEnd::new("measure")))?;
     Ok(())
+}
+
+/// The accidental each notehead shows, by voice, event and head: one
+/// where its alteration differs from what the key signature, or an
+/// earlier accidental on the same line and octave in the measure (in
+/// any voice), gives it. A note tied in from before shows none, and
+/// leaves the line as it was.
+fn accidentals(measure: &Measure, key: Key) -> Vec<Vec<Vec<Option<&'static str>>>> {
+    use transcribr_ir::{Event as IrEvent, Rational, Step};
+    let in_key = |step: Step| -> i8 {
+        let order = |s: &[Step]| s.iter().position(|&x| x == step).unwrap_or(7) as i8;
+        let fifths = key.fifths();
+        if fifths > 0
+            && order(&[
+                Step::F,
+                Step::C,
+                Step::G,
+                Step::D,
+                Step::A,
+                Step::E,
+                Step::B,
+            ]) < fifths
+        {
+            1
+        } else if fifths < 0
+            && order(&[
+                Step::B,
+                Step::E,
+                Step::A,
+                Step::D,
+                Step::G,
+                Step::C,
+                Step::F,
+            ]) < -fifths
+        {
+            -1
+        } else {
+            0
+        }
+    };
+    let mut shown: Vec<Vec<Vec<Option<&'static str>>>> = Vec::new();
+    // Every head, at its onset, to go through in time order.
+    let mut heads: Vec<(Rational, usize, usize, usize)> = Vec::new();
+    for (v, voice) in measure.voices().iter().enumerate() {
+        let mut onset = Rational::ZERO;
+        let mut events = Vec::new();
+        for (e, event) in voice.events().iter().enumerate() {
+            let count = match event {
+                IrEvent::Chord { notes, .. } => notes.len(),
+                IrEvent::Rest { .. } => 0,
+            };
+            heads.extend((0..count).map(|h| (onset, v, e, h)));
+            events.push(vec![None; count]);
+            onset = onset + event.duration();
+        }
+        shown.push(events);
+    }
+    heads.sort_by_key(|&(onset, ..)| onset);
+    let mut lines: std::collections::BTreeMap<(Step, i8), i8> = Default::default();
+    for (_, v, e, h) in heads {
+        let IrEvent::Chord { notes, .. } = &measure.voices()[v].events()[e] else {
+            continue;
+        };
+        let head = &notes[h];
+        if head.tie_stop.is_some() || head.slash || head.cross {
+            continue;
+        }
+        let p = head.pitch;
+        let line = (p.step(), p.octave());
+        let current = lines
+            .get(&line)
+            .copied()
+            .unwrap_or_else(|| in_key(p.step()));
+        if p.alter() != current {
+            shown[v][e][h] = Some(match p.alter() {
+                -2 => "flat-flat",
+                -1 => "flat",
+                1 => "sharp",
+                2 => "double-sharp",
+                _ => "natural",
+            });
+            lines.insert(line, p.alter());
+        }
+    }
+    shown
 }
 
 /// All voices in a measure are required (by `Voice::new`) to sum to the
@@ -620,6 +717,7 @@ fn write_event(
     tuplet: Option<Tuplet>,
     voice_number: &str,
     divisions: i64,
+    accidentals: &[Option<&'static str>],
     at: EventIndex,
 ) -> Result<(), WriteError> {
     let duration = event.duration();
@@ -678,6 +776,9 @@ fn write_event(
                 write_text_element(w, "type", type_name)?;
                 for _ in 0..dots {
                     w.write_event(Event::Empty(BytesStart::new("dot")))?;
+                }
+                if let Some(accidental) = accidentals[note_index] {
+                    write_text_element(w, "accidental", accidental)?;
                 }
                 write_time_modification(w, tuplet)?;
                 if note_head.slash {

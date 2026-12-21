@@ -281,8 +281,13 @@ const mouse = (target, type, x, y) =>
     key('e');
     await wait(300);
     check(!$('#editor').hidden, 'notes: E opens the rhythm editor');
-    check($$('#chips .chip').length === 4, 'notes: the editor shows 4 notes, not ' + $$('#chips .chip').length);
+    check($$('#chips .chip:not(.end)').length === 4, 'notes: the editor shows 4 notes, not ' + $$('#chips .chip:not(.end)').length);
     check(text('#fit').length > 0, 'notes: the editor says whether the bar adds up');
+    key('c');
+    key('ArrowUp');
+    await wait(100);
+    const pitches = $$('#chips .pitch').map((p) => p.textContent).join(' ');
+    check(pitches === 'C4 G♯4 B4 G4', 'notes: C, then ↑, change the pitches, not: ' + pitches);
     key('Escape');
     await wait(100);
     check($('#editor').hidden, 'notes: Escape closes it');

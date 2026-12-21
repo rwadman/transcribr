@@ -12,6 +12,8 @@ import {
   glyph,
   MAX_VOICES,
   middleLine,
+  Pitch,
+  pitchName,
   Reading,
   ReadingError,
   VALUES,
@@ -48,7 +50,7 @@ interface Bounds {
 
 interface Measure {
   location: { page: number; bounds: Bounds } | null;
-  attributes: { clef: Clef | null };
+  attributes: { clef: Clef | null; key?: number | null };
   length: Fraction;
   count: number;
   flags: string[];
@@ -1180,10 +1182,22 @@ function openEditor() {
   const [p, i] = current;
   const m = measureAt(current);
   let clef: Clef | null = null;
+  let key = 0;
   for (const earlier of doc!.session.parts[p].measures.slice(0, i + 1)) {
     clef = earlier.attributes.clef ?? clef;
+    key = earlier.attributes.key ?? key;
   }
-  draft = new Draft(structuredClone(m.readings[m.chosen]), m.length, middleLine(clef));
+  // What the measure before ties on into this one, voice by voice.
+  let tiedFrom: Pitch[][] = [];
+  if (i > 0) {
+    const before = doc!.session.parts[p].measures[sourceOf([p, i - 1])];
+    const reading = before.readings[before.chosen] ?? before.readings[0];
+    tiedFrom = (reading?.voices ?? []).map((v) => {
+      const last = v.events[v.events.length - 1];
+      return last?.kind === "notes" ? last.tied : [];
+    });
+  }
+  draft = new Draft(structuredClone(m.readings[m.chosen]), m.length, middleLine(clef), key, tiedFrom);
   $("choose").hidden = true;
   $("editor").hidden = false;
   $("draft-notation").replaceChildren();
@@ -1224,7 +1238,11 @@ function renderEditor() {
       className: `chip${i === d.selected ? " selected" : ""}${n.rest ? " rest" : ""}`,
       title: `${n.dots ? ["", "dotted ", "double-dotted "][n.dots] : ""}${VALUES[n.value]}${n.rest ? " rest" : ""}`,
     });
-    chip.innerHTML = glyph(n.rest, n.value, n.dots) + (n.tied.length ? `<span class="tie">‿</span>` : "");
+    chip.innerHTML =
+      (i === 0 && d.tiedIn().length ? `<span class="tie in" title="Tied from the bar before">‿</span>` : "") +
+      glyph(n.rest, n.value, n.dots) +
+      (n.tied.length ? `<span class="tie">‿</span>` : "");
+    if (!n.rest && !n.slash) chip.append(el("span", { className: "pitch" }, n.pitches.map(pitchName).join(" ")));
     chip.addEventListener("click", () => edit(() => d.select(i)));
     if (n.tuplet === null) {
       group = null;
@@ -1238,16 +1256,25 @@ function renderEditor() {
     }
     group.append(chip);
   });
+  // The end of the voice, where typing adds notes.
+  const end = el("button", {
+    className: `chip end${d.atEnd ? " selected" : ""}`,
+    title: "After the last note: type A–G to add a note, 0 a rest",
+  }, "+");
+  end.addEventListener("click", () => edit(() => d.select(d.notes.length)));
+  chips.append(end);
 
   const note = d.note;
+  const value = note ?? d.next;
   document.querySelectorAll<HTMLElement>("#values button").forEach((b) => {
-    b.classList.toggle("on", Number(b.dataset.value) === note.value);
+    b.classList.toggle("on", Number(b.dataset.value) === value.value);
   });
-  $("t-dot").classList.toggle("on", note.dots > 0);
-  $("t-rest").classList.toggle("on", note.rest);
-  $("t-tie").classList.toggle("on", note.tied.length > 0);
-  ($("t-tie") as HTMLButtonElement).disabled = note.rest;
-  $("t-triplet").classList.toggle("on", note.tuplet !== null);
+  $("t-dot").classList.toggle("on", value.dots > 0);
+  $("t-rest").classList.toggle("on", !!note?.rest);
+  $("t-tie").classList.toggle("on", !!note?.tied.length);
+  ($("t-tie") as HTMLButtonElement).disabled = !note || note.rest;
+  $("t-triplet").classList.toggle("on", note?.tuplet != null);
+  ($("t-triplet") as HTMLButtonElement).disabled = !note;
   ($("t-remove") as HTMLButtonElement).disabled = d.notes.length === 1;
   checkDraft();
 }
@@ -1268,6 +1295,9 @@ async function checkDraft() {
     fit.textContent = "Adds up ✓";
     fit.className = "fit ok";
     music.innerHTML = svg;
+    // A tie into the measure is drawn from the one before, which is
+    // there only for that.
+    if (xml.split("<measure ").length > 2) music.querySelector("g.measure")?.classList.add("before");
     music.classList.remove("stale");
     use.disabled = false;
   } catch (e) {
@@ -1296,7 +1326,7 @@ async function useDraft() {
   try {
     edited = await invoke<Edited>("edit", { part, measure, reading: draft.reading() });
   } catch (e) {
-    toast(`Couldn't use that rhythm: ${typeof e === "string" ? e : describe(e as ReadingError, draft.voices.length)}`);
+    toast(`Couldn't use that bar: ${typeof e === "string" ? e : describe(e as ReadingError, draft.voices.length)}`);
     return;
   }
   const m = measureAt(key);
@@ -1309,12 +1339,21 @@ async function useDraft() {
   onward();
 }
 
-/// Keys while writing a rhythm, MuseScore's where it has them: 2–7 for
-/// 32nd to whole, "." dot, 0 rest, + tie.
+/// Keys while writing a bar, MuseScore's where it has them: 2–7 for
+/// 32nd to whole, "." dot, 0 rest, + tie, A–G a pitch (with Shift, added
+/// to the chord), ↑↓ a semitone, ⌘↑↓ an octave.
 function editorKey(e: KeyboardEvent): boolean {
   const d = draft!;
   const value = "765432".indexOf(e.key);
+  const octave = e.metaKey || e.ctrlKey;
+  if (octave && e.key !== "ArrowUp" && e.key !== "ArrowDown") return false;
   if (value >= 0) edit(() => d.setValue(value));
+  else if (/^[a-g]$/i.test(e.key)) {
+    const step = e.key.toUpperCase();
+    edit(() => (e.shiftKey ? d.addToChord(step) : d.write(step)));
+  } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+    edit(() => d.transpose((e.key === "ArrowUp" ? 1 : -1) * (octave ? 12 : 1)));
+  }
   else if (e.key === ".") edit(() => d.toggleDot());
   else if (e.key === "0" || e.key === "r") edit(() => d.toggleRest());
   else if (e.key === "+" || e.key === "=") edit(() => d.toggleTie());
@@ -1490,7 +1529,10 @@ $("back-to-review").addEventListener("click", () => {
 });
 
 document.addEventListener("keydown", (e) => {
-  if ($("review").hidden || e.metaKey || e.ctrlKey || e.altKey) return;
+  if ($("review").hidden || e.altKey) return;
+  // ⌘↑↓ moves a note an octave while writing a bar; other shortcuts
+  // with ⌘ or Ctrl are the system's.
+  if ((e.metaKey || e.ctrlKey) && !(draft && /^Arrow(Up|Down)$/.test(e.key))) return;
   // Typing in a field isn't a shortcut.
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
   if (step === "bars") {
