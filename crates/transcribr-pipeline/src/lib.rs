@@ -154,6 +154,8 @@ fn text_reader() -> Option<&'static Mutex<TextReader>> {
         .as_ref()
 }
 
+/// Boxes of text the detector is less sure of than this aren't read.
+const TEXT_SCORE: f32 = 0.4;
 /// Text the reader keeps: what it is less sure of than this is dropped.
 const TEXT_SURE: f32 = 0.5;
 /// The same for a jump ("D.S. al Coda"), which can't be taken for much
@@ -168,6 +170,12 @@ fn learned_symbols(page: &GrayImage) -> Option<Vec<Found>> {
     let staff_space = transcribr_detector::staff_space(page)?;
     let found = detector.detect(page, staff_space, 0.3).ok()?;
     let mut reader = text_reader().and_then(|r| r.lock().ok());
+    let rehearsal = detector.class("rehearsalText");
+    let marks: Vec<_> = found
+        .iter()
+        .filter(|d| Some(d.class) == rehearsal && d.score >= TEXT_SCORE)
+        .map(|d| (d.x0, d.y0, d.x1, d.y1))
+        .collect();
     Some(
         found
             .into_iter()
@@ -177,15 +185,16 @@ fn learned_symbols(page: &GrayImage) -> Option<Vec<Found>> {
                     class.as_str(),
                     "chordText" | "rehearsalText" | "text" | "metNote" | "volta"
                 );
-                // A line of words is read to where its ink ends.
+                // A line of words is read to where its ink ends, or to
+                // the rehearsal mark after it.
                 let x1 = if class == "text" && reader.is_some() {
-                    transcribr_detector::line_end(page, (d.x0, d.y0, d.x1, d.y1))
+                    transcribr_detector::line_end(page, (d.x0, d.y0, d.x1, d.y1), &marks)
                 } else {
                     d.x1
                 };
                 let text = reader
                     .as_mut()
-                    .filter(|_| is_text && d.score >= 0.4)
+                    .filter(|_| is_text && d.score >= TEXT_SCORE)
                     .and_then(|r| r.read(page, (d.x0, d.y0, x1, d.y1)).ok())
                     .filter(|(text, sure)| {
                         !text.is_empty()

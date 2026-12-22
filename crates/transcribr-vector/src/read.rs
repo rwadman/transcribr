@@ -479,7 +479,7 @@ fn measures(
             let (above, below) = band(k);
             // Over a system, tempo marks and titles of sections sit high.
             let above = if k == 0 {
-                layout.staff.top() - 9.0 * sp
+                layout.staff.top() - MARK_REACH * sp
             } else {
                 above
             };
@@ -491,6 +491,9 @@ fn measures(
                 .map(|l| l.staff.bottom())
                 .filter(|&b| b < top)
                 .fold(f64::NEG_INFINITY, f64::max);
+            // A framed rehearsal mark over a system is that system's
+            // however near the one above it is.
+            let frames_above = if k == 0 { above.max(previous) } else { above };
             let above = if previous.is_finite() {
                 above.max(previous + (top - previous) * 0.35)
             } else {
@@ -509,7 +512,20 @@ fn measures(
             } else {
                 below
             };
-            staff_markings(page, layout, above, below, text_below)
+            // And frames under a system's last staff are the next one's, as
+            // far up as that one looks for them.
+            let frames_below = if k + 1 == staves.len() {
+                next - MARK_REACH * sp
+            } else {
+                f64::INFINITY
+            };
+            let text = TextBand {
+                above,
+                below: text_below,
+                frames_above,
+                frames_below,
+            };
+            staff_markings(page, layout, above, below, &text)
         })
         .collect();
     // Chord symbols over each staff, read across the whole system.
@@ -1294,8 +1310,57 @@ fn dynamic_letters(ch: char) -> Option<&'static str> {
     })
 }
 
+/// How far over a system its tempo and rehearsal marks can sit, in staff
+/// spaces.
+const MARK_REACH: f64 = 9.0;
+
+/// Where the text around a staff is looked for.
+struct TextBand {
+    /// Text over the staff is below this.
+    above: f64,
+    /// Text under the staff is above this.
+    below: f64,
+    /// Framed text over the staff is below this: it can be higher up than
+    /// other text.
+    frames_above: f64,
+    /// Framed text under the staff from here on is the next system's.
+    frames_below: f64,
+}
+
+/// The closed frames on the page of the size of a rehearsal mark's: left,
+/// right, top and bottom.
+fn frames(page: &VectorPage, sp: f64) -> Vec<(f64, f64, f64, f64)> {
+    let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+    let ends = |l: &Line| (l.x0.min(l.x1), l.x0.max(l.x1));
+    let mut out = Vec::new();
+    for a in page.lines.iter().filter(|l| l.is_horizontal()) {
+        let (x0, x1) = ends(a);
+        if !(0.8 * sp..8.0 * sp).contains(&(x1 - x0)) {
+            continue;
+        }
+        for b in page.lines.iter().filter(|l| l.is_horizontal()) {
+            let (y0, y1) = (a.top(), b.top());
+            if !(0.8 * sp..4.0 * sp).contains(&(y1 - y0))
+                || !near(ends(b).0, x0)
+                || !near(ends(b).1, x1)
+            {
+                continue;
+            }
+            let side = |x: f64| {
+                page.lines.iter().any(|l| {
+                    l.is_vertical() && near(l.x0, x) && near(l.top(), y0) && near(l.bottom(), y1)
+                })
+            };
+            if side(x0) && side(x1) {
+                out.push((x0, x1, y0, y1));
+            }
+        }
+    }
+    out
+}
+
 /// The markings around a staff (its band runs from `above` to `below`;
-/// text under it only down to `text_below`):
+/// its text is in `text`):
 /// where each belongs (its left edge; a hairpin gives its start and its
 /// end), what it is, and whether it's under the staff.
 fn staff_markings(
@@ -1303,7 +1368,7 @@ fn staff_markings(
     layout: &StaffLayout,
     above: f64,
     below: f64,
-    text_below: f64,
+    text: &TextBand,
 ) -> Vec<(f64, transcribr_sanitize::RawMarkingKind, bool)> {
     use transcribr_sanitize::RawMarkingKind as K;
     let staff = &layout.staff;
@@ -1402,13 +1467,30 @@ fn staff_markings(
     // the clef.)
     // A box centred over the staff's last barline sticks out past it.
     let past_right = right + 4.0 * sp;
+    let framed = frames(page, sp);
+    let holds = |b: &(f64, f64, f64, f64), g: &Glyph| {
+        let middle = g.x + g.width.unwrap_or(0.5 * g.size) / 2.0;
+        middle > b.0 && middle < b.1 && g.y > b.2 && g.y < b.3 + 0.2 * sp
+    };
+    let over: Vec<_> = framed
+        .iter()
+        .filter(|b| b.2 > text.frames_above && b.3 < top)
+        .collect();
+    let next: Vec<_> = framed
+        .iter()
+        .filter(|b| b.2 > bottom && b.2 > text.frames_below)
+        .collect();
     let mut glyphs: Vec<&Glyph> = page
         .glyphs
         .iter()
         .filter(|g| !is_music(g.ch) || metronome_note(g.ch).is_some() || g.ch as u32 == 0xECB7)
         .filter(|g| g.x >= left - 8.0 * sp && g.x < past_right)
         .filter(|g| {
-            (g.y >= above && g.y < top - 0.5 * sp) || (g.y > bottom + sp && g.y < text_below)
+            let is_over =
+                g.y < top - 0.5 * sp && (g.y >= text.above || over.iter().any(|b| holds(b, g)));
+            let is_under =
+                g.y > bottom + sp && g.y < text.below && !next.iter().any(|b| holds(b, g));
+            is_over || is_under
         })
         .collect();
     glyphs.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -1421,8 +1503,13 @@ fn staff_markings(
         .filter(|l| {
             l.is_vertical() && l.bottom() - l.top() > 0.8 * sp && l.bottom() - l.top() < 4.0 * sp
         })
+        .filter(|l| l.bottom() < top && l.x0 >= left - 8.0 * sp && l.x0 < past_right)
         .filter(|l| {
-            l.bottom() < top && l.bottom() > above && l.x0 >= left - 8.0 * sp && l.x0 < past_right
+            l.bottom() > text.above
+                || over.iter().any(|b| {
+                    ((l.x0 - b.0).abs() < 1.0 || (l.x0 - b.1).abs() < 1.0)
+                        && (l.top() - b.2).abs() < 1.0
+                })
         })
         .collect();
     let mut boxes: Vec<(f64, f64, f64, f64)> = Vec::new();
@@ -1454,21 +1541,20 @@ fn staff_markings(
         {
             continue;
         }
-        let mut text = String::new();
+        let mut said = String::new();
         for (i, g) in glyphs.iter().enumerate() {
-            let middle = g.x + g.width.unwrap_or(0.5 * g.size) / 2.0;
-            if middle > b.0 && middle < b.1 && g.y > b.2 && g.y < b.3 + 0.2 * sp {
+            if holds(&b, g) {
                 in_box[i] = true;
                 if !g.ch.is_whitespace() {
-                    text.push(g.ch);
+                    said.push(g.ch);
                 }
             }
         }
-        if !text.is_empty() && !is_music(text.chars().next().unwrap()) {
+        if !said.is_empty() && !is_music(said.chars().next().unwrap()) {
             taken.push(b);
             // It marks the barline its box is over (a box can start just
             // before it).
-            out.push((((b.0 + b.1) / 2.0).max(left), K::Rehearsal(text), false));
+            out.push((((b.0 + b.1) / 2.0).max(left), K::Rehearsal(said), false));
         }
     }
     let glyphs: Vec<&Glyph> = glyphs
@@ -1931,17 +2017,7 @@ mod tests {
     fn a_rehearsal_mark_over_a_line_s_last_barline_marks_the_next_line() {
         let one = page();
         let right = read_page(&one).unwrap().systems[0].measures[1].x1 as f64;
-        let mut two = page();
-        for l in &one.lines {
-            two.lines
-                .push(line(l.x0, l.y0 + 300.0, l.x1, l.y1 + 300.0, l.width));
-        }
-        for g in &one.glyphs {
-            two.glyphs.push(Glyph {
-                y: g.y + 300.0,
-                ..g.clone()
-            });
-        }
+        let mut two = two_lines(300.0);
         boxed_a(&mut two, right - 5.0, 100.0);
         let marks = rehearsals(&two);
         assert_eq!(marks.len(), 4);
@@ -1955,5 +2031,51 @@ mod tests {
         let mut last = page();
         boxed_a(&mut last, right - 5.0, 100.0);
         assert_eq!(rehearsals(&last)[1].len(), 1);
+    }
+
+    /// Two lines of music, the second `down` below the first.
+    fn two_lines(down: f64) -> VectorPage {
+        let one = page();
+        let mut two = page();
+        for l in &one.lines {
+            two.lines
+                .push(line(l.x0, l.y0 + down, l.x1, l.y1 + down, l.width));
+        }
+        for g in &one.glyphs {
+            two.glyphs.push(Glyph {
+                y: g.y + down,
+                ..g.clone()
+            });
+        }
+        two
+    }
+
+    #[test]
+    fn a_framed_mark_just_under_a_line_is_the_next_line_s() {
+        // A frame from half a space under the first line.
+        let (y0, y1) = (100.0 + 4.5 * SP, 100.0 + 6.0 * SP);
+        let marked = |closed: bool| {
+            let mut page = two_lines(12.0 * SP);
+            boxed_a(&mut page, 200.0, y0 + 3.0 * SP);
+            if closed {
+                page.lines.push(line(185.0, y0, 215.0, y0, 1.0));
+                page.lines.push(line(185.0, y1, 215.0, y1, 1.0));
+            }
+            let marks = rehearsals(&page);
+            let words = read_page(&page).unwrap().to_raw_page().systems[0].staves[0]
+                .measures
+                .iter()
+                .map(|m| m.markings.len())
+                .sum::<usize>();
+            (marks, words)
+        };
+        let (marks, others) = marked(true);
+        assert!(marks[0].is_empty() && marks[1].is_empty(), "{marks:?}");
+        assert_eq!(marks[2].len(), 1, "{marks:?}");
+        assert_eq!(marks[2][0].0, "A");
+        assert_eq!(others, 0, "nor is it words under the first line");
+        // Two upright lines there (stems, say) are no frame.
+        let (marks, _) = marked(false);
+        assert!(marks.iter().all(Vec::is_empty), "{marks:?}");
     }
 }
