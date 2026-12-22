@@ -5,8 +5,10 @@
 
 use image::GrayImage;
 use transcribr_input::preprocess::{binarize_sauvola, denoise};
-use transcribr_omr::{given_staff, read_given, GivenBar};
-use transcribr_sanitize::{Reread, RereadLine, Structure, SystemBars};
+use transcribr_omr::{
+    detect_staves, fit_staff, given_staff, on_staff, read_given, GivenBar, Staff, StaffLayout,
+};
+use transcribr_sanitize::{RawSystem, Reread, RereadLine, Structure, SystemBars};
 
 /// How much of the page above and below a line is read with it, in staff
 /// spaces: ledger lines, dynamics and text reach out to nine.
@@ -36,16 +38,87 @@ pub fn reread(
         let Some((_, image)) = &open else {
             continue;
         };
-        let others: Vec<&SystemBars> = structure
-            .systems
-            .iter()
-            .enumerate()
-            .filter(|(k, other)| *k != wanted.line && other.page == line.page)
-            .map(|(_, other)| other)
-            .collect();
+        let others = others_on_page(structure, wanted.line);
         read.extend(read_line(image, line, &others, &wanted.bars));
     }
     read
+}
+
+/// The other lines on the page of line `line`, which must exist.
+fn others_on_page(structure: &Structure, line: usize) -> Vec<&SystemBars> {
+    let page = structure.systems[line].page;
+    let systems = structure.systems.iter().enumerate();
+    systems
+        .filter(|(k, other)| *k != line && other.page == page)
+        .map(|(_, other)| other)
+        .collect()
+}
+
+/// Each staff of `line`, fitted to the ink.
+fn staves_of<'a>(
+    ink: &'a GrayImage,
+    line: &'a SystemBars,
+) -> impl Iterator<Item = StaffLayout> + 'a {
+    let (x0, x1) = columns(line, ink.width());
+    let staves = line.staves.iter();
+    staves.map(move |&s| given_staff(ink, s, x0, x1))
+}
+
+/// The first and last column of `line`'s bars.
+fn columns(line: &SystemBars, width: u32) -> (u32, u32) {
+    let x0 = line.bars.iter().map(|b| b.x0).min().unwrap_or(0);
+    let x1 = line.bars.iter().map(|b| b.x1).max().unwrap_or(width);
+    (x0, x1)
+}
+
+/// Finds the bars of line `line` of `structure`, which someone has just
+/// drawn in, on `page` (as for [`reread()`]), with what is in them: for
+/// [`Structure::fill_line`]. `None` if there is no staff or no bar there.
+pub fn find_bars(structure: &Structure, line: usize, page: &GrayImage) -> Option<RawSystem> {
+    let drawn = structure.systems.get(line)?;
+    let others = others_on_page(structure, line);
+    let strip = Strip::around(page, drawn)?;
+    let ink = strip.ink();
+    let (x0, x1) = columns(drawn, page.width());
+    let overlaps = |staff: &Staff| {
+        let mut staves = others.iter().flat_map(|l| &l.staves);
+        staves.any(|s| s.0 as f64 <= staff.bottom() && s.1 as f64 >= staff.top())
+    };
+
+    // A box is seldom drawn right on the staff lines: the staves in it
+    // are what is meant, if there are as many as expected.
+    let top = drawn.staves.iter().map(|s| s.0).min()?;
+    let bottom = drawn.staves.iter().map(|s| s.1).max()?;
+    let inside: Vec<Staff> = detect_staves(&ink)
+        .into_iter()
+        .filter(|s| (top as f64..=bottom as f64).contains(&s.line_ys[2]))
+        .filter(|s| !overlaps(s))
+        .collect();
+    let own = if inside.len() == drawn.staves.len() {
+        inside
+    } else {
+        let fit = |s: &(u32, u32)| fit_staff(&ink, s.0 as f64, s.1 as f64, x0, x1);
+        drawn.staves.iter().map(fit).collect::<Option<_>>()?
+    };
+    let beside = own.iter().any(overlaps);
+    let mut staves: Vec<StaffLayout> = own.into_iter().map(|s| on_staff(&ink, s)).collect();
+    if beside {
+        // Another line is beside it (a coda set apart): the staff found
+        // may be that one's, or run on into it.
+        for staff in &mut staves {
+            let (left, right) = (staff.left.max(x0), staff.right.min(x1));
+            (staff.left, staff.right) = if left < right {
+                (left, right)
+            } else {
+                (x0, x1)
+            };
+        }
+    }
+    staves.extend(others.iter().flat_map(|l| staves_of(&ink, l)));
+    let found = strip.symbols();
+    let system = transcribr_omr::find_bars(&ink, staves, drawn.staves.len(), found.as_deref());
+    let any = system.staves.iter().any(|s| !s.measures.is_empty());
+    any.then_some(system)
 }
 
 /// The (staff, bar)s in `wanted` of `line`, on `page`. The whole line is
@@ -63,12 +136,7 @@ fn read_line(
     let ink = strip.ink();
     let staves = std::iter::once(line)
         .chain(others.iter().copied())
-        .flat_map(|l| {
-            let x0 = l.bars.iter().map(|b| b.x0).min().unwrap_or(0);
-            let x1 = l.bars.iter().map(|b| b.x1).max().unwrap_or(page.width());
-            let ink = &ink;
-            l.staves.iter().map(move |&s| given_staff(ink, s, x0, x1))
-        })
+        .flat_map(|l| staves_of(&ink, l))
         .collect();
     let mut order: Vec<usize> = (0..line.bars.len()).collect();
     order.sort_by_key(|&i| line.bars[i].x0);

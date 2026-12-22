@@ -1468,6 +1468,7 @@ async function readInto(structure: Structure) {
   const markedBefore = markedAt();
   // Changed bars are read from the page again, which takes a moment:
   // nothing can be changed meanwhile.
+  $("rereading-title").textContent = "Reading the notes…";
   $("rereading-detail").textContent = "";
   $("rereading").hidden = false;
   try {
@@ -1601,15 +1602,36 @@ function placeLine(page: number, y: number) {
   takeLine(addLine(bars, page, x0, x1, staves));
 }
 
-function takeLine(line: number) {
+/// Shows a line just added, then finds its bars on the page, with their
+/// clefs, keys and times. It stays one bar if none are found.
+async function takeLine(line: number) {
   setDrawing(false);
   currentBar = [line, 0];
   changed();
   selectBar([line, 0]);
+  // This takes a moment: nothing can be changed meanwhile.
+  $("rereading-title").textContent = "Finding the bars…";
+  $("rereading-detail").textContent = "";
+  $("rereading").hidden = false;
+  try {
+    const found = await invoke<Structure | null>("find_bars", { structure: bars, line });
+    if (found) {
+      bars = found;
+      currentBar = [line, 0];
+      changed();
+      selectBar([line, 0]);
+    } else {
+      toast("Couldn't find any bars there: add the barlines yourself.");
+    }
+  } catch (e) {
+    toast(`Couldn't find the line's bars: ${e}`);
+  } finally {
+    $("rereading").hidden = true;
+  }
 }
 
 /// Adds a missed line where the page is clicked, or where a box is drawn
-/// over it: it becomes a line of one bar.
+/// over it.
 function drawLine(e: MouseEvent) {
   const pageEl = (e.target as HTMLElement).closest<HTMLElement>(".page");
   if (!drawing || !pageEl || e.button !== 0) return;

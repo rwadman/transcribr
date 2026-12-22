@@ -54,7 +54,9 @@ double and halve (with ⇧, to the next value, dotted ones among them),
 ⌘2–⌘9 for tuplets ("Tuplet…" takes other ratios), A–G for pitches,
 arrows to move them. A bar that comes out short is filled up with rests.
 In the Bars step, "+ Missed line" and a click adds a line like the ones
-around it; a dragged box adds one of its own size.
+around it; a dragged box adds one where it is drawn. The line's bars are then found on
+the page, with their clefs, key and time signatures, barlines and multi-bar
+rests; if none are found it stays a single bar, to split by hand.
 
 The app is its own Cargo workspace, so the library crates' CI doesn't
 need a webview. It builds into the main `target/` directory, where
