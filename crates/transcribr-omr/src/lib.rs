@@ -20,9 +20,9 @@ mod ties;
 
 pub use debug::draw_layout_overlay;
 pub use digits::{DigitReading, DigitTemplates, Glyph, GLYPH_HEIGHT, GLYPH_WIDTH};
-pub use events::{staff_events, staff_events_at};
+pub use events::{staff_events, staff_events_at, PrintedMark};
 pub use layout::{
-    analyze_page, analyze_page_with, find_bars, given_staff, on_staff, read_given,
+    analyze_page, analyze_page_with, find_bars, given_staff, middle, on_staff, read_given,
     remove_staff_lines, Barline, GivenBar, MeasureBox, PageLayout, StaffLayout, SystemLayout,
     OVER_BARLINE,
 };
@@ -35,4 +35,6 @@ pub use signatures::{
     SignatureTemplates, Symbol,
 };
 pub use staff::{detect_staves, fit_staff, Staff};
-pub use text::{chord_sequence, is_jump, is_music, metronome_note, text_markings, TextLine};
+pub use text::{
+    chord_sequence, is_jump, is_music, metronome_note, text_markings, HeaderLine, TextLine,
+};

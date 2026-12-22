@@ -8,6 +8,7 @@
 
 use super::parse::{Doc, Ev, Kind, Measure};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counts {
@@ -84,6 +85,10 @@ pub struct Counts {
     /// Dynamics and hairpins; rehearsal and tempo marks; other text.
     #[serde(default)]
     pub markings: [Tally; 3],
+    /// Articulations, ornaments, slides and the like, by name: matched if
+    /// they're at the same place in the measure.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub marks: BTreeMap<String, Tally>,
 }
 
 /// Truth, predicted and matched counts of one kind of item.
@@ -176,6 +181,12 @@ impl Counts {
             a.pred += b.pred;
             a.matched += b.matched;
         }
+        for (name, b) in &o.marks {
+            let a = self.marks.entry(name.clone()).or_default();
+            a.truth += b.truth;
+            a.pred += b.pred;
+            a.matched += b.matched;
+        }
         self.matched_time += o.matched_time;
     }
 }
@@ -263,12 +274,18 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
         for item in &m.markings {
             c.markings[marking_class(item)].truth += 1;
         }
+        for (_, name) in &m.marks {
+            c.marks.entry(name.to_string()).or_default().truth += 1;
+        }
     }
     for m in pred {
         c.pred_chords += m.chords.len();
         c.pred_structure += m.structure.len();
         for item in &m.markings {
             c.markings[marking_class(item)].pred += 1;
+        }
+        for (_, name) in &m.marks {
+            c.marks.entry(name.to_string()).or_default().pred += 1;
         }
         for e in &m.events {
             match e.kind {
@@ -326,6 +343,9 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
                 free.remove(i);
                 c.markings[marking_class(item)].matched += 1;
             }
+        }
+        for mark in t.marks.iter().filter(|m| p.marks.contains(m)) {
+            c.marks.entry(mark.1.to_string()).or_default().matched += 1;
         }
         let mut free: Vec<&String> = p.structure.iter().collect();
         for item in &t.structure {
@@ -555,6 +575,7 @@ mod tests {
             chords: Vec::new(),
             structure: Vec::new(),
             markings: Vec::new(),
+            marks: Vec::new(),
         }
     }
 

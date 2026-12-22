@@ -5204,6 +5204,7 @@ dependencies = [
 name = "transcribr-ir"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "thiserror 1.0.69",
 ]
 
@@ -5258,6 +5259,7 @@ version = "0.1.0"
 dependencies = [
  "hayro",
  "kurbo",
+ "transcribr-ir",
  "transcribr-omr",
  "transcribr-sanitize",
 ]

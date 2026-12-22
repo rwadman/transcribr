@@ -1,0 +1,5 @@
+# The model that reads titles and names on scans: PaddleOCR's
+# latin_PP-OCRv5_mobile_rec (Apache-2.0), as its makers publish it.
+# `cargo xtask model fetch` downloads it.
+url = "https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx/resolve/89d3a50e2c27e2e7cceeab0e944c25c807d5db4f/inference.onnx"
+sha256 = "7888113072263cb471b93f66dd5e2ad70548dc526fa1ace760d0d973dd121498"

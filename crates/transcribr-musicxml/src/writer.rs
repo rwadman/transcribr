@@ -4,11 +4,13 @@ use std::io::Cursor;
 use thiserror::Error;
 
 use transcribr_ir::{
-    Clef, ClefSign, Key, Measure, MeasureAttributes, Score, Time, TimeSymbol, Transpose, Tuplet,
+    Clef, ClefSign, Heading, Key, Mark, Measure, MeasureAttributes, Part, Score, Time, TimeSymbol,
+    Transpose, Tuplet,
 };
 
 use crate::beams::{beams, Beams};
 use crate::divisions::{divisions_for, duration_ticks, event_ticks};
+use crate::glissandos::{glissandos, Ends};
 use crate::note_type::type_and_dots;
 
 #[derive(Error, Debug)]
@@ -56,6 +58,7 @@ fn write(score: &Score, beamed: bool) -> Result<String, WriteError> {
     root_open.push_attribute(("version", "4.0"));
     w.write_event(Event::Start(root_open))?;
 
+    write_heading(&mut w, score.heading())?;
     write_part_list(&mut w, score)?;
 
     for (part_index, part) in score.parts().iter().enumerate() {
@@ -66,17 +69,18 @@ fn write(score: &Score, beamed: bool) -> Result<String, WriteError> {
 
         let mut key = Key::c_major();
         let mut time = Time::common();
+        let glissandos = glissandos(part.measures());
         for (measure_index, measure) in part.measures().iter().enumerate() {
             key = measure.attributes().key.unwrap_or(key);
             time = measure.attributes().time.unwrap_or(time);
             write_measure(
                 &mut w,
-                measure,
+                part,
                 measure_index,
                 divisions,
-                part.transpose(),
                 key,
                 beamed.then_some(time),
+                &glissandos[measure_index],
             )?;
         }
 
@@ -89,6 +93,37 @@ fn write(score: &Score, beamed: bool) -> Result<String, WriteError> {
 
     let bytes = w.into_inner().into_inner();
     Ok(String::from_utf8(bytes).expect("writer only emits UTF-8 text and escaped entities"))
+}
+
+/// The titles and who made it, which score editors set over the music.
+fn write_heading(w: &mut XmlWriter<Cursor<Vec<u8>>>, heading: &Heading) -> Result<(), WriteError> {
+    if let Some(title) = &heading.title {
+        w.write_event(Event::Start(BytesStart::new("work")))?;
+        write_text_element(w, "work-title", title)?;
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new("work")))?;
+    }
+    let creators = [
+        ("composer", &heading.composer),
+        ("lyricist", &heading.lyricist),
+        ("arranger", &heading.arranger),
+    ];
+    if creators.iter().all(|(_, name)| name.is_none()) {
+        return Ok(());
+    }
+    w.write_event(Event::Start(BytesStart::new("identification")))?;
+    for (kind, name) in creators {
+        if let Some(name) = name {
+            let mut creator = BytesStart::new("creator");
+            creator.push_attribute(("type", kind));
+            w.write_event(Event::Start(creator))?;
+            w.write_event(Event::Text(BytesText::new(name)))?;
+            w.write_event(Event::End(quick_xml::events::BytesEnd::new("creator")))?;
+        }
+    }
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new(
+        "identification",
+    )))?;
+    Ok(())
 }
 
 fn write_part_list(w: &mut XmlWriter<Cursor<Vec<u8>>>, score: &Score) -> Result<(), WriteError> {
@@ -109,13 +144,14 @@ fn write_part_list(w: &mut XmlWriter<Cursor<Vec<u8>>>, score: &Score) -> Result<
 
 fn write_measure(
     w: &mut XmlWriter<Cursor<Vec<u8>>>,
-    measure: &Measure,
+    part: &Part,
     measure_index: usize,
     divisions: i64,
-    transpose: Option<Transpose>,
     key: Key,
     beamed_by: Option<Time>,
+    glissandos: &[Vec<Ends>],
 ) -> Result<(), WriteError> {
+    let measure = &part.measures()[measure_index];
     let mut measure_start = BytesStart::new("measure");
     measure_start.push_attribute(("number", (measure_index + 1).to_string().as_str()));
     w.write_event(Event::Start(measure_start))?;
@@ -132,7 +168,7 @@ fn write_measure(
         measure.multi_rest(),
         measure_index,
         divisions,
-        transpose,
+        part.transpose(),
     )?;
 
     let structure = measure.structure();
@@ -207,7 +243,13 @@ fn write_measure(
             for h in harmonies {
                 write_harmony(w, h, duration_ticks(h.offset, divisions))?;
             }
-            write_full_measure_rest(w, &voice_number, divisions, voice_length)?;
+            write_full_measure_rest(
+                w,
+                &voice_number,
+                divisions,
+                voice_length,
+                voice.events()[0].marks(),
+            )?;
         } else {
             let beams = beamed_by.map(|time| beams(voice, time));
             let mut onset = transcribr_ir::Rational::ZERO;
@@ -236,6 +278,7 @@ fn write_measure(
                     Engraving {
                         accidentals: &accidentals[voice_index][event_index],
                         beams: beams.as_ref().map(|b| &b[event_index]),
+                        glissandos: &glissandos[voice_index][event_index],
                     },
                     EventIndex {
                         measure: measure_index,
@@ -708,6 +751,7 @@ fn write_full_measure_rest(
     voice_number: &str,
     divisions: i64,
     length: transcribr_ir::Rational,
+    marks: &[Mark],
 ) -> Result<(), WriteError> {
     w.write_event(Event::Start(BytesStart::new("note")))?;
     let mut rest_start = BytesStart::new("rest");
@@ -719,6 +763,11 @@ fn write_full_measure_rest(
         &crate::divisions::duration_ticks(length, divisions).to_string(),
     )?;
     write_text_element(w, "voice", voice_number)?;
+    if !marks.is_empty() {
+        w.write_event(Event::Start(BytesStart::new("notations")))?;
+        write_marks(w, marks)?;
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new("notations")))?;
+    }
     w.write_event(Event::End(quick_xml::events::BytesEnd::new("note")))?;
     Ok(())
 }
@@ -735,6 +784,7 @@ struct Engraving<'a> {
     /// By head.
     accidentals: &'a [Option<&'static str>],
     beams: Option<&'a Beams>,
+    glissandos: &'a Ends,
 }
 
 fn write_event(
@@ -773,9 +823,11 @@ fn write_event(
                 w.write_event(Event::Empty(BytesStart::new("dot")))?;
             }
             write_time_modification(w, tuplet)?;
-            if let Some((start, stop)) = bracket.filter(|(a, b)| *a || *b) {
+            let (start, stop) = bracket.unwrap_or_default();
+            if start || stop || !event.marks().is_empty() {
                 w.write_event(Event::Start(BytesStart::new("notations")))?;
                 write_tuplet_marks(w, start, stop)?;
+                write_marks(w, event.marks())?;
                 w.write_event(Event::End(quick_xml::events::BytesEnd::new("notations")))?;
             }
             w.write_event(Event::End(quick_xml::events::BytesEnd::new("note")))?;
@@ -825,9 +877,23 @@ fn write_event(
                     w.write_event(Event::Text(BytesText::new(kind)))?;
                     w.write_event(Event::End(quick_xml::events::BytesEnd::new("beam")))?;
                 }
-                // The bracket is marked once per chord, on its first note.
+                // The bracket is marked once per chord, on its first note,
+                // as is how the chord is played.
                 let marks = bracket.filter(|(a, b)| note_index == 0 && (*a || *b));
-                if note_head.tie_start.is_some() || note_head.tie_stop.is_some() || marks.is_some()
+                let ends = Some(engraving.glissandos)
+                    .filter(|e| note_index == 0 && (e.stop.is_some() || e.start.is_some()));
+                // A glissando with no note to go to isn't one.
+                let played: Vec<Mark> = event
+                    .marks()
+                    .iter()
+                    .copied()
+                    .filter(|m| note_index == 0 && !m.is_glissando())
+                    .collect();
+                if note_head.tie_start.is_some()
+                    || note_head.tie_stop.is_some()
+                    || marks.is_some()
+                    || ends.is_some()
+                    || !played.is_empty()
                 {
                     w.write_event(Event::Start(BytesStart::new("notations")))?;
                     if let Some((start, stop)) = marks {
@@ -843,10 +909,154 @@ fn write_event(
                         tied.push_attribute(("type", "start"));
                         w.write_event(Event::Empty(tied))?;
                     }
+                    if let Some(ends) = ends {
+                        for (end, kind) in [(ends.stop, "stop"), (ends.start, "start")] {
+                            if let Some(line) = end {
+                                write_glissando(w, line.wavy, line.number, kind)?;
+                            }
+                        }
+                    }
+                    write_marks(w, &played)?;
                     w.write_event(Event::End(quick_xml::events::BytesEnd::new("notations")))?;
                 }
                 w.write_event(Event::End(quick_xml::events::BytesEnd::new("note")))?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// One end of a glissando: a straight one is MusicXML's slide.
+fn write_glissando(
+    w: &mut XmlWriter<Cursor<Vec<u8>>>,
+    wavy: bool,
+    number: usize,
+    kind: &str,
+) -> Result<(), WriteError> {
+    let mut line = BytesStart::new(if wavy { "glissando" } else { "slide" });
+    line.push_attribute(("line-type", if wavy { "wavy" } else { "solid" }));
+    line.push_attribute(("number", number.to_string().as_str()));
+    line.push_attribute(("type", kind));
+    w.write_event(Event::Empty(line))?;
+    Ok(())
+}
+
+/// Which element of `<notations>` a mark goes in.
+#[derive(Clone, Copy, PartialEq)]
+enum Group {
+    Ornaments,
+    Technical,
+    Articulations,
+    /// By itself.
+    None,
+}
+
+/// The marks at a note or rest but glissandos, inside its `<notations>`.
+fn write_marks(w: &mut XmlWriter<Cursor<Vec<u8>>>, marks: &[Mark]) -> Result<(), WriteError> {
+    let group = |mark: Mark| match mark {
+        Mark::Trill
+        | Mark::TrillLine
+        | Mark::ShortTrill
+        | Mark::Mordent
+        | Mark::Turn
+        | Mark::InvertedTurn
+        | Mark::Tremolo1
+        | Mark::Tremolo2
+        | Mark::Tremolo3 => Group::Ornaments,
+        Mark::Stopped | Mark::Open | Mark::UpBow | Mark::DownBow => Group::Technical,
+        Mark::Fermata | Mark::Glissando | Mark::GlissandoWavy => Group::None,
+        _ => Group::Articulations,
+    };
+    for (kind, name) in [
+        (Group::Ornaments, "ornaments"),
+        (Group::Technical, "technical"),
+        (Group::Articulations, "articulations"),
+    ] {
+        let of_kind: Vec<Mark> = marks
+            .iter()
+            .copied()
+            .filter(|&m| group(m) == kind)
+            .collect();
+        if of_kind.is_empty() {
+            continue;
+        }
+        w.write_event(Event::Start(BytesStart::new(name)))?;
+        for mark in of_kind {
+            write_mark(w, mark)?;
+        }
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new(name)))?;
+    }
+    if marks.contains(&Mark::Fermata) {
+        let mut fermata = BytesStart::new("fermata");
+        fermata.push_attribute(("type", "upright"));
+        w.write_event(Event::Empty(fermata))?;
+    }
+    Ok(())
+}
+
+fn write_mark(w: &mut XmlWriter<Cursor<Vec<u8>>>, mark: Mark) -> Result<(), WriteError> {
+    let name = match mark {
+        Mark::Staccato => "staccato",
+        Mark::Staccatissimo => "staccatissimo",
+        Mark::Tenuto => "tenuto",
+        Mark::Accent => "accent",
+        Mark::Marcato => "strong-accent",
+        Mark::Trill | Mark::TrillLine => "trill-mark",
+        // MusicXML's names are the other way round from most books'.
+        Mark::ShortTrill => "inverted-mordent",
+        Mark::Mordent => "mordent",
+        Mark::Turn => "turn",
+        Mark::InvertedTurn => "inverted-turn",
+        Mark::Tremolo1 | Mark::Tremolo2 | Mark::Tremolo3 => "tremolo",
+        Mark::Fall | Mark::FallWavy => "falloff",
+        Mark::Doit | Mark::DoitWavy => "doit",
+        Mark::Scoop | Mark::ScoopWavy => "scoop",
+        Mark::Plop | Mark::PlopWavy => "plop",
+        Mark::Stopped => "stopped",
+        Mark::Open => "open",
+        Mark::UpBow => "up-bow",
+        Mark::DownBow => "down-bow",
+        Mark::Breath => "breath-mark",
+        Mark::Caesura => "caesura",
+        Mark::Fermata | Mark::Glissando | Mark::GlissandoWavy => return Ok(()),
+    };
+    let mut start = BytesStart::new(name);
+    let text = match mark {
+        Mark::Marcato => {
+            start.push_attribute(("type", "up"));
+            None
+        }
+        Mark::FallWavy | Mark::DoitWavy | Mark::ScoopWavy | Mark::PlopWavy => {
+            start.push_attribute(("line-shape", "straight"));
+            start.push_attribute(("line-type", "wavy"));
+            None
+        }
+        Mark::Tremolo1 | Mark::Tremolo2 | Mark::Tremolo3 => {
+            start.push_attribute(("type", "single"));
+            Some(match mark {
+                Mark::Tremolo1 => "1",
+                Mark::Tremolo2 => "2",
+                _ => "3",
+            })
+        }
+        Mark::Breath => Some("comma"),
+        Mark::Caesura => Some("normal"),
+        _ => None,
+    };
+    match text {
+        Some(text) => {
+            w.write_event(Event::Start(start))?;
+            w.write_event(Event::Text(BytesText::new(text)))?;
+            w.write_event(Event::End(quick_xml::events::BytesEnd::new(name)))?;
+        }
+        None => w.write_event(Event::Empty(start))?,
+    }
+    if mark == Mark::TrillLine {
+        for kind in ["start", "stop"] {
+            let mut line = BytesStart::new("wavy-line");
+            line.push_attribute(("type", kind));
+            line.push_attribute(("number", "1"));
+            w.write_event(Event::Empty(line))?;
         }
     }
     Ok(())

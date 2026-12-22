@@ -5,6 +5,7 @@
 //! pipeline builds, so everything after it is shared.
 
 pub mod extract;
+mod marks;
 mod read;
 
 pub use extract::{extract, Fill, Glyph, Line, VectorPage, DPI};

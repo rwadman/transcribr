@@ -66,9 +66,9 @@ jobs:
           cache: npm
           cache-dependency-path: crates/transcribr-app/package-lock.json
 
-      # The releases and hashes models/detector.toml and text.toml name, as
+      # The releases, URLs and hashes the .toml files in models name, as
       # `cargo xtask model fetch` does, without building xtask for it.
-      - name: Fetch the detector's and the text reader's models
+      - name: Fetch the models
         working-directory: crates/transcribr-app
         env:
           GH_TOKEN: ${{ github.token }}
@@ -78,6 +78,15 @@ jobs:
             $release = [regex]::Match($pin, '(?m)^release = "(.+)"').Groups[1].Value
             $want = [regex]::Match($pin, '(?m)^sha256 = "(.+)"').Groups[1].Value
             gh release download $release --pattern "$name.onnx" --dir models
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $got = (Get-FileHash "models\$name.onnx" -Algorithm SHA256).Hash.ToLower()
+            if ($got -ne $want) { throw "$name.onnx has hash $got, not $want" }
+          }
+          foreach ($name in 'ocr-find', 'ocr-read') {
+            $pin = Get-Content -Raw "models\$name.toml"
+            $url = [regex]::Match($pin, '(?m)^url = "(.+)"').Groups[1].Value
+            $want = [regex]::Match($pin, '(?m)^sha256 = "(.+)"').Groups[1].Value
+            curl.exe --fail --location --silent --show-error --retry 3 --output "models\$name.onnx" $url
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $got = (Get-FileHash "models\$name.onnx" -Algorithm SHA256).Hash.ToLower()
             if ($got -ne $want) { throw "$name.onnx has hash $got, not $want" }
@@ -112,6 +121,7 @@ jobs:
           $folder = "$env:LOCALAPPDATA\transcribr"
           if (-not (Test-Path "$folder\detector.onnx")) { throw 'the installer left out the detector' }
           if (-not (Test-Path "$folder\text.onnx")) { throw 'the installer left out the text reader' }
+          if (-not (Test-Path "$folder\ocr-find.onnx") -or -not (Test-Path "$folder\ocr-read.onnx")) { throw 'the installer left out the title reader' }
           $app = Start-Process "$folder\transcribr-app.exe" -PassThru
           $deadline = (Get-Date).AddSeconds(60)
           do {

@@ -5,7 +5,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
-use transcribr_ir::{Clef, ClefSign, Event, Key, NoteHead, Pitch, Rational, Step, Tuplet, Voice};
+use transcribr_ir::{
+    Clef, ClefSign, Event, Key, Mark, NoteHead, Pitch, Rational, Step, Tuplet, Voice,
+};
 
 /// One thing in a measure's voice, as recognized: what it is, and the
 /// durations it could have, each with a cost (lower is likelier).
@@ -25,6 +27,26 @@ pub struct RawEvent {
     /// Where it is across the page, in pixels: what decides which bar it
     /// belongs to when the bars are corrected ([`crate::Structure`]).
     pub x: u32,
+    /// Articulations, ornaments, slides and the like printed at it.
+    #[serde(with = "marks", default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
+}
+
+/// Marks in a saved file, by name. One this version doesn't know is left
+/// out.
+pub(crate) mod marks {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use transcribr_ir::Mark;
+
+    pub fn serialize<S: Serializer>(marks: &[Mark], s: S) -> Result<S::Ok, S::Error> {
+        let names: Vec<&str> = marks.iter().map(|m| m.name()).collect();
+        names.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Mark>, D::Error> {
+        let names = Vec::<String>::deserialize(d)?;
+        Ok(names.iter().filter_map(|n| Mark::from_name(n)).collect())
+    }
 }
 
 /// [`RawEvent::durations`] in a saved file: each a numerator, a
@@ -464,7 +486,9 @@ fn build_voice(
         .zip(durations)
         .zip(&mut ties)
         .map(|((event, duration), tied)| match &event.kind {
-            RawEventKind::Rest | RawEventKind::MeasureRest => Some(Event::rest(duration)),
+            RawEventKind::Rest | RawEventKind::MeasureRest => {
+                Some(Event::rest(duration).with_marks(event.marks.clone()))
+            }
             RawEventKind::Notes(raw_heads) => {
                 let mut heads: Vec<NoteHead> = Vec::new();
                 for head in raw_heads {
@@ -487,7 +511,8 @@ fn build_voice(
                         tied.push(pitch);
                     }
                 }
-                (!heads.is_empty()).then(|| Event::chord(heads, duration))
+                (!heads.is_empty())
+                    .then(|| Event::chord(heads, duration).with_marks(event.marks.clone()))
             }
         })
         .collect::<Option<Vec<Event>>>()?;
@@ -688,6 +713,7 @@ fn rests_for(mut left: Rational) -> Vec<RawEvent> {
         let value = Rational::new(1, 1 << k);
         while value <= left {
             rests.push(RawEvent {
+                marks: Vec::new(),
                 kind: RawEventKind::Rest,
                 durations: vec![(value, 0.0)],
                 voice: None,
@@ -706,6 +732,7 @@ mod tests {
 
     fn notes(position: i32, durations: &[(i64, i64, f64)]) -> RawEvent {
         RawEvent {
+            marks: Vec::new(),
             kind: RawEventKind::Notes(vec![RawHead::plain(position)]),
             durations: durations
                 .iter()
@@ -769,6 +796,7 @@ mod tests {
     #[test]
     fn an_accidental_holds_until_the_end_of_the_measure() {
         let head = |position, accidental| RawEvent {
+            marks: Vec::new(),
             kind: RawEventKind::Notes(vec![RawHead {
                 position,
                 accidental,

@@ -5,11 +5,12 @@
 //!
 //! Each score uses as much of the writer as possible: several parts, time signatures
 //! (including compound and changing ones), keys, clefs, dotted notes, chords, a second
-//! voice, ties within and across barlines, multi-bar rests, system breaks and "?" flags.
+//! voice, ties within and across barlines, multi-bar rests, system breaks, "?" flags,
+//! articulations, ornaments, slides and glissandos.
 
 use transcribr_ir::{
-    Clef, ClefSign, Event, Key, Measure, MeasureAttributes, NoteHead, PartBuilder, Pitch, Rational,
-    Score, SpanId, Step, Time, Voice,
+    Clef, ClefSign, Event, Key, Mark, Measure, MeasureAttributes, NoteHead, PartBuilder, Pitch,
+    Rational, Score, SpanId, Step, Time, Voice,
 };
 
 struct Rng(u64);
@@ -66,6 +67,23 @@ fn random_clef(rng: &mut Rng) -> Clef {
     }
 }
 
+/// Up to two marks; a rest gets only what it can have.
+fn random_marks(rng: &mut Rng, rest: bool) -> Vec<Mark> {
+    let can: Vec<Mark> = Mark::NAMES
+        .iter()
+        .map(|&(m, _)| m)
+        .filter(|m| !rest || m.at_rest())
+        .collect();
+    let mut marks: Vec<Mark> = Vec::new();
+    while marks.len() < 2 && rng.chance(0.3) {
+        let mark = can[rng.below(can.len())];
+        if !marks.contains(&mark) {
+            marks.push(mark);
+        }
+    }
+    marks
+}
+
 fn random_pitch(rng: &mut Rng) -> Pitch {
     let steps = [
         Step::C,
@@ -115,11 +133,11 @@ fn fill_voice(
                 head.tie_start = Some(next);
                 pending_tie = Some((next, pitch));
             }
-            events.push(Event::chord(vec![head], duration));
+            events.push(Event::chord(vec![head], duration).with_marks(random_marks(rng, false)));
             continue;
         }
         if rng.chance(0.25) {
-            events.push(Event::rest(duration));
+            events.push(Event::rest(duration).with_marks(random_marks(rng, true)));
             continue;
         }
         let mut heads: Vec<NoteHead> = Vec::new();
@@ -134,7 +152,7 @@ fn fill_voice(
             heads[0].tie_start = Some(id);
             pending_tie = Some((id, heads[0].pitch));
         }
-        events.push(Event::chord(heads, duration));
+        events.push(Event::chord(heads, duration).with_marks(random_marks(rng, false)));
     }
     (events, pending_tie)
 }

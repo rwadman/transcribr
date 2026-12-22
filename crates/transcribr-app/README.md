@@ -60,7 +60,9 @@ bar itself moves.
 Writing a bar takes MuseScore's keys: 2–7 for note values, W and Q to
 double and halve (with ⇧, to the next value, dotted ones among them),
 ⌘2–⌘9 for tuplets ("Tuplet…" takes other ratios), A–G for pitches,
-arrows to move them. A bar that comes out short is filled up with rests.
+arrows to move them, ⇧S, ⇧N, ⇧V and ⇧O for staccato, tenuto, accent and
+marcato. Buttons give a note its other marks: trills and other ornaments,
+falls, doits, scoops and plops, glissandos, fermatas, breaths. A bar that comes out short is filled up with rests.
 In the Bars step, "+ Missed line" and a click adds a line like the ones
 around it; a dragged box adds one where it is drawn. The line's bars are then found on
 the page, with their clefs, key and time signatures, barlines and multi-bar
@@ -151,8 +153,10 @@ both systems warn when they're first opened.
 
 ## The models
 
-Installers bring the learned detector and the text reader along. The models
-aren't in git: each model is a GitHub release of its own holding only
+Installers bring the learned detector, the text reader and the two models that
+read titles and names along. The models aren't in git. The last two are
+PaddleOCR's, downloaded from the URLs in `models/ocr-find.toml` and
+`models/ocr-read.toml`. Each of the others is a GitHub release of its own holding only
 `detector.onnx` (or `text.onnx`) and its checksum, and `models/detector.toml`
 and `models/text.toml` name the releases this commit goes with and the models'
 hashes. A model in the user's data folder (`%APPDATA%\transcribr\`, on macOS
@@ -165,11 +169,12 @@ cargo tauri dev --config tauri.model.json          # run the app with them
 cargo tauri build --bundles app --config tauri.model.json
 ```
 
-`tauri.model.json` adds `models/detector.onnx` and `models/text.onnx` to the
-bundle; `cargo xtask app` and the workflows fetch the models the same way.
-`cargo xtask install` puts them in `share/transcribr`, next to the `bin` folder
-of the command-line tool, which looks there. For one run from `target/`, point `TRANSCRIBR_DETECTOR` at `models/detector.onnx` and
-`TRANSCRIBR_TEXT` at `models/text.onnx`.
+`tauri.model.json` adds the models to the bundle; `cargo xtask app` and the
+workflows fetch them the same way. `cargo xtask install` puts them in
+`share/transcribr`, next to the `bin` folder of the command-line tool, which
+looks there. For one run from `target/`, point `TRANSCRIBR_DETECTOR` at
+`models/detector.onnx`, `TRANSCRIBR_TEXT` at `models/text.onnx` and
+`TRANSCRIBR_OCR` at the `models` folder.
 
 To ship a new model, `cargo xtask model release path/to/detector.onnx --tag
 detector-2` (or `release path/to/text.onnx --kind text --tag text-2`)

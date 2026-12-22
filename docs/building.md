@@ -93,13 +93,14 @@ The app is started when it's installed. Its installer ends up in
 
 ## The models
 
-transcribr reads scans and photos with two learned models: `detector.onnx`
-finds the symbols, and `text.onnx` reads chord symbols, rehearsal and tempo
-marks and other text. PDFs exported from a notation program are read without
-them. The downloads of the app include both, and so do `cargo xtask install` and
-`cargo xtask app`, which download them from the releases that
-[detector.toml](../crates/transcribr-app/models/detector.toml) and
-[text.toml](../crates/transcribr-app/models/text.toml) name.
+transcribr reads scans and photos with learned models: `detector.onnx` finds
+the symbols, `text.onnx` reads chord symbols, rehearsal and tempo marks and
+other text around the music, and `ocr-find.onnx` and `ocr-read.onnx` read the
+title, the credits and the part's name. PDFs exported from a notation program
+are read without them. The downloads of the app include them all, and so do
+`cargo xtask install` and `cargo xtask app`, which download them from where the
+`.toml` files in
+[crates/transcribr-app/models](../crates/transcribr-app/models) say.
 
 To use other models, or to add them to a command-line tool installed with
 `cargo install`, put them in this folder, where both the app and the

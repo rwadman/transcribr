@@ -32,6 +32,7 @@ import {
   ReadingError,
   VALUES,
 } from "./rhythm.js";
+import { fits, MARK_KEYS, markIcon, markName, OTHERS, USUAL, type Mark } from "./marks.js";
 import {
   applyDifference,
   differenceText,
@@ -2630,13 +2631,18 @@ function renderEditor() {
   d.notes.forEach((n, i) => {
     const chip = el("button", {
       className: `chip${i === d.selected ? " selected" : ""}${n.rest ? " rest" : ""}`,
-      title: `${n.dots ? ["", "dotted ", "double-dotted "][n.dots] : ""}${VALUES[n.value]}${n.rest ? " rest" : ""}`,
+      title: `${n.dots ? ["", "dotted ", "double-dotted "][n.dots] : ""}${VALUES[n.value]}${n.rest ? " rest" : ""}${n.marks.map((m) => `, ${markName(m).toLowerCase()}`).join("")}`,
     });
     chip.innerHTML =
       (i === 0 && d.tiedIn().length ? `<span class="tie in" title="Tied from the bar before">‿</span>` : "") +
       glyph(n.rest, n.value, n.dots) +
       (n.tied.length ? `<span class="tie">‿</span>` : "");
     if (!n.rest && !n.slash) chip.append(el("span", { className: "pitch" }, n.pitches.map(pitchName).join(" ")));
+    if (n.marks.length) {
+      const marks = el("span", { className: "note-marks" });
+      marks.innerHTML = n.marks.map((m) => markIcon(m, 13)).join("");
+      chip.append(marks);
+    }
     chip.addEventListener("click", () => edit(() => d.select(i)));
     if (n.tuplet === null) {
       group = null;
@@ -2665,6 +2671,16 @@ function renderEditor() {
   });
   $("t-dot").classList.toggle("on", value.dots > 0);
   $("t-rest").classList.toggle("on", !!note?.rest);
+  // At the end, marks go to the last note, as arrows do.
+  const marked = note ?? d.notes[d.notes.length - 1];
+  document.querySelectorAll<HTMLButtonElement>("#tools button[data-mark]").forEach((b) => {
+    const mark = b.dataset.mark as Mark;
+    b.classList.toggle("on", !!marked?.marks.includes(mark));
+    b.disabled = !marked || !fits(mark, marked.rest);
+  });
+  // One that's hidden isn't kept from sight if the note has it.
+  if (marked?.marks.some((m) => OTHERS.includes(m))) $("mark-row").hidden = false;
+  $("t-marks").classList.toggle("on", !$("mark-row").hidden);
   $("t-tie").classList.toggle("on", !!note?.tied.length);
   ($("t-tie") as HTMLButtonElement).disabled = !note || note.rest;
   const { actual, normal } = note ? d.ratio(note) : { actual: 1, normal: 1 };
@@ -2755,7 +2771,7 @@ function makeTuplet(actual: number, normal?: number) {
 /// 32nd to whole, "." dot, W and Q twice and half as long (with Shift, to
 /// the next value, dotted ones among them), 0 rest, + tie, ⌘2–⌘9 a
 /// tuplet, A–G a pitch (with Shift, added to the chord), ↑↓ a semitone,
-/// ⌘↑↓ an octave.
+/// ⌘↑↓ an octave, ⇧S staccato, ⇧N tenuto, ⇧V accent, ⇧O marcato.
 function editorKey(e: KeyboardEvent): boolean {
   const d = draft!;
   const value = "765432".indexOf(e.key);
@@ -2766,6 +2782,7 @@ function editorKey(e: KeyboardEvent): boolean {
     return true;
   }
   if (value >= 0) edit(() => d.setValue(value));
+  else if (e.shiftKey && e.key.toUpperCase() in MARK_KEYS) edit(() => d.toggleMark(MARK_KEYS[e.key.toUpperCase()]));
   else if (/^[a-g]$/i.test(e.key)) {
     const step = e.key.toUpperCase();
     edit(() => (e.shiftKey ? d.addToChord(step) : d.write(step)));
@@ -3015,6 +3032,23 @@ const tools: [string, () => void][] = [
   ["t-remove", () => draft!.remove()],
 ];
 for (const [id, change] of tools) $(id).addEventListener("click", () => edit(change));
+for (const [row, marks] of [["usual-marks", USUAL], ["mark-row", OTHERS]] as const) {
+  $(row).append(
+    ...marks.map((mark) => {
+      const key = Object.keys(MARK_KEYS).find((k) => MARK_KEYS[k] === mark);
+      const b = el("button", { title: markName(mark) + (key ? ` (⇧${key})` : "") });
+      b.dataset.mark = mark;
+      b.setAttribute("aria-label", markName(mark));
+      b.innerHTML = markIcon(mark);
+      b.addEventListener("click", () => edit(() => draft!.toggleMark(mark)));
+      return b;
+    }),
+  );
+}
+$("t-marks").addEventListener("click", () => {
+  $("mark-row").hidden = !$("mark-row").hidden;
+  $("t-marks").classList.toggle("on", !$("mark-row").hidden);
+});
 $("t-triplet").addEventListener("click", () => makeTuplet(3));
 $("t-tuplet").addEventListener("click", () => ($("tuplet-row").hidden = !$("tuplet-row").hidden));
 for (const n of [2, 4, 5, 6, 7]) {

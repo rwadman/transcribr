@@ -3,6 +3,7 @@
 //! write the score through [`transcribr_musicxml::write_verified`].
 
 pub mod compare;
+pub mod heading;
 pub mod instrument;
 pub mod merge;
 pub mod musescore;
@@ -12,10 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use image::GrayImage;
-use transcribr_detector::{Detector, TextReader};
+use transcribr_detector::{Detector, Ocr, TextReader};
 use transcribr_ir::Score;
 use transcribr_omr::learned::Found;
-use transcribr_omr::PageLayout;
+use transcribr_omr::{HeaderLine, PageLayout};
 use transcribr_sanitize::{
     Attributes, ChoiceError, Fraction, Marking, Reading, ReadingError, ReadingEvent, ReadingVoice,
     Session, SessionPitch,
@@ -76,17 +77,29 @@ pub fn text_reader_path() -> Option<PathBuf> {
     model_path("TRANSCRIBR_TEXT", "text.onnx")
 }
 
+/// Where the models that read titles and names on scans are looked for:
+/// the one that finds the lines and the one that reads them, as for
+/// [`detector_path`]. `TRANSCRIBR_OCR` is the folder of both (empty for
+/// none), else `ocr-find.onnx` and `ocr-read.onnx` in the user's data
+/// folder, else the app's own.
+pub fn ocr_paths() -> Option<(PathBuf, PathBuf)> {
+    let path = |file: &str| match std::env::var_os("TRANSCRIBR_OCR") {
+        Some(folder) => (!folder.is_empty()).then(|| Path::new(&folder).join(file)),
+        None => user_model_path(file).or_else(|| bundled_model_path(file)),
+    };
+    Some((path("ocr-find.onnx")?, path("ocr-read.onnx")?))
+}
+
 fn model_path(variable: &str, file: &str) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(variable) {
         return (!path.is_empty()).then(|| path.into());
     }
-    let bundled = || {
-        BUNDLED_MODELS
-            .get()
-            .map(|dir| dir.join(file))
-            .filter(|path| path.exists())
-    };
-    user_model_path(file).or_else(bundled)
+    user_model_path(file).or_else(|| bundled_model_path(file))
+}
+
+fn bundled_model_path(file: &str) -> Option<PathBuf> {
+    let path = BUNDLED_MODELS.get()?.join(file);
+    path.exists().then_some(path)
 }
 
 /// The folder with the models installed along with the app or the
@@ -94,7 +107,7 @@ fn model_path(variable: &str, file: &str) -> Option<PathBuf> {
 static BUNDLED_MODELS: OnceLock<PathBuf> = OnceLock::new();
 
 /// Tells transcribr the folder with the installed program's own copies of
-/// the models (`detector.onnx`, `text.onnx`): used for those the user hasn't
+/// the models (`detector.onnx`, `text.onnx` and so on): used for those the user hasn't
 /// put in their data folder. Set it before the first page is read; only the
 /// first call counts.
 pub fn set_bundled_models(dir: PathBuf) {
@@ -153,6 +166,55 @@ fn text_reader() -> Option<&'static Mutex<TextReader>> {
             }
         })
         .as_ref()
+}
+
+/// The reader of titles and names, loaded once from [`ocr_paths`]. Without
+/// one the headings on scans aren't read.
+fn ocr() -> Option<&'static Mutex<Ocr>> {
+    static OCR: OnceLock<Option<Mutex<Ocr>>> = OnceLock::new();
+    OCR.get_or_init(|| {
+        let (finder, reader) = ocr_paths()?;
+        match Ocr::load(&finder, &reader) {
+            Ok(o) => Some(Mutex::new(o)),
+            Err(e) => {
+                eprintln!("transcribr: can't load the title reader {finder:?}, {reader:?}: {e}");
+                None
+            }
+        }
+    })
+    .as_ref()
+}
+
+/// Lines of a heading the reader is less sure of than this, on average,
+/// are dropped: someone's scribbles, or music.
+const HEADER_SURE: f32 = 0.7;
+
+/// The lines of text over the first staff of a scanned `page`.
+pub fn read_header(page: &GrayImage, layout: &PageLayout) -> Vec<HeaderLine> {
+    let first = layout
+        .staves
+        .iter()
+        .map(|s| &s.staff)
+        .min_by(|a, b| a.top().total_cmp(&b.top()));
+    let Some(first) = first else {
+        return Vec::new();
+    };
+    // Some of the staff too, not to cut through text low down.
+    let height = (first.bottom().max(0.0) as u32).min(page.height());
+    let over = image::imageops::crop_imm(page, 0, 0, page.width(), height).to_image();
+    ocr()
+        .and_then(|o| o.lock().ok()?.read(&over).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|l| l.sure >= HEADER_SURE)
+        .map(|l| HeaderLine {
+            text: heading::even_case(&l.text),
+            x0: l.x0 as f64,
+            y0: l.y0 as f64,
+            x1: l.x1 as f64,
+            y1: l.y1 as f64,
+        })
+        .collect()
 }
 
 /// Boxes of text the detector is less sure of than this aren't read.
@@ -237,7 +299,8 @@ pub fn recognize(
     }
     let mut recognized = Vec::with_capacity(pages.len());
     for (index, page) in pages.iter().enumerate() {
-        if let Some(layout) = exact[index].take() {
+        if let Some(mut layout) = exact[index].take() {
+            heading::set(&mut layout, page.gray.dimensions());
             let page = RecognizedPage {
                 image: page.gray.clone(),
                 display: page.gray.clone(),
@@ -255,7 +318,9 @@ pub fn recognize(
         let image = transcribr_input::preprocess::denoise(&deskewed);
         let display = transcribr_input::preprocess::straighten(&page.gray, angle);
         let found = learned_symbols(&display);
-        let layout = transcribr_omr::analyze_page_with(&image, found.as_deref());
+        let mut layout = transcribr_omr::analyze_page_with(&image, found.as_deref());
+        layout.header = read_header(&display, &layout);
+        heading::set(&mut layout, display.dimensions());
         let page = RecognizedPage {
             image,
             display,
@@ -279,15 +344,15 @@ pub fn session(pages: &[RecognizedPage]) -> Session {
     session
 }
 
-/// The instrument the first input's file or folder name suggests for
-/// `session`, if it has a single part. A transposing instrument is not
+/// The instrument that the first input's file name, the part name on the
+/// page or the folder's name suggests for `session`, if it has a single part. A transposing instrument is not
 /// suggested for a part in the octave-down treble clef: that's a tenor
 /// voice, and no wind part is written that way.
 pub fn guess_instrument(session: &Session, inputs: &[PathBuf]) -> Option<Instrument> {
     if session.parts.len() != 1 {
         return None;
     }
-    let guess = instrument::guess(inputs.first()?)?;
+    let guess = instrument::guess(inputs.first()?, session.heading.part.as_deref())?;
     let score = session.score();
     let in_8vb = score.parts()[0].measures()[0]
         .attributes()
@@ -297,16 +362,27 @@ pub fn guess_instrument(session: &Session, inputs: &[PathBuf]) -> Option<Instrum
 }
 
 /// The score to write: the session's chosen readings, with a single part
-/// named and transposed for the session's instrument.
+/// transposed for the session's instrument, and named for it or, if the
+/// page has the same instrument's name, as printed ("Alto Sax 1").
 pub fn output_score(session: &Session) -> (Score, Option<Instrument>) {
     let score = session.score();
     let instrument = session.instrument.as_deref().and_then(instrument::parse);
+    let printed = session.heading.part.as_deref();
     // A full score's parts would each need their own name.
     match (instrument, score.parts().len()) {
-        (Some(instrument), 1) => (
-            score.with_instrument(0, instrument.name, instrument.transpose),
-            Some(instrument),
-        ),
+        (Some(instrument), 1) => {
+            let name = printed
+                .filter(|p| instrument::parse(p).is_none_or(|i| i.name == instrument.name))
+                .unwrap_or(instrument.name);
+            (
+                score.with_instrument(0, name, instrument.transpose),
+                Some(instrument),
+            )
+        }
+        (None, 1) => match printed {
+            Some(name) => (score.with_instrument(0, name, None), None),
+            None => (score, None),
+        },
         _ => (score, None),
     }
 }
@@ -448,6 +524,7 @@ pub fn set_markings(
     let alone = Session {
         parts: vec![marked.parts[part].clone()],
         instrument: None,
+        heading: Default::default(),
     };
     if transcribr_musicxml::write_verified(&alone.score()).fell_back_to_skeleton {
         return Err(ChoiceError::Unmarkable {
@@ -499,6 +576,7 @@ fn snippet(session: &Session, part: usize, measure: usize, reading: &Reading) ->
                 measures,
             }],
             instrument: None,
+            heading: Default::default(),
         }
         .score();
         transcribr_musicxml::write_beamed(&score)
@@ -589,9 +667,13 @@ fn tied_to(reading: &Reading, length: Fraction) -> Option<Reading> {
             let tied = tied_out(voice);
             let events = values.iter().enumerate().map(|(i, &duration)| {
                 if i > 0 || tied.is_empty() {
-                    return ReadingEvent::Rest { duration };
+                    return ReadingEvent::Rest {
+                        duration,
+                        marks: Vec::new(),
+                    };
                 }
                 ReadingEvent::Notes {
+                    marks: Vec::new(),
                     duration,
                     pitches: tied.to_vec(),
                     tied: Vec::new(),
@@ -622,6 +704,7 @@ mod tests {
 
     fn note(position: i32, duration: (i64, i64), tied: bool) -> RawEvent {
         RawEvent {
+            marks: Vec::new(),
             kind: RawEventKind::Notes(vec![RawHead {
                 tied,
                 ..RawHead::plain(position)
@@ -659,6 +742,7 @@ mod tests {
             staves: vec![RawStaff { measures }],
         };
         RawPage {
+            heading: Default::default(),
             systems: vec![
                 staff(vec![
                     first,
@@ -721,6 +805,7 @@ mod tests {
             panic!("the first measure starts with a note");
         };
         let note = |num, den| ReadingEvent::Notes {
+            marks: Vec::new(),
             duration: Fraction { num, den },
             pitches: pitches.clone(),
             tied: Vec::new(),
@@ -756,6 +841,7 @@ mod tests {
         // A second voice resting through the bar.
         reading.voices.push(ReadingVoice {
             events: vec![ReadingEvent::Rest {
+                marks: Vec::new(),
                 duration: Fraction { num: 1, den: 1 },
             }],
             tuplets: Vec::new(),
@@ -797,6 +883,7 @@ mod tests {
         };
         assert!(!tied.is_empty());
         let half = |pitches| ReadingEvent::Notes {
+            marks: Vec::new(),
             duration: Fraction { num: 1, den: 2 },
             pitches,
             tied: Vec::new(),
@@ -836,6 +923,7 @@ mod tests {
         };
         let measures = vec![start, measure(held(true, None)), measure(held(false, None))];
         let session = Session::from_pages(&[RawPage {
+            heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![RawStaff { measures }],
             }],

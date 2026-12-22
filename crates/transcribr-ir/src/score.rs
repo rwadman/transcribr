@@ -1,6 +1,7 @@
 use thiserror::Error;
 
 use crate::attributes::{Key, Time};
+use crate::heading::Heading;
 use crate::measure::MeasureAttributes;
 use crate::part::Part;
 
@@ -23,6 +24,7 @@ pub enum ScoreError {
 #[derive(Clone, Debug)]
 pub struct Score {
     parts: Vec<Part>,
+    heading: Heading,
 }
 
 impl Score {
@@ -42,11 +44,24 @@ impl Score {
                 });
             }
         }
-        Ok(Score { parts })
+        Ok(Score {
+            parts,
+            heading: Heading::default(),
+        })
     }
 
     pub fn parts(&self) -> &[Part] {
         &self.parts
+    }
+
+    /// The titles and credits.
+    pub fn heading(&self) -> &Heading {
+        &self.heading
+    }
+
+    pub fn with_heading(mut self, heading: Heading) -> Score {
+        self.heading = heading;
+        self
     }
 
     /// The same score with part `index` (if there is one) on another

@@ -332,6 +332,7 @@ impl Structure {
                 }
                 RawPage {
                     systems: placed.into_iter().map(|(_, s)| s).collect(),
+                    heading: page.heading.clone(),
                 }
             })
             .collect()
@@ -460,6 +461,7 @@ impl Structure {
             }
         }
         let found = Structure::of(&[RawPage {
+            heading: Default::default(),
             systems: vec![read],
         }]);
         let Some(mut found) = found.systems.into_iter().next() else {
@@ -840,6 +842,7 @@ mod tests {
 
     fn quarter(x: u32) -> RawEvent {
         RawEvent {
+            marks: Vec::new(),
             kind: RawEventKind::Notes(vec![RawHead::plain(4)]),
             durations: vec![(Rational::QUARTER, 0.0)],
             tuplet: None,
@@ -872,6 +875,7 @@ mod tests {
             })
             .collect();
         vec![RawPage {
+            heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![RawStaff { measures }],
             }],

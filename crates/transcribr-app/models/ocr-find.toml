@@ -1,0 +1,5 @@
+# The model that finds the lines of titles and names on scans: PaddleOCR's
+# PP-OCRv5_mobile_det (Apache-2.0), as its makers publish it.
+# `cargo xtask model fetch` downloads it.
+url = "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_det_onnx/resolve/e6f4fa85f00e168c862bc462aebca69eef9b3d3d/inference.onnx"
+sha256 = "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d"

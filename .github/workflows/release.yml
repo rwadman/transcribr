@@ -127,6 +127,8 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           test -s "$app/Contents/Resources/detector.onnx"
           test -s "$app/Contents/Resources/text.onnx"
+          test -s "$app/Contents/Resources/ocr-find.onnx"
+          test -s "$app/Contents/Resources/ocr-read.onnx"
           if otool -L "$app/Contents/MacOS/transcribr-app" | tail -n +2 | grep -vE '^\s+(/System/|/usr/lib/)'; then
             echo "::error::the app uses libraries macOS doesn't have"; exit 1
           fi
@@ -220,6 +222,8 @@ jobs:
           folder=$(dirname "$(find /usr/lib -name detector.onnx)")
           test -s "$folder/detector.onnx"
           test -s "$folder/text.onnx"
+          test -s "$folder/ocr-find.onnx"
+          test -s "$folder/ocr-read.onnx"
           if ldd /usr/bin/transcribr-app | grep 'not found'; then exit 1; fi
           export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1  # containers have no user namespaces
           export DISPLAY=:9

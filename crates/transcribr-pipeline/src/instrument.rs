@@ -1,10 +1,9 @@
 //! Which instrument a part is for (PLAN.md M5, transposing instruments).
 //! The notes are read as written; a B♭ or E♭ part only sounds right once
-//! the MusicXML says how it transposes. There's no text recognition to
-//! read the instrument name off the page, but band parts are almost
-//! always named after it ("All of Me - Tenor Saxophone.pdf", "merlin
-//! barytonsax.pdf"), so it is guessed from the file name, in English or
-//! Swedish, or given with `--instrument`.
+//! the MusicXML says how it transposes. Band parts are almost always named
+//! after it ("All of Me - Tenor Saxophone.pdf", "merlin barytonsax.pdf"),
+//! so it is guessed from the file name, in English or Swedish, else from
+//! the part name printed on the page, or given with `--instrument`.
 
 use std::path::Path;
 
@@ -57,7 +56,11 @@ const INSTRUMENTS: &[(&str, Option<Transpose>, &[&str])] = &[
         &["trombone*", "trombon*", "bone", "tbn", "basun"],
     ),
     ("Soprano Saxophone", B_FLAT, &["soprano+sax*", "sopransax*"]),
-    ("Alto Saxophone", E_FLAT, &["alto", "altsax*", "alt+sax*"]),
+    (
+        "Alto Saxophone",
+        E_FLAT,
+        &["alto", "altosax*", "altsax*", "alt+sax*"],
+    ),
     (
         "Tenor Saxophone",
         shift(-1, -2, -1),
@@ -100,6 +103,7 @@ const INSTRUMENTS: &[(&str, Option<Transpose>, &[&str])] = &[
         &[
             "bass",
             "bas",
+            "basso",
             "kontrabas",
             "kontrabass",
             "elbas",
@@ -167,14 +171,16 @@ pub fn parse(text: &str) -> Option<Instrument> {
         .map(|&(name, transpose, _)| Instrument { name, transpose })
 }
 
-/// The instrument named by the input file's name, or else by the folder
-/// it's in.
-pub fn guess(input: &Path) -> Option<Instrument> {
+/// The instrument named by the input file's name, or else by the part's
+/// name on the page (`printed`), or by the folder the file is in.
+pub fn guess(input: &Path, printed: Option<&str>) -> Option<Instrument> {
     let stem = input.file_stem()?.to_string_lossy();
-    parse(&stem).or_else(|| {
-        let folder = input.parent()?.file_name()?.to_string_lossy();
-        parse(&folder)
-    })
+    parse(&stem)
+        .or_else(|| printed.and_then(parse))
+        .or_else(|| {
+            let folder = input.parent()?.file_name()?.to_string_lossy();
+            parse(&folder)
+        })
 }
 
 #[cfg(test)]
@@ -248,6 +254,12 @@ mod tests {
     #[test]
     fn the_folder_names_the_part_when_the_file_does_not() {
         let path = Path::new("/scores/merlin-alto-0dcbbf3b/input.pdf");
-        assert_eq!(guess(path).map(|i| i.name), Some("Alto Saxophone"));
+        let guessed = |printed| guess(path, printed).map(|i| i.name);
+        assert_eq!(guessed(None), Some("Alto Saxophone"));
+        assert_eq!(guessed(Some("Reed 2")), Some("Alto Saxophone"));
+        // What the page says is surer.
+        assert_eq!(guessed(Some("Trombone 1")), Some("Trombone"));
+        let named = Path::new("/scores/merlin-bas.pdf");
+        assert_eq!(guess(named, Some("Trombone")).map(|i| i.name), Some("Bass"));
     }
 }

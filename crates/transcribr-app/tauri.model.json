@@ -2,7 +2,9 @@
   "bundle": {
     "resources": {
       "models/detector.onnx": "detector.onnx",
-      "models/text.onnx": "text.onnx"
+      "models/text.onnx": "text.onnx",
+      "models/ocr-find.onnx": "ocr-find.onnx",
+      "models/ocr-read.onnx": "ocr-read.onnx"
     }
   }
 }

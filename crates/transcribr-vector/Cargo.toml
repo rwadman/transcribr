@@ -5,11 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+transcribr-ir = { path = "../transcribr-ir" }
 transcribr-omr = { path = "../transcribr-omr" }
 transcribr-sanitize = { path = "../transcribr-sanitize" }
 hayro = "0.8"
 kurbo = "0.13.1"
 
 [dev-dependencies]
-transcribr-ir = { path = "../transcribr-ir" }
 serde_json.workspace = true

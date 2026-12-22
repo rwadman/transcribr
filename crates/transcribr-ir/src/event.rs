@@ -1,4 +1,4 @@
-use crate::{Pitch, Rational, SpanId};
+use crate::{Mark, Pitch, Rational, SpanId};
 
 /// One notehead within a chord. Ties are spans: `tie_start`/`tie_stop`
 /// hold the id this notehead shares with the matching notehead in the
@@ -31,6 +31,8 @@ impl NoteHead {
 pub enum Event {
     Rest {
         duration: Rational,
+        /// Only those that can be [at a rest](Mark::at_rest).
+        marks: Vec<Mark>,
     },
     Chord {
         notes: Vec<NoteHead>,
@@ -45,12 +47,17 @@ pub enum Event {
         /// derived from position in that run, not stored here, so there
         /// is no "begin without end" to misplace.
         beam_id: Option<SpanId>,
+        /// How it is played, each mark once.
+        marks: Vec<Mark>,
     },
 }
 
 impl Event {
     pub fn rest(duration: Rational) -> Self {
-        Event::Rest { duration }
+        Event::Rest {
+            duration,
+            marks: Vec::new(),
+        }
     }
 
     pub fn chord(notes: Vec<NoteHead>, duration: Rational) -> Self {
@@ -62,6 +69,7 @@ impl Event {
             tuplet_start: None,
             tuplet_stop: None,
             beam_id: None,
+            marks: Vec::new(),
         }
     }
 
@@ -69,9 +77,30 @@ impl Event {
         Event::chord(vec![NoteHead::new(pitch)], duration)
     }
 
+    /// The same with `marks`: in order, each once, and at a rest only
+    /// those that can be there.
+    pub fn with_marks(mut self, mut new: Vec<Mark>) -> Self {
+        new.sort();
+        new.dedup();
+        match &mut self {
+            Event::Rest { marks, .. } => {
+                new.retain(|m| m.at_rest());
+                *marks = new;
+            }
+            Event::Chord { marks, .. } => *marks = new,
+        }
+        self
+    }
+
+    pub fn marks(&self) -> &[Mark] {
+        match self {
+            Event::Rest { marks, .. } | Event::Chord { marks, .. } => marks,
+        }
+    }
+
     pub fn duration(&self) -> Rational {
         match self {
-            Event::Rest { duration } => *duration,
+            Event::Rest { duration, .. } => *duration,
             Event::Chord { duration, .. } => *duration,
         }
     }

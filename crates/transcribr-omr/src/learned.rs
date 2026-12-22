@@ -6,7 +6,9 @@
 //! still measured on the ink, where they connect.
 
 use image::GrayImage;
+use transcribr_ir::Mark;
 
+use crate::events::PrintedMark;
 use crate::layout::Barline;
 use crate::notes::{self, Head, HeadKind, Stem};
 use crate::rests::{Rest, RestKind};
@@ -372,6 +374,30 @@ pub fn with_tuplet_marks(
     }
     marks.sort_by(|a, b| a.0.total_cmp(&b.0));
     marks
+}
+
+/// The articulations and fermatas among `found` (one staff's symbols)
+/// between columns `x0` and `x1`.
+pub fn note_marks(found: &[&Found], x0: u32, x1: u32) -> Vec<PrintedMark> {
+    found
+        .iter()
+        .filter(|f| f.x() >= x0 as f64 && f.x() <= x1 as f64)
+        .filter_map(|f| {
+            let mark = match f.class.as_str() {
+                "staccato" => Mark::Staccato,
+                "tenuto" => Mark::Tenuto,
+                "accent" => Mark::Accent,
+                "marcato" => Mark::Marcato,
+                "fermata" => Mark::Fermata,
+                _ => return None,
+            };
+            Some(PrintedMark {
+                mark,
+                x: f.x(),
+                y: f.y(),
+            })
+        })
+        .collect()
 }
 
 /// The rests among `found` (one staff's symbols) between columns `x0`

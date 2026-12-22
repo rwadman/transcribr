@@ -3,7 +3,7 @@
 //! the same rules hold at any resolution.
 
 use image::{GrayImage, Luma};
-use transcribr_ir::BarStyle;
+use transcribr_ir::{BarStyle, Heading};
 use transcribr_sanitize::{
     past, Bounds, RawChord, RawMarking, RawMarkingKind, RawMeasure, RawPage, RawStaff,
     RawStructure, RawSystem,
@@ -11,7 +11,7 @@ use transcribr_sanitize::{
 
 use crate::accidentals::attach_accidentals;
 use crate::digits::DigitTemplates;
-use crate::events::staff_events_at;
+use crate::events::{staff_events_at, PrintedMark};
 use crate::form;
 use crate::learned::{self, Found};
 use crate::markings;
@@ -77,6 +77,9 @@ pub struct MeasureBox {
     /// Where a tuplet number is printed in this measure (x and y center)
     /// and which, one list per staff of the system.
     pub tuplet_marks: Vec<Vec<(f64, f64, u8)>>,
+    /// Articulations, ornaments, slides and the like, one list per staff
+    /// of the system.
+    pub note_marks: Vec<Vec<PrintedMark>>,
     /// Per staff, how many measures before this one a repeat sign
     /// (simile) here says to play again; 0 for none.
     pub repeats: Vec<u8>,
@@ -102,6 +105,7 @@ impl MeasureBox {
             heads: Vec::new(),
             rests: Vec::new(),
             tuplet_marks: Vec::new(),
+            note_marks: Vec::new(),
             repeats: Vec::new(),
             chords: Vec::new(),
             structure: RawStructure::default(),
@@ -129,6 +133,12 @@ pub struct PageLayout {
     /// How many parts the whole document has, where
     /// [`SystemLayout::parts`] is known.
     pub part_count: Option<usize>,
+    /// The lines of text over its first staff, where they're known from
+    /// the PDF.
+    pub header: Vec<text::HeaderLine>,
+    /// What they, or those read on the scan, say: the titles, credits and
+    /// part name.
+    pub heading: Heading,
 }
 
 /// How close to the end of a bar the middle of a rehearsal mark is, in
@@ -205,6 +215,7 @@ impl PageLayout {
                                             heads,
                                             rests,
                                             marks,
+                                            m.note_marks.get(k).map_or(&[][..], |v| v.as_slice()),
                                             staff.staff_space,
                                             staff.line_ys[2],
                                         )
@@ -273,7 +284,10 @@ impl PageLayout {
                 RawSystem { staves }
             })
             .collect();
-        RawPage { systems }
+        RawPage {
+            systems,
+            heading: self.heading.clone(),
+        }
     }
 }
 
@@ -365,6 +379,7 @@ fn in_parts(staves: Vec<RawStaff>, parts: &[usize], count: usize) -> Vec<RawStaf
                     .map(|m| RawMeasure {
                         multi_rest: m.multi_rest,
                         events: vec![transcribr_sanitize::RawEvent {
+                            marks: Vec::new(),
                             kind: transcribr_sanitize::RawEventKind::MeasureRest,
                             durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
                             voice: None,
@@ -391,10 +406,27 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
     let staves = detect_staves(binary);
     let without_lines = remove_staff_lines(binary, &staves);
 
+    // Where the lines on the page mostly start and end: first as far as
+    // they are unbroken, then as far as they can be followed from there.
+    let usual_of = |extent: &dyn Fn(&Staff) -> (u32, u32)| {
+        let (mut starts, mut ends): (Vec<u32>, Vec<u32>) = staves.iter().map(extent).unzip();
+        let whole = (0, binary.width().saturating_sub(1));
+        (
+            middle(&mut starts).unwrap_or(whole.0),
+            middle(&mut ends).unwrap_or(whole.1),
+        )
+    };
+    let unbroken = usual_of(&|s| staff_extent(binary, s));
+    let usual = usual_of(&|s| {
+        let layout = on_staff(binary, s.clone(), unbroken);
+        (layout.left, layout.right)
+    });
     let staves: Vec<StaffLayout> = staves
         .into_iter()
         .map(|staff| {
-            let (left, right) = staff_extent(binary, &staff);
+            let StaffLayout {
+                staff, left, right, ..
+            } = on_staff(binary, staff, usual);
             let mut barlines = find_barlines(&without_lines, &staff, left, right);
             if let Some(found) = found {
                 barlines = learned::with_barlines(barlines, &staff, found, left, right);
@@ -439,6 +471,8 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
         staves,
         systems,
         part_count: None,
+        header: Vec::new(),
+        heading: Heading::default(),
     };
     page.carry_marks_to_next_line();
     page
@@ -460,7 +494,10 @@ pub fn given_staff(binary: &GrayImage, (top, bottom): (u32, u32), x0: u32, x1: u
     let (top, bottom) = (top as f64, bottom as f64);
     let fitted = fit_staff(binary, top, bottom, x0, x1);
     let (left, right) = match &fitted {
-        Some(staff) => staff_extent(binary, staff),
+        Some(staff) => {
+            let layout = on_staff(binary, staff.clone(), (x0, x1));
+            (layout.left, layout.right)
+        }
         None => (x0, x1),
     };
     let staff = fitted.unwrap_or_else(|| {
@@ -479,9 +516,13 @@ pub fn given_staff(binary: &GrayImage, (top, bottom): (u32, u32), x0: u32, x1: u
     }
 }
 
-/// `staff`, found on the page, with where its lines start and end.
-pub fn on_staff(binary: &GrayImage, staff: Staff) -> StaffLayout {
+/// `staff`, found on the page, with where its lines start and end. A line
+/// is seldom shorter than the others, so between the columns `usual` faint
+/// or broken staff lines are enough to go on.
+pub fn on_staff(binary: &GrayImage, staff: Staff, usual: (u32, u32)) -> StaffLayout {
     let (left, right) = staff_extent(binary, &staff);
+    let left = follow_lines(binary, &staff, left, -1, usual);
+    let right = follow_lines(binary, &staff, right, 1, usual);
     StaffLayout {
         staff,
         left,
@@ -543,6 +584,8 @@ pub fn read_given(
         staves,
         systems: vec![system],
         part_count: None,
+        header: Vec::new(),
+        heading: Heading::default(),
     };
     page.to_raw_page().systems.remove(0)
 }
@@ -583,6 +626,9 @@ pub fn find_bars(
     }
     let templates = SignatureTemplates::builtin();
     let mut system = build_system(&staves, (0..count).collect(), own.as_deref());
+    if let Some(own) = &own {
+        close_last_bar(&mut system, &staves, own);
+    }
     detect_multi_rests(
         binary,
         &clean,
@@ -614,8 +660,38 @@ pub fn find_bars(
         staves,
         systems,
         part_count: None,
+        header: Vec::new(),
+        heading: Heading::default(),
     };
     page.to_raw_page().systems.remove(0)
+}
+
+/// Adds the bar after the last barline found, if there are notes or rests
+/// among `symbols` in it: a courtesy signature has none, so the barline at
+/// the end of the line was missed.
+fn close_last_bar(system: &mut SystemLayout, staves: &[StaffLayout], symbols: &[Found]) {
+    let own = || system.staves.iter().map(|&i| &staves[i]);
+    let Some(last) = system.measures.last() else {
+        return;
+    };
+    let barlines = own().flat_map(|s| &s.barlines);
+    let closing: Vec<&Barline> = barlines.filter(|b| b.x1 >= last.x1).collect();
+    let start = closing.iter().map(|b| b.x1).max().unwrap_or(last.x1);
+    let right = own().map(|s| s.right).min().unwrap_or(0);
+    let music = symbols.iter().any(|f| {
+        (f.class.starts_with("notehead") || f.class.starts_with("rest"))
+            && f.x() > start as f64
+            && f.x() < right as f64
+            && own().any(|s| {
+                let sp = s.staff.staff_space;
+                f.y() > s.staff.top() - sp && f.y() < s.staff.bottom() + sp
+            })
+    });
+    if music {
+        let mut bar = MeasureBox::empty(start, right, true);
+        bar.structure.repeat_start = closing.iter().any(|b| b.repeat_start);
+        system.measures.push(bar);
+    }
 }
 
 /// The dynamics, hairpins and text among `found` around each of `staves`,
@@ -849,6 +925,11 @@ fn read_music_learned(
                 learned::with_tuplet_marks(read, staff, found, from, measure.x1)
             })
             .collect();
+        measure.note_marks = ranges
+            .iter()
+            .zip(&per_staff)
+            .map(|(&(_, from), found)| learned::note_marks(found, from, measure.x1))
+            .collect();
         measure.repeats = vec![0; count];
     }
     // A sign repeating one bar fills its bar; one repeating n bars sits
@@ -1050,6 +1131,82 @@ fn staff_extent(binary: &GrayImage, staff: &Staff) -> (u32, u32) {
         close(run, &mut best);
     }
     best.unwrap_or((0, binary.width().saturating_sub(1)))
+}
+
+/// The middle one of `of` in order, if there are any.
+pub fn middle(of: &mut [u32]) -> Option<u32> {
+    of.sort_unstable();
+    of.get(of.len() / 2).copied()
+}
+
+/// Where the lines of `staff` end, going on from column `from` to the left
+/// (`dir` -1) or right (1): they are followed up or down where the staff
+/// slopes, and over gaps of up to two spaces. Between the columns `usual`,
+/// less ink will do, and gaps can be up to four spaces (something whited
+/// out): a coda is set further apart.
+fn follow_lines(binary: &GrayImage, staff: &Staff, from: u32, dir: i64, usual: (u32, u32)) -> u32 {
+    /// How far the lines may drift from one step to the next, in pixels.
+    const DRIFT: i64 = 2;
+    let step = staff.staff_space.round().max(2.0) as i64;
+    let bands: Vec<(i64, i64)> = (0..5).map(|line| line_band(staff, line)).collect();
+    let on_line = |x: i64, (y0, y1): (i64, i64), shift: i64| {
+        // A line by itself, not something across it: a brace or a name
+        // before the staff is no part of it.
+        (y0 + shift..=y1 + shift).any(|y| is_ink(binary, x, y))
+            && !is_ink(binary, x, y0 + shift - 1)
+            && !is_ink(binary, x, y1 + shift + 1)
+    };
+    let width = binary.width() as i64;
+    let (mut end, mut shift) = (from as i64, 0);
+    let mut x = end + dir;
+    while (0..width).contains(&x) {
+        let expected = (usual.0 as i64..=usual.1 as i64).contains(&x);
+        let (lines, share, gap) = if expected { (3, 0.3, 4) } else { (4, 0.6, 2) };
+        if (x - end).abs() > gap * step {
+            break;
+        }
+        let columns: Vec<i64> = (0..step)
+            .map(|i| x + dir * i)
+            .filter(|x| (0..width).contains(x))
+            .collect();
+        let enough = (share * step as f64).ceil() as usize;
+        // Ink between the lines as well is no staff: the dark edge of a scan.
+        let between = columns.iter().flat_map(|&x| {
+            let ys = staff.line_ys.windows(2);
+            ys.map(move |y| (x, ((y[0] + y[1]) / 2.0) as i64 + shift))
+        });
+        let dark = between.filter(|&(x, y)| is_ink(binary, x, y)).count();
+        if dark > 2 * columns.len() {
+            x += dir * step;
+            continue;
+        }
+        // The most ink on the lines, moved as little as possible.
+        let best = (-DRIFT..=DRIFT)
+            .map(|drift| {
+                let inked = bands.iter().map(|&band| {
+                    let on = |x: &&i64| on_line(**x, band, shift + drift);
+                    columns.iter().filter(on).count()
+                });
+                let inked: Vec<usize> = inked.collect();
+                let seen = inked.iter().filter(|&&n| n >= enough).count();
+                (seen, inked.iter().sum::<usize>(), -drift.abs(), drift)
+            })
+            .max();
+        if let Some((seen, _, _, drift)) = best {
+            if seen >= lines {
+                shift += drift;
+                // Where all but the longest few of them stop.
+                let mut ends: Vec<usize> = bands
+                    .iter()
+                    .filter_map(|&band| columns.iter().rposition(|&x| on_line(x, band, shift)))
+                    .collect();
+                ends.sort_unstable_by(|a, b| b.cmp(a));
+                end = ends.get(lines - 1).map_or(end, |&i| columns[i]);
+            }
+        }
+        x += dir * step;
+    }
+    end as u32
 }
 
 /// Barlines are vertical strokes covering the whole staff height, thin
@@ -1893,6 +2050,72 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_sloping_or_faint_staff_is_followed_to_its_end() {
+        // The top line of a staff from x 20 to 900, going up to the right.
+        let top = |x: u32| 60 - x / 60;
+        let draw = |gap: std::ops::Range<u32>, faint: std::ops::Range<u32>| {
+            let mut page = Page::new(1000, 160);
+            for x in (20..=900).filter(|x| !gap.contains(x)) {
+                for line in 0..5 {
+                    if !faint.contains(&x) || (x + 3 * line) % 5 < 2 {
+                        let y = top(x) + line * SPACE;
+                        page.fill(x, y, x, y + 1);
+                    }
+                }
+            }
+            page.image
+        };
+        let y = top(200) as f64 + 0.5;
+        let staff = Staff {
+            line_ys: [0.0, 1.0, 2.0, 3.0, 4.0].map(|i| y + i * SPACE as f64),
+            staff_space: SPACE as f64,
+            line_thickness: 2.0,
+        };
+        let ends = |image: &GrayImage, usual| {
+            let layout = on_staff(image, staff.clone(), usual);
+            (layout.left, layout.right)
+        };
+        let whole = draw(0..0, 0..0);
+        assert!(staff_extent(&whole, &staff).1 < 600);
+        for usual in [(20, 900), (0, 999), (300, 400)] {
+            // Past where it is expected, a last bit under a space long
+            // may be left out.
+            let (left, right) = ends(&whole, usual);
+            assert!((20..32).contains(&left), "{left}");
+            assert!((889..=900).contains(&right), "{right}");
+        }
+        // A hole in it, and faint from there on.
+        let (left, right) = ends(&draw(500..540, 600..901), (20, 900));
+        assert!(left == 20 && (890..=900).contains(&right), "{right}");
+        // Close to the dark edge of the scan.
+        let mut edge = Page {
+            image: draw(0..0, 0..0),
+        };
+        edge.fill(915, 0, 999, 159);
+        let (_, right) = ends(&edge.image, (20, 999));
+        assert!((889..=900).contains(&right), "{right}");
+        // It ends early, with something else set apart on the same height.
+        assert_eq!(ends(&draw(500..565, 0..0), (20, 900)), (20, 499));
+    }
+
+    #[test]
+    fn notes_after_the_last_barline_are_a_bar() {
+        let mut page = Page::new(440, 100);
+        let bottom = page.staff(20);
+        for x in [180, 330] {
+            page.barline(x, 20, bottom);
+        }
+        let staff = detect_staves(&page.image).remove(0);
+        let bars = |found: &[Found]| {
+            let staves = vec![on_staff(&page.image, staff.clone(), (20, 420))];
+            let system = find_bars(&page.image, staves, 1, Some(found));
+            system.staves[0].measures.len()
+        };
+        assert_eq!(bars(&[head(100.0, 45.0)]), 2);
+        assert_eq!(bars(&[head(100.0, 45.0), head(380.0, 45.0)]), 3);
     }
 
     #[test]

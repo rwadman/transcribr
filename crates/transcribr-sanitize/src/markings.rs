@@ -580,6 +580,7 @@ mod tests {
                 }),
                 events: (0..4)
                     .map(|j| RawEvent {
+                        marks: Vec::new(),
                         kind: RawEventKind::Notes(vec![RawHead::plain(j)]),
                         durations: vec![(Rational::QUARTER, 0.0)],
                         voice: None,
@@ -592,6 +593,7 @@ mod tests {
             })
             .collect();
         vec![RawPage {
+            heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![RawStaff { measures }],
             }],
