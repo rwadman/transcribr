@@ -491,7 +491,19 @@ const mouse = (target, type, x, y) =>
     // One out of view is scrolled to for as long.
     const pages = $('#pages');
     pages.style.scrollBehavior = 'auto';
+    // Selecting the bar may still be scrolling the page. A jump during that
+    // ends a little off from where it first says it is.
+    const still = async () => {
+      let [at, since] = [pages.scrollTop, 0];
+      await until(() => {
+        since = pages.scrollTop === at ? since + 1 : 0;
+        at = pages.scrollTop;
+        return since > 5;
+      });
+    };
+    await still();
     pages.scrollTo({ top: pages.scrollHeight, behavior: 'instant' });
+    await still();
     const scrolled = pages.scrollTop;
     const inView = () => {
       const [box, view] = [$('.box[data-key="0/2"]'), pages].map((e) => e.getBoundingClientRect());
