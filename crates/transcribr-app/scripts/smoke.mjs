@@ -562,11 +562,12 @@ const mouse = (target, type, x, y) =>
         ].map(Math.abs));
       });
       check(drawn.length === 7 && Math.max(...off) < 1.5, 'rendered: bars on the scanned ones, off by ' + off.map((o) => o.toFixed(1)));
-      // Verovio leaves out falls and scoops: they are drawn at their note.
+      // Verovio leaves out falls and scoops: they are drawn at their note,
+      // in every other bar.
       const place = (el) => el.getBoundingClientRect();
       const slid = drawn.map((g) => ['.slide.scoop', '.accid use', '.notehead use', '.slide.falloff']
         .map((sel) => g.querySelector('.note:has(.slide) ' + sel))).filter((els) => els.every(Boolean));
-      check(slid.length === 6 && slid.every(([scoop, sharp, head, fall]) => place(scoop).right <= place(sharp).left + 1
+      check(slid.length === 3 && slid.every(([scoop, sharp, head, fall]) => place(scoop).right <= place(sharp).left + 1
         && place(fall).left >= place(head).right - 1), 'rendered: a scoop before the accidental, a fall after the note: ' + slid.length);
       check(drawn.filter((g) => g.querySelector('.clef use')).length === 2, 'rendered: a clef at the start of each line only');
       // The page's staff goes on to the left of bar 5, as before an
