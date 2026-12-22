@@ -2,7 +2,6 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "transcribr",
   "mainBinaryName": "transcribr-app",
-  "version": "0.1.0",
   "identifier": "com.transcribr.desktop",
   "build": {
     "frontendDist": "dist",
@@ -41,6 +40,10 @@
       "../../LICENSE": "LICENSE",
       "../../NOTICE.md": "NOTICE.md",
       "../../licenses/": "licenses/"
+    },
+    "macOS": {
+      "minimumSystemVersion": "13.4",
+      "signingIdentity": "-"
     },
     "windows": {
       "bundleVCRuntime": true
