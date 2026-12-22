@@ -39,6 +39,13 @@ listed in the bar it starts in and can end in a later one; where two would
 overlap, the later one cuts the earlier one short. What you've set stays
 when the bars are read again, unless the bar itself moves.
 
+Writing a bar takes MuseScore's keys: 2–7 for note values, W and Q to
+double and halve (with ⇧, to the next value, dotted ones among them),
+⌘2–⌘9 for tuplets ("Tuplet…" takes other ratios), A–G for pitches,
+arrows to move them. A bar that comes out short is filled up with rests.
+In the Bars step, "+ Missed line" and a click adds a line like the ones
+around it; a dragged box adds one of its own size.
+
 The app is its own Cargo workspace, so the library crates' CI doesn't
 need a webview. It builds into the main `target/` directory, where
 `transcribr --review sheet.pdf` finds it next to the CLI.

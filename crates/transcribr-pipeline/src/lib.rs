@@ -453,7 +453,7 @@ fn snippet(session: &Session, part: usize, measure: usize, reading: &Reading) ->
             instrument: None,
         }
         .score();
-        transcribr_musicxml::write_verified(&score)
+        transcribr_musicxml::write_beamed(&score)
     };
 
     // The measures before, as far back as ties lead on into this one.

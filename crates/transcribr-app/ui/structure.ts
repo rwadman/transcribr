@@ -281,16 +281,49 @@ export function stretched(line: SystemBars, top: number, bottom: number): [numbe
   return line.staves.map(([a, b]): [number, number] => [at(a), at(b)]);
 }
 
-/// Draws in a line recognition missed: one bar over columns `x0..x1`,
-/// its staves dividing `y0..y1` evenly (as many as the other lines have),
-/// placed in reading order. Returns its index.
-export function addLine(s: Structure, page: number, x0: number, x1: number, y0: number, y1: number): number {
+/// Staves dividing `y0..y1` evenly, as many as the other lines have.
+export function evenStaves(s: Structure, y0: number, y1: number): [number, number][] {
   const count = Math.max(1, ...s.systems.filter((l) => !l.added).map((l) => l.staves.length));
   const height = (y1 - y0) / count;
-  const staves = Array.from({ length: count }, (_, k): [number, number] => [
+  return Array.from({ length: count }, (_, k): [number, number] => [
     Math.round(y0 + k * height),
     Math.round(y0 + (k + 1) * height) - 1,
   ]);
+}
+
+const top = (l: SystemBars) => l.staves[0][0];
+const bottom = (l: SystemBars) => l.staves[l.staves.length - 1][1];
+
+/// Where a line missed around row `y` of a page likely is, going by the
+/// lines above and below it: the columns of the longer one, and the
+/// staves of the nearer one with their middle at `y`. On a page with no
+/// lines, by the nearest page that has some; `null` if there are none.
+export function linePlaced(s: Structure, page: number, y: number) {
+  const all = s.systems.filter((l) => l.bars.length > 0);
+  const pages = [...new Set(all.map((l) => l.page))].sort((a, b) => Math.abs(a - page) - Math.abs(b - page));
+  if (pages.length === 0) return null;
+  const middle = (l: SystemBars) => (top(l) + bottom(l)) / 2;
+  const there = all.filter((l) => l.page === pages[0]);
+  const near = pages[0] === page ? there.sort((a, b) => Math.abs(middle(a) - y) - Math.abs(middle(b) - y)) : there;
+  const above = near.find((l) => middle(l) <= y);
+  const below = near.find((l) => middle(l) > y);
+  const neighbours = pages[0] === page ? [above, below].filter((l): l is SystemBars => !!l) : near;
+  const columns = neighbours.map((l) => ({ x0: l.bars[0].x0, x1: l.bars[l.bars.length - 1].x1 }));
+  const longest = columns.reduce((a, b) => (b.x1 - b.x0 > a.x1 - a.x0 ? b : a));
+  const by = Math.round(y - middle(near[0]));
+  return { ...longest, staves: near[0].staves.map(([a, b]): [number, number] => [a + by, b + by]) };
+}
+
+/// Whether `staves` lie over a line that is there already.
+export function overlapping(s: Structure, page: number, staves: [number, number][]): boolean {
+  const [y0, y1] = [staves[0][0], staves[staves.length - 1][1]];
+  return s.systems.some((l) => l.page === page && l.bars.length > 0 && top(l) <= y1 && bottom(l) >= y0);
+}
+
+/// Draws in a line recognition missed: one bar over columns `x0..x1` of
+/// `staves`, placed in reading order. Returns its index.
+export function addLine(s: Structure, page: number, x0: number, x1: number, staves: [number, number][]): number {
+  const y0 = staves[0][0];
   const line: SystemBars = {
     page,
     system: 0,

@@ -44,6 +44,9 @@ import {
 } from "./parts.js";
 import {
   addLine,
+  evenStaves,
+  overlapping,
+  linePlaced,
   Bar,
   BarKey,
   BARLINES,
@@ -210,7 +213,7 @@ let bars: Structure = { systems: [] };
 let currentBar: BarKey | null = null;
 /// Waiting for a click where a new barline goes in the current bar.
 let splitting = false;
-/// Waiting for a box to be dragged over a missed line.
+/// Waiting for a click on a missed line, or a box dragged over it.
 let drawing = false;
 /// The bars that look like the current one, highlighted on the page.
 let lookalikesOfCurrent: number[] = [];
@@ -819,10 +822,18 @@ function showMeasure(key: Key | null) {
   showReadings(key);
 }
 
+/// A measure's readings in the order they're listed and numbered: one
+/// written by hand first, then as recognition ranks them.
+function listed(m: Measure): number[] {
+  const all = m.readings.map((_, i) => i);
+  return [...all.filter((i) => m.readings[i].by_hand), ...all.filter((i) => !m.readings[i].by_hand)];
+}
+
 function showReadings(key: Key) {
   const m = measureAt(key);
   $("readings").replaceChildren(
-    ...m.readings.map((r, ri) => {
+    ...listed(m).map((ri, place) => {
+      const r = m.readings[ri];
       const picked = m.reviewed && m.chosen === ri;
       const empty = r.voices.length === 0;
       const hint = r.by_hand
@@ -831,7 +842,7 @@ function showReadings(key: Key) {
       const label = el(
         "div",
         { className: "reading-label" },
-        el("span", { className: "key" }, empty && !r.by_hand ? "0" : String(ri + 1)),
+        el("span", { className: "key" }, empty && !r.by_hand ? "0" : String(place + 1)),
         el("span", { className: "hint" }, hint),
       );
       if (picked) label.append(el("span", { className: "tick" }, "✓ Picked"));
@@ -1420,7 +1431,15 @@ async function readInto(structure: Structure) {
     doc!.session.parts.flatMap((p) => p.measures.filter((m) => m.marked_by_hand).map((m) => JSON.stringify(m.location)));
   const before = checked();
   const markedBefore = markedAt();
-  takeOpened(await invoke<Opened>("set_structure", { structure }));
+  // Changed bars are read from the page again, which takes a moment:
+  // nothing can be changed meanwhile.
+  $("rereading-detail").textContent = "";
+  $("rereading").hidden = false;
+  try {
+    takeOpened(await invoke<Opened>("set_structure", { structure }));
+  } finally {
+    $("rereading").hidden = true;
+  }
   markChanged();
   const lost = before - checked();
   const markedNow = markedAt();
@@ -1484,7 +1503,78 @@ function setDrawing(on: boolean) {
   $("pages").querySelector(".split-guide")?.remove();
 }
 
-/// Draws a box over a missed line: it becomes a line of one bar.
+/// How dark a page is on average along each row from `y0` to `y1`,
+/// between columns `x0` and `x1`: 0 to 1.
+function darkness(page: number, x0: number, x1: number, y0: number, y1: number): number[] {
+  const [width, height] = [Math.max(1, x1 - x0), Math.max(1, y1 - y0)];
+  const canvas = el("canvas", { width, height });
+  const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+  // White beyond the page's edges.
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(pageImages[page], -x0, -y0);
+  const { data } = ctx.getImageData(0, 0, width, height);
+  return Array.from({ length: height }, (_, y) => {
+    let light = 0;
+    for (let x = 0; x < width; x++) light += data[4 * (y * width + x)];
+    return 1 - light / width / 255;
+  });
+}
+
+/// `staves` moved up or down, by a staff's height at most, to where the
+/// page has staff lines at their places and none between; as they are if
+/// it has none there.
+function onStaffLines(page: number, x0: number, x1: number, staves: [number, number][]): [number, number][] {
+  const reach = staves[0][1] - staves[0][0];
+  const top = staves[0][0] - reach - 2;
+  const rows = darkness(page, x0, x1, top, staves[staves.length - 1][1] + reach + 3);
+  // The darkest of three rows, the page may not be quite level, though
+  // the middle one is best.
+  const at = (y: number) => {
+    const [above, middle, below] = [-1, 0, 1].map((d) => rows[Math.round(y) - top + d] ?? 0);
+    return Math.max(above, middle, below) + 0.1 * middle;
+  };
+  let best = { score: 0.15, by: 0 };
+  for (let by = -reach; by <= reach; by++) {
+    const contrasts = staves.flatMap(([a, b]) => {
+      const space = (b - a) / 4;
+      const line = [0, 1, 2, 3, 4].map((k) => at(a + by + k * space));
+      const gap = [0, 1, 2, 3].map((k) => rows[Math.round(a + by + (k + 0.5) * space) - top] ?? 0);
+      return Math.min(...line) - gap.reduce((m, g) => m + g, 0) / 4;
+    });
+    const score = Math.min(...contrasts);
+    if (score > best.score) best = { score, by };
+  }
+  return staves.map(([a, b]) => [a + best.by, b + best.by]);
+}
+
+/// Adds the line missed at a click: as wide and as tall as the lines
+/// around it, on the staff lines there.
+function placeLine(page: number, y: number) {
+  const like = linePlaced(bars, page, y);
+  if (!like) {
+    toast("There's no other line to go by: drag a box over this one.");
+    return;
+  }
+  const size = doc!.pages[page];
+  const [x0, x1] = [Math.min(like.x0, size.width - 3), Math.min(like.x1, size.width - 1)];
+  const staves = onStaffLines(page, x0, x1, like.staves);
+  if (staves[0][0] < 0 || staves[staves.length - 1][1] >= size.height || overlapping(bars, page, staves)) {
+    toast("There's no room for a line there: click in the middle of the missed one, or drag a box over it.");
+    return;
+  }
+  takeLine(addLine(bars, page, x0, x1, staves));
+}
+
+function takeLine(line: number) {
+  setDrawing(false);
+  currentBar = [line, 0];
+  changed();
+  selectBar([line, 0]);
+}
+
+/// Adds a missed line where the page is clicked, or where a box is drawn
+/// over it: it becomes a line of one bar.
 function drawLine(e: MouseEvent) {
   const pageEl = (e.target as HTMLElement).closest<HTMLElement>(".page");
   if (!drawing || !pageEl || e.button !== 0) return;
@@ -1516,13 +1606,9 @@ function drawLine(e: MouseEvent) {
     document.removeEventListener("mouseup", up);
     box.remove();
     const { x0, x1, y0, y1 } = place();
-    // Too small to be a line: a stray click.
-    if (x1 - x0 < 20 || y1 - y0 < 10) return;
-    setDrawing(false);
-    const line = addLine(bars, page, x0, x1, y0, y1);
-    currentBar = [line, 0];
-    changed();
-    selectBar([line, 0]);
+    if (x1 - x0 < 20 && y1 - y0 < 10) placeLine(page, start.y);
+    // Else too thin to be a line.
+    else if (x1 - x0 >= 20 && y1 - y0 >= 10) takeLine(addLine(bars, page, x0, x1, evenStaves(bars, y0, y1)));
   };
   document.addEventListener("mousemove", move);
   document.addEventListener("mouseup", up);
@@ -2078,33 +2164,44 @@ function renderEditor() {
   $("t-rest").classList.toggle("on", !!note?.rest);
   $("t-tie").classList.toggle("on", !!note?.tied.length);
   ($("t-tie") as HTMLButtonElement).disabled = !note || note.rest;
-  $("t-triplet").classList.toggle("on", note?.tuplet != null);
-  ($("t-triplet") as HTMLButtonElement).disabled = !note;
+  const { actual, normal } = note ? d.ratio(note) : { actual: 1, normal: 1 };
+  const inTuplet = note?.tuplet != null;
+  $("t-triplet").classList.toggle("on", inTuplet && actual === 3 && normal === 2);
+  $("t-tuplet").classList.toggle("on", inTuplet && !(actual === 3 && normal === 2));
+  $("t-tuplet").textContent = inTuplet ? `Tuplet ${actual}:${normal}` : "Tuplet…";
   ($("t-remove") as HTMLButtonElement).disabled = d.notes.length === 1;
   checkDraft();
 }
 
 let drawn = 0;
-/// Whether the draft adds up, and the notation if it does. Answers to
-/// earlier drafts that arrive late are dropped.
+/// Whether the draft adds up, and its notation: if it's short, with the
+/// rests that using it will fill it up with. Answers to earlier drafts
+/// that arrive late are dropped.
 async function checkDraft() {
   const ticket = ++drawn;
   const [part, measure] = current!;
   const fit = $("fit");
   const music = $("draft-notation");
   const use = $<HTMLButtonElement>("edit-use");
+  const [reading, padded, voices] = [draft!.reading(), draft!.padded(), draft!.voices.length];
+  const ask = (r: Reading) => invoke<Snippet>("draft_musicxml", { part, measure, reading: r });
   try {
-    const snippet = await invoke<Snippet>("draft_musicxml", { part, measure, reading: draft!.reading() });
+    let short: ReadingError | null = null;
+    const snippet = await ask(reading).catch((e) => {
+      if (e?.kind !== "short" || !padded) throw e;
+      short = e as ReadingError;
+      return ask(padded);
+    });
     const svg = await renderSnippet(snippet);
     if (ticket !== drawn) return;
-    fit.textContent = "Adds up ✓";
-    fit.className = "fit ok";
+    fit.textContent = short ? `${describe(short, voices)}: rests will fill it` : "Adds up ✓";
+    fit.className = `fit ${short ? "off" : "ok"}`;
     music.innerHTML = svg;
     music.classList.remove("stale");
     use.disabled = false;
   } catch (e) {
     if (ticket !== drawn) return;
-    fit.textContent = typeof e === "string" ? e : describe(e as ReadingError, draft!.voices.length);
+    fit.textContent = typeof e === "string" ? e : describe(e as ReadingError, voices);
     fit.className = "fit off";
     music.classList.add("stale");
     use.disabled = true;
@@ -2124,15 +2221,17 @@ async function useDraft() {
   if (!draft || !current) return;
   const key = current;
   const [part, measure] = key;
+  // A bar that isn't full is filled up with rests.
+  const reading = draft.padded() ?? draft.reading();
   let edited: Edited;
   try {
-    edited = await invoke<Edited>("edit", { part, measure, reading: draft.reading() });
+    edited = await invoke<Edited>("edit", { part, measure, reading });
   } catch (e) {
     toast(`Couldn't use that bar: ${typeof e === "string" ? e : describe(e as ReadingError, draft.voices.length)}`);
     return;
   }
   const m = measureAt(key);
-  m.readings[edited.reading] = { ...draft.reading(), cost: 0, flags: [], by_hand: true };
+  m.readings[edited.reading] = { ...reading, cost: 0, flags: [], by_hand: true };
   m.chosen = edited.reading;
   m.reviewed = true;
   flagged = edited.flagged;
@@ -2141,25 +2240,41 @@ async function useDraft() {
   onward();
 }
 
+/// Makes the note a tuplet of `actual` notes, or undoes that one.
+function makeTuplet(actual: number, normal?: number) {
+  edit(() => {
+    const problem = draft!.makeTuplet(actual, normal);
+    if (problem) toast(`${problem}.`);
+  });
+}
+
 /// Keys while writing a bar, MuseScore's where it has them: 2–7 for
-/// 32nd to whole, "." dot, 0 rest, + tie, A–G a pitch (with Shift, added
-/// to the chord), ↑↓ a semitone, ⌘↑↓ an octave.
+/// 32nd to whole, "." dot, W and Q twice and half as long (with Shift, to
+/// the next value, dotted ones among them), 0 rest, + tie, ⌘2–⌘9 a
+/// tuplet, A–G a pitch (with Shift, added to the chord), ↑↓ a semitone,
+/// ⌘↑↓ an octave.
 function editorKey(e: KeyboardEvent): boolean {
   const d = draft!;
   const value = "765432".indexOf(e.key);
-  const octave = e.metaKey || e.ctrlKey;
-  if (octave && e.key !== "ArrowUp" && e.key !== "ArrowDown") return false;
+  if (e.metaKey || e.ctrlKey) {
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") edit(() => d.moveOctave(e.key === "ArrowUp" ? 1 : -1));
+    else if (/^[2-9]$/.test(e.key)) makeTuplet(Number(e.key));
+    else return false;
+    return true;
+  }
   if (value >= 0) edit(() => d.setValue(value));
   else if (/^[a-g]$/i.test(e.key)) {
     const step = e.key.toUpperCase();
     edit(() => (e.shiftKey ? d.addToChord(step) : d.write(step)));
   } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-    edit(() => d.transpose((e.key === "ArrowUp" ? 1 : -1) * (octave ? 12 : 1)));
+    edit(() => d.transpose(e.key === "ArrowUp" ? 1 : -1));
+  } else if (/^[wq]$/i.test(e.key)) {
+    const by = e.key.toLowerCase() === "w" ? -1 : 1;
+    edit(() => (e.shiftKey ? d.stepValue(by) : d.scaleValue(by)));
   }
   else if (e.key === ".") edit(() => d.toggleDot());
   else if (e.key === "0" || e.key === "r") edit(() => d.toggleRest());
   else if (e.key === "+" || e.key === "=") edit(() => d.toggleTie());
-  else if (e.key === "t") edit(() => d.toggleTriplet());
   else if (e.key === "n") edit(() => d.add());
   else if (e.key === "Backspace" || e.key === "Delete") edit(() => d.remove());
   else if (e.key === "ArrowLeft") edit(() => d.select(d.selected - 1));
@@ -2390,11 +2505,33 @@ const tools: [string, () => void][] = [
   ["t-dot", () => draft!.toggleDot()],
   ["t-rest", () => draft!.toggleRest()],
   ["t-tie", () => draft!.toggleTie()],
-  ["t-triplet", () => draft!.toggleTriplet()],
   ["t-add", () => draft!.add()],
   ["t-remove", () => draft!.remove()],
 ];
 for (const [id, change] of tools) $(id).addEventListener("click", () => edit(change));
+$("t-triplet").addEventListener("click", () => makeTuplet(3));
+$("t-tuplet").addEventListener("click", () => ($("tuplet-row").hidden = !$("tuplet-row").hidden));
+for (const n of [2, 4, 5, 6, 7]) {
+  const b = el("button", { title: `${n} notes in this one's time (⌘${n})` }, String(n));
+  b.addEventListener("click", () => makeTuplet(n));
+  $("tuplet-usual").append(b);
+}
+const ratioFields = [$<HTMLInputElement>("tuplet-actual"), $<HTMLInputElement>("tuplet-normal")];
+function customTuplet() {
+  const [actual, normal] = ratioFields.map((f) => Number(f.value));
+  if ([actual, normal].every((n) => Number.isInteger(n) && n >= 1 && n <= 64)) makeTuplet(actual, normal);
+  else toast("Write the ratio as two whole numbers, like 7:4.");
+}
+$("tuplet-make").addEventListener("click", customTuplet);
+for (const field of ratioFields) {
+  field.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") customTuplet();
+    else if (e.key === "Escape") field.blur();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+}
 $("back-to-review").addEventListener("click", () => {
   show("review");
   if (!current && flagged.length) select(flagged[0]);
@@ -2426,15 +2563,19 @@ for (const [id, act] of [
 }
 
 document.addEventListener("keydown", (e) => {
+  if (!$("rereading").hidden) {
+    e.preventDefault();
+    return;
+  }
   if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === "s") {
     e.preventDefault();
     saveWork();
     return;
   }
   if ($("review").hidden || e.altKey || $<HTMLDialogElement>("drop-choice").open) return;
-  // ⌘↑↓ moves a note an octave while writing a bar; other shortcuts
-  // with ⌘ or Ctrl are the system's.
-  if ((e.metaKey || e.ctrlKey) && !(draft && /^Arrow(Up|Down)$/.test(e.key))) return;
+  // ⌘↑↓ moves a note an octave and ⌘2–⌘9 makes a tuplet while writing a
+  // bar; other shortcuts with ⌘ or Ctrl are the system's.
+  if ((e.metaKey || e.ctrlKey) && !(draft && /^(Arrow(Up|Down)|[2-9])$/.test(e.key))) return;
   // Typing in a field isn't a shortcut.
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
   if (step === "bars") {
@@ -2464,13 +2605,14 @@ document.addEventListener("keydown", (e) => {
     const empty = measureAt(current).readings.findIndex((r) => r.voices.length === 0 && !r.by_hand);
     if (empty >= 0) choose(current, empty);
   } else if (current && /^[1-9]$/.test(e.key)) {
-    const r = Number(e.key) - 1;
-    if (r < measureAt(current).readings.length) choose(current, r);
+    const r = listed(measureAt(current))[Number(e.key) - 1];
+    if (r !== undefined) choose(current, r);
   }
 });
 
 tauri.event.listen<{ message: string }>("progress", (e) => {
   $("loading-detail").textContent = e.payload.message;
+  $("rereading-detail").textContent = e.payload.message;
 });
 
 // Closing was put off: there is unsaved work.
@@ -2487,7 +2629,7 @@ tauri.webview.getCurrentWebview().onDragDropEvent((e) => {
       break;
     case "drop":
       hint.hidden = true;
-      if ($("loading").hidden && e.payload.paths?.length) dropFiles(e.payload.paths);
+      if ($("loading").hidden && $("rereading").hidden && e.payload.paths?.length) dropFiles(e.payload.paths);
       break;
     default:
       hint.hidden = true;

@@ -34,6 +34,14 @@
         </div>
       </section>
 
+      <!-- Over everything while changed bars are read again. -->
+      <div class="rereading" id="rereading" role="status" hidden>
+        <div class="rereading-card">
+          <b>Reading the notes…</b>
+          <span id="rereading-detail"></span>
+        </div>
+      </div>
+
       <section class="screen loading" id="loading" hidden>
         <div class="spinner" aria-hidden="true"></div>
         <h2 id="loading-title">Reading the music…</h2>
@@ -56,7 +64,7 @@
           </div>
           <div class="panel-empty" id="panel-bars-empty" hidden>
             <h2>First, check the bars</h2>
-            <p>The notes are read into these bars, so get them right first: how many there are, their barlines, and the time and key signatures (shown by a bar's number where they change). Orange bars are the ones transcribr isn't sure of. Click a bar to change it. Drag a barline sideways to move it, or the top or bottom of a line to change its height. If a whole line wasn't found, use <b>+ Missed line</b> to draw it in.</p>
+            <p>The notes are read into these bars, so get them right first: how many there are, their barlines, and the time and key signatures (shown by a bar's number where they change). Orange bars are the ones transcribr isn't sure of. Click a bar to change it. Drag a barline sideways to move it, or the top or bottom of a line to change its height. If a whole line wasn't found, use <b>+ Missed line</b> and click where it is.</p>
             <div id="differences"></div>
             <ol class="lines" id="lines"></ol>
           </div>
@@ -125,11 +133,19 @@
                   <button id="t-dot" title="Dot (.)">Dot <kbd>.</kbd></button>
                   <button id="t-rest" title="Note or rest (0)">Rest <kbd>0</kbd></button>
                   <button id="t-tie" title="Tie to the next note (+)">Tie <kbd>+</kbd></button>
-                  <button id="t-triplet" title="Make a triplet, or undo one (T)">Triplet <kbd>T</kbd></button>
                 </div>
                 <div class="tool-row">
+                  <button id="t-triplet" title="Make a triplet, or undo one (⌘3)">Triplet <kbd>⌘3</kbd></button>
+                  <button id="t-tuplet" title="Other tuplets (⌘2–⌘9), or a ratio of your own">Tuplet…</button>
                   <button id="t-add" title="Add a note after this one (N)">Add note <kbd>N</kbd></button>
                   <button id="t-remove" title="Remove this note (⌫)">Remove <kbd>⌫</kbd></button>
+                </div>
+                <div class="tool-row tuplet-row" id="tuplet-row" hidden>
+                  <span class="tool-row" id="tuplet-usual"></span>
+                  <input type="text" inputmode="numeric" id="tuplet-actual" aria-label="Notes in the tuplet" placeholder="7" />
+                  :
+                  <input type="text" inputmode="numeric" id="tuplet-normal" aria-label="In the time of" placeholder="4" />
+                  <button id="tuplet-make" title="Divide the note in this ratio">Make</button>
                 </div>
               </div>
               <p class="fit" id="fit" role="status"></p>
@@ -137,6 +153,8 @@
               <p class="editor-note">
                 Pitch: <kbd>A</kbd>–<kbd>G</kbd> sets it and moves on, <kbd>⇧</kbd>+letter adds to the chord,
                 <kbd>↑</kbd><kbd>↓</kbd> a semitone, <kbd>⌘↑</kbd><kbd>⌘↓</kbd> an octave.
+                Length: <kbd>W</kbd> doubles, <kbd>Q</kbd> halves; with <kbd>⇧</kbd>, to the next value, dots included.
+                Tuplets: <kbd>⌘2</kbd>–<kbd>⌘9</kbd>.
               </p>
               <div class="editor-actions">
                 <button id="edit-cancel">Cancel <kbd>Esc</kbd></button>
@@ -183,7 +201,7 @@
     </dialog>
     <div class="toast" id="toast" role="alert" hidden></div>
     <div class="draw-hint" id="pick-hint" hidden><span id="pick-text"></span> <kbd>Esc</kbd> <span id="pick-done"></span></div>
-    <div class="draw-hint" id="draw-hint" hidden>Drag a box over the missed line, from the top of its first staff to the bottom of its last. <kbd>Esc</kbd> cancels.</div>
+    <div class="draw-hint" id="draw-hint" hidden>Click in the middle of the missed line, or drag a box from the top of its first staff to the bottom of its last. <kbd>Esc</kbd> cancels.</div>
     <div class="drop-hint" id="drop-hint" hidden>Drop to open</div>
   </body>
 </html>
