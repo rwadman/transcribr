@@ -281,6 +281,16 @@ fn beams_at(beams: &[&Found], stem: Stem, sp: f64) -> u8 {
     n.min(4) as u8
 }
 
+/// The column (centre) of each repeat dot found in `staff`.
+pub fn repeat_dots(staff: &Staff, found: &[Found]) -> Vec<f64> {
+    found
+        .iter()
+        .filter(|f| f.class == "repeatDot")
+        .filter(|f| f.y() > staff.top() && f.y() < staff.bottom())
+        .map(Found::x)
+        .collect()
+}
+
 /// `barlines` (found in the pixels, left to right) together with those
 /// the detector found across `staff` that they lack: on a scan, broken
 /// strokes and noise hide many from the pixel test. A barline at the
@@ -295,11 +305,6 @@ pub fn with_barlines(
     right: u32,
 ) -> Vec<Barline> {
     let sp = staff.staff_space;
-    let dots: Vec<&Found> = found
-        .iter()
-        .filter(|f| f.class == "repeatDot")
-        .filter(|f| f.y() > staff.top() && f.y() < staff.bottom())
-        .collect();
     for f in found.iter().filter(|f| f.class == "barline") {
         // A barline joining a system's staves is one box over them all.
         if f.y0 > staff.top() + 0.6 * sp || f.y1 < staff.bottom() - 0.6 * sp {
@@ -314,13 +319,10 @@ pub fn with_barlines(
         if near {
             continue;
         }
-        let x1 = f.x1.max(0.0) as u32;
         barlines.push(Barline {
             x0: f.x0.max(0.0) as u32,
-            x1,
-            repeat_start: dots
-                .iter()
-                .any(|d| d.x() > x1 as f64 && d.x() < x1 as f64 + 1.5 * sp),
+            x1: f.x1.max(0.0) as u32,
+            ..Barline::default()
         });
     }
     barlines.sort_by_key(|b| b.x0);
@@ -331,7 +333,6 @@ pub fn with_barlines(
         match grouped.last_mut() {
             Some(g) if (b.x0 as f64 - g.x1 as f64) <= sp => {
                 g.x1 = g.x1.max(b.x1);
-                g.repeat_start |= b.repeat_start;
             }
             _ => grouped.push(b),
         }
@@ -505,7 +506,7 @@ mod tests {
         let pixels = vec![Barline {
             x0: 200,
             x1: 201,
-            repeat_start: false,
+            ..Barline::default()
         }];
         let all = [
             // Missed by the pixel test.

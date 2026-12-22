@@ -3,6 +3,7 @@
 //! the same rules hold at any resolution.
 
 use image::{GrayImage, Luma};
+use transcribr_ir::BarStyle;
 use transcribr_sanitize::{
     past, Bounds, RawChord, RawMarking, RawMarkingKind, RawMeasure, RawPage, RawStaff,
     RawStructure, RawSystem,
@@ -23,12 +24,17 @@ use crate::ties::attach_ties;
 
 /// A barline, or a group of lines read as one (double or final barline).
 /// Columns `x0..=x1`, inclusive.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Barline {
     pub x0: u32,
     pub x1: u32,
     /// Has repeat dots on its right (a start-repeat barline).
     pub repeat_start: bool,
+    /// Has repeat dots on its left (an end-repeat barline).
+    pub repeat_end: bool,
+    /// Its lines, leaving the dots aside: two thin ones are a double
+    /// barline, a thin and then a thick one a final barline.
+    pub style: BarStyle,
 }
 
 impl Barline {
@@ -340,6 +346,8 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
             if let Some(found) = found {
                 barlines = learned::with_barlines(barlines, &staff, found, left, right);
             }
+            let dots = found.map_or(Vec::new(), |found| learned::repeat_dots(&staff, found));
+            let barlines = read_types(&without_lines, &staff, barlines, &dots);
             StaffLayout {
                 staff,
                 left,
@@ -357,7 +365,7 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
     let systems = group_systems(binary, &staves)
         .into_iter()
         .map(|members| {
-            let mut system = build_system(&staves, members);
+            let mut system = build_system(&staves, members, found);
             detect_multi_rests(binary, &without_lines, &staves, &mut system, &templates);
             read_signatures(&without_lines, &staves, &mut system, &signature_templates);
             if let Some(markings) = &markings {
@@ -903,7 +911,7 @@ fn find_barlines(clean: &GrayImage, staff: &Staff, left: u32, right: u32) -> Vec
             _ => strokes.push(Barline {
                 x0: x,
                 x1: x,
-                repeat_start: false,
+                ..Barline::default()
             }),
         }
     }
@@ -925,9 +933,6 @@ fn find_barlines(clean: &GrayImage, staff: &Staff, left: u32, right: u32) -> Vec
         top as f64 <= staff.top() + 0.3 * sp && bottom as f64 >= staff.bottom() - 0.3 * sp
     });
     groups.retain(|g| !has_attached_shape(clean, staff, g));
-    for group in &mut groups {
-        group.repeat_start = has_repeat_dots(clean, staff, group.x1);
-    }
     groups.retain(|g| g.x1 as f64 > left as f64 + sp);
     groups
 }
@@ -1015,24 +1020,126 @@ fn stroke_ends(clean: &GrayImage, staff: &Staff, group: &Barline) -> (i64, i64) 
         .unwrap_or((middle, middle))
 }
 
-/// Repeat dots right of `x`: a dot in each of the two middle spaces, and
-/// nothing on the middle line between them.
-fn has_repeat_dots(clean: &GrayImage, staff: &Staff, x: u32) -> bool {
+/// `barlines` (left to right) with what kind each is: its lines, looked
+/// for again around it since a broken or faint one may not have counted as
+/// a barline by itself, and the repeat dots beside them, seen in the
+/// pixels or among `dots`, the centres of those the detector found.
+fn read_types(
+    clean: &GrayImage,
+    staff: &Staff,
+    barlines: Vec<Barline>,
+    dots: &[f64],
+) -> Vec<Barline> {
     let sp = staff.staff_space;
-    let x0 = x as i64 + 2;
-    let x1 = x as i64 + (1.5 * sp) as i64;
+    let mut out: Vec<Barline> = Vec::new();
+    for bar in barlines {
+        let taken = out.last().map(|b| b.x1);
+        if taken.is_some_and(|x| bar.x1 <= x) {
+            continue; // A line of the barline before.
+        }
+        let strokes = strokes_of(clean, staff, &bar, taken.map_or(0, |x| x + 1));
+        let x0 = strokes.first().map_or(bar.x0, |s| s.0.min(bar.x0));
+        let x1 = strokes.last().map_or(bar.x1, |s| s.1.max(bar.x1));
+        let thick = |s: &(u32, u32)| (s.1 - s.0 + 1) as f64 >= 0.33 * sp;
+        let style = match strokes.as_slice() {
+            [.., before, last] if thick(last) && !thick(before) => BarStyle::Final,
+            [a, b] if !thick(a) && !thick(b) => BarStyle::Double,
+            _ => BarStyle::Regular,
+        };
+        // Dots stand beside a thick line with a thin one: next to a
+        // single line, two blobs of ink are more likely something else.
+        let several = strokes.len() >= 2 && strokes.iter().any(thick);
+        let found = |from: f64, to: f64| dots.iter().any(|&x| x > from && x < to);
+        let (left, right) = (x0 as f64, x1 as f64);
+        out.push(Barline {
+            x0,
+            x1,
+            repeat_start: found(right, right + 1.5 * sp)
+                || (several && has_repeat_dots(clean, staff, x1, 1)),
+            repeat_end: found(left - 1.5 * sp, left)
+                || (several && has_repeat_dots(clean, staff, x0, -1)),
+            style,
+        });
+    }
+    out
+}
+
+/// The lines (first and last column) making up `bar`, each running
+/// through the staff and close to the next, none left of column `from`.
+fn strokes_of(clean: &GrayImage, staff: &Staff, bar: &Barline, from: u32) -> Vec<(u32, u32)> {
+    let sp = staff.staff_space;
+    let gap = 0.8 * sp;
+    let y0 = (staff.top() + sp / 2.0).round() as i64;
+    let y1 = (staff.bottom() - sp / 2.0).round() as i64;
+    let rows = (y1 - y0 + 1).max(1) as f64;
+    // Room for two more lines on either side.
+    let reach = (2.5 * sp) as u32;
+    let to = (bar.x1 + reach).min(clean.width().saturating_sub(1));
+    let mut strokes: Vec<(u32, u32)> = Vec::new();
+    for x in bar.x0.saturating_sub(reach).max(from)..=to {
+        let covered = (y0..=y1).filter(|&y| is_ink(clean, x as i64, y)).count() as f64;
+        if covered / rows < 0.85 {
+            continue;
+        }
+        match strokes.last_mut() {
+            Some(s) if s.1 + 1 == x => s.1 = x,
+            _ => strokes.push((x, x)),
+        }
+    }
+    // A line beside the barline can also be a stem, or that of a flat,
+    // which stops short of the staff's top or bottom line.
+    let half = (sp / 2.0).round() as i64;
+    let reaches_ends = |s: &(u32, u32)| {
+        [(y0, y0 + half), (y1 - half, y1)].iter().all(|&(a, b)| {
+            let inked = |y: &i64| (s.0..=s.1).any(|x| is_ink(clean, x as i64, *y));
+            2 * (a..=b).filter(inked).count() as i64 > b - a + 1
+        })
+    };
+    let on_bar = |s: &(u32, u32)| s.0 <= bar.x1 && s.1 >= bar.x0;
+    strokes.retain(|s| {
+        let line = Barline {
+            x0: s.0,
+            x1: s.1,
+            ..Barline::default()
+        };
+        on_bar(s)
+            || ((s.1 - s.0 + 1) as f64 <= 0.8 * sp
+                && reaches_ends(s)
+                && !has_attached_shape(clean, staff, &line))
+    });
+    let Some(first) = strokes.iter().position(on_bar) else {
+        return Vec::new();
+    };
+    let last = strokes.iter().rposition(on_bar).unwrap_or(first);
+    let near = |a: (u32, u32), b: (u32, u32)| (b.0 - a.1) as f64 <= gap;
+    let start = (1..=first)
+        .rev()
+        .find(|&i| !near(strokes[i - 1], strokes[i]))
+        .unwrap_or(0);
+    let end = (last + 1..strokes.len())
+        .find(|&i| !near(strokes[i - 1], strokes[i]))
+        .unwrap_or(strokes.len());
+    strokes[start..end].to_vec()
+}
+
+/// Repeat dots beside column `x`, to its right (`dir` = 1) or left (-1):
+/// a dot in each of the two middle spaces, and nothing on the middle line
+/// between them.
+fn has_repeat_dots(clean: &GrayImage, staff: &Staff, x: u32, dir: i64) -> bool {
+    let sp = staff.staff_space;
+    let columns = || (2..=(1.5 * sp) as i64).map(move |step| x as i64 + dir * step);
     let half = (0.2 * sp).max(1.0) as i64;
     let ink_in = |y_center: f64| {
         let yc = y_center.round() as i64;
         (yc - half..=yc + half)
-            .flat_map(|y| (x0..=x1).map(move |x| (x, y)))
+            .flat_map(|y| columns().map(move |x| (x, y)))
             .filter(|&(x, y)| is_ink(clean, x, y))
             .count()
     };
     let dot_area = ((0.3 * sp) * (0.3 * sp)) as usize;
     let upper = ink_in((staff.line_ys[1] + staff.line_ys[2]) / 2.0);
     let lower = ink_in((staff.line_ys[2] + staff.line_ys[3]) / 2.0);
-    let middle = (x0..=x1)
+    let middle = columns()
         .filter(|&xx| is_ink(clean, xx, staff.line_ys[2].round() as i64))
         .count();
     upper >= dot_area && lower >= dot_area && middle == 0
@@ -1087,7 +1194,13 @@ fn staves_joined(binary: &GrayImage, upper: &StaffLayout, lower: &StaffLayout) -
 /// more would lose barlines hidden by symbols drawn across them (a
 /// two-bar repeat sign in every horn part). A barline missing on some
 /// staves still counts, but the measures on either side are uncertain.
-fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
+///
+/// The detector's `symbols` tell a short first bar from a clef and key.
+fn build_system(
+    staves: &[StaffLayout],
+    members: Vec<usize>,
+    symbols: Option<&[Found]>,
+) -> SystemLayout {
     let sp = members
         .iter()
         .map(|&i| staves[i].staff.staff_space)
@@ -1104,6 +1217,8 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
 
     struct Cluster {
         bar: Barline,
+        /// The barline as each staff shows it.
+        seen: Vec<Barline>,
         last_center: f64,
         staves: Vec<usize>,
     }
@@ -1113,7 +1228,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
             Some(c) if bar.center() - c.last_center <= sp / 2.0 => {
                 c.bar.x0 = c.bar.x0.min(bar.x0);
                 c.bar.x1 = c.bar.x1.max(bar.x1);
-                c.bar.repeat_start |= bar.repeat_start;
+                c.seen.push(bar);
                 c.last_center = bar.center();
                 if !c.staves.contains(&staff) {
                     c.staves.push(staff);
@@ -1121,6 +1236,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
             }
             _ => clusters.push(Cluster {
                 bar,
+                seen: vec![bar],
                 last_center: bar.center(),
                 staves: vec![staff],
             }),
@@ -1130,31 +1246,59 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
     let boundaries: Vec<(Barline, bool)> = clusters
         .into_iter()
         .filter(|c| c.staves.len() >= needed)
-        .map(|c| (c.bar, c.staves.len() < members.len()))
+        .map(|c| (agreed(c.bar, &c.seen), c.staves.len() < members.len()))
         .collect();
 
     let mut measures = Vec::new();
     let mut start = left;
     let mut start_uncertain = false;
+    let mut starts_repeat = false;
     // A start-repeat at the beginning of a system is drawn after the
     // clef and key signature, not at the staff's left edge; what lies
     // before it is not a measure. Clef, a seven-accidental key and a
-    // time signature take up to about 14 spaces.
+    // time signature take up to about 14 spaces. (Unless there is music
+    // there, or a repeat to end: then it is a short bar.)
+    let music_before = |x: u32| {
+        symbols.unwrap_or_default().iter().any(|f| {
+            (f.class.starts_with("notehead") || f.class.starts_with("rest"))
+                && f.x() > left as f64
+                && f.x() < x as f64
+                && members.iter().any(|&i| {
+                    let staff = &staves[i].staff;
+                    f.y() > staff.top() - sp && f.y() < staff.bottom() + sp
+                })
+        })
+    };
     let mut boundaries = boundaries.as_slice();
     if let Some((first, _)) = boundaries.first() {
-        if first.repeat_start && (first.x0 as f64 - left as f64) < 15.0 * sp {
+        if first.repeat_start
+            && !first.repeat_end
+            && (first.x0 as f64 - left as f64) < 15.0 * sp
+            && !music_before(first.x0)
+        {
             start = first.x1;
+            starts_repeat = true;
             boundaries = &boundaries[1..];
         }
     }
     for (bar, uncertain) in boundaries {
         if bar.x0 as f64 - start as f64 >= sp {
-            measures.push(MeasureBox::empty(
-                start,
-                bar.x0,
-                start_uncertain || *uncertain,
-            ));
+            measures.push(MeasureBox {
+                structure: RawStructure {
+                    repeat_start: starts_repeat,
+                    repeat_end: bar.repeat_end,
+                    // A repeat's own lines say nothing more.
+                    double_bar: !bar.repeat_end
+                        && !bar.repeat_start
+                        && bar.style == BarStyle::Double,
+                    final_bar: !bar.repeat_end && !bar.repeat_start && bar.style == BarStyle::Final,
+                    ..RawStructure::default()
+                },
+                ..MeasureBox::empty(start, bar.x0, start_uncertain || *uncertain)
+            });
+            starts_repeat = false;
         }
+        starts_repeat |= bar.repeat_start;
         start = bar.x1;
         start_uncertain = *uncertain;
     }
@@ -1163,13 +1307,38 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
     // left without a closing barline would be much wider than that.
     let tail = right as f64 - start as f64;
     if tail >= 10.0 * sp || (measures.is_empty() && tail >= sp) {
-        measures.push(MeasureBox::empty(start, right, true));
+        measures.push(MeasureBox {
+            structure: RawStructure {
+                repeat_start: starts_repeat,
+                ..RawStructure::default()
+            },
+            ..MeasureBox::empty(start, right, true)
+        });
     }
 
     SystemLayout {
         staves: members,
         measures,
         parts: Vec::new(),
+    }
+}
+
+/// `bar`, the barline a system's staves share, of the kind at least half
+/// of those that show it (`seen`) say: they have the same one, but on some
+/// a line can be broken or a dot hidden.
+fn agreed(bar: Barline, seen: &[Barline]) -> Barline {
+    let most = |is: &dyn Fn(&Barline) -> bool| {
+        let count = seen.iter().filter(|b| is(b)).count();
+        count > 0 && 2 * count >= seen.len()
+    };
+    Barline {
+        repeat_start: most(&|b| b.repeat_start),
+        repeat_end: most(&|b| b.repeat_end),
+        style: [BarStyle::Final, BarStyle::Double]
+            .into_iter()
+            .find(|&style| most(&|b| b.style == style))
+            .unwrap_or_default(),
+        ..bar
     }
 }
 
@@ -1312,6 +1481,118 @@ mod tests {
         let measures = &analyze_page(&page.image).systems[0].measures;
         assert_eq!(measures.len(), 2);
         assert!(measures[0].x0 >= 88);
+    }
+
+    /// The structure of each measure of a line whose barlines `draw` puts
+    /// at x 220 (up to 20 px either side); it ends with a plain one.
+    fn structures(draw: impl Fn(&mut Page, u32)) -> Vec<RawStructure> {
+        let mut page = Page::new(440, 100);
+        let bottom = page.staff(20);
+        draw(&mut page, bottom);
+        page.barline(419, 20, bottom);
+        let system = analyze_page(&page.image).systems.remove(0);
+        system.measures.into_iter().map(|m| m.structure).collect()
+    }
+
+    fn dots(page: &mut Page, x: u32) {
+        page.fill(x, 36, x + 4, 40);
+        page.fill(x, 48, x + 4, 52);
+    }
+
+    #[test]
+    fn two_thin_lines_are_a_double_barline() {
+        let read = structures(|page, bottom| {
+            page.barline(220, 20, bottom);
+            page.barline(226, 20, bottom);
+        });
+        let double = RawStructure {
+            double_bar: true,
+            ..RawStructure::default()
+        };
+        assert_eq!(read, [double, RawStructure::default()]);
+    }
+
+    #[test]
+    fn a_thin_and_a_thick_line_are_a_final_barline() {
+        let read = structures(|page, bottom| {
+            page.barline(220, 20, bottom);
+            page.fill(226, 20, 231, bottom);
+        });
+        let last = RawStructure {
+            final_bar: true,
+            ..RawStructure::default()
+        };
+        assert_eq!(read, [last, RawStructure::default()]);
+    }
+
+    #[test]
+    fn dots_on_either_side_are_repeats() {
+        let end = RawStructure {
+            repeat_end: true,
+            ..RawStructure::default()
+        };
+        let start = RawStructure {
+            repeat_start: true,
+            ..RawStructure::default()
+        };
+        let read = structures(|page, bottom| {
+            dots(page, 211);
+            page.barline(220, 20, bottom);
+            page.fill(226, 20, 231, bottom);
+        });
+        assert_eq!(read, [end.clone(), RawStructure::default()]);
+        let read = structures(|page, bottom| {
+            page.fill(214, 20, 219, bottom);
+            page.barline(224, 20, bottom);
+            dots(page, 230);
+        });
+        assert_eq!(read, [RawStructure::default(), start.clone()]);
+        let read = structures(|page, bottom| {
+            dots(page, 205);
+            page.barline(214, 20, bottom);
+            page.fill(220, 20, 225, bottom);
+            page.barline(230, 20, bottom);
+            dots(page, 236);
+        });
+        assert_eq!(read, [end, start]);
+    }
+
+    #[test]
+    fn a_stem_beside_a_barline_does_not_make_it_double() {
+        let read = structures(|page, bottom| {
+            page.barline(220, 20, bottom);
+            // Too short for a barline by itself, but not by much.
+            page.barline(228, 29, bottom + 8);
+            page.fill(230, bottom - 2, 242, bottom + 8);
+        });
+        assert_eq!(read, [RawStructure::default(), RawStructure::default()]);
+    }
+
+    #[test]
+    fn a_flat_beside_a_barline_does_not_make_it_double() {
+        let read = structures(|page, bottom| {
+            page.barline(220, 20, bottom);
+            // Its stem starts over the staff and ends a space above the
+            // bottom line.
+            page.barline(228, 14, bottom - SPACE);
+        });
+        assert_eq!(read, [RawStructure::default(), RawStructure::default()]);
+    }
+
+    #[test]
+    fn a_short_first_bar_before_a_start_repeat_is_kept() {
+        let mut page = Page::new(440, 100);
+        let bottom = page.staff(20);
+        page.fill(150, 20, 154, bottom);
+        page.barline(158, 20, bottom);
+        dots(&mut page, 164);
+        page.barline(419, 20, bottom);
+        let bars = |found: &[Found]| {
+            let page = analyze_page_with(&page.image, Some(found));
+            page.systems[0].measures.len()
+        };
+        assert_eq!(bars(&[]), 1);
+        assert_eq!(bars(&[head(100.0, 45.0)]), 2);
     }
 
     #[test]

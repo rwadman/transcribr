@@ -184,6 +184,8 @@ pub fn read_page_looks(page: &VectorPage) -> Option<(PageLayout, Vec<Vec<StaffLo
                             && g.g.y > top
                             && g.g.y < bottom
                     }),
+                    // The rest is read with the measures' structure.
+                    ..Barline::default()
                 })
                 .collect();
             StaffLayout {
