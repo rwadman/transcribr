@@ -4,8 +4,10 @@
 //! first version ([`Structure::of`]); corrections are made to it and then
 //! applied to the recognized pages ([`Structure::apply`]), which divides
 //! each staff's notes among the corrected bars by where they are on the
-//! page. The session is built from the result as usual: nothing here
-//! looks at the page again.
+//! page. Bars that aren't where recognition had them are worth reading
+//! again ([`Structure::to_reread`]); what that finds ([`Reread`]) takes the
+//! place of the notes divided so ([`Structure::apply_with`]). The session is
+//! built from the result as usual: nothing here looks at the page itself.
 
 use serde::{Deserialize, Serialize};
 use transcribr_ir::Key;
@@ -68,6 +70,42 @@ pub struct Bar {
     /// [`Structure::apply`] takes every bar as checked.
     #[serde(default)]
     pub flags: Vec<Flag>,
+}
+
+/// A bar of one staff as read again, once a person had said where it is.
+/// It is known by its place: it counts for the bar that is exactly there,
+/// and for none once that has moved.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Reread {
+    pub page: usize,
+    /// The staff's top and bottom line, as in [`SystemBars::staves`].
+    pub staff: (u32, u32),
+    pub x0: u32,
+    pub x1: u32,
+    /// What was read there; no events if nothing was.
+    pub measure: RawMeasure,
+}
+
+impl Reread {
+    fn is_at(&self, line: &SystemBars, staff: usize, bar: &Bar) -> bool {
+        self.page == line.page
+            && Some(&self.staff) == line.staves.get(staff)
+            && (self.x0, self.x1) == (bar.x0, bar.x1)
+    }
+
+    /// Whether any music was read.
+    fn has_music(&self) -> bool {
+        !self.measure.events.is_empty() || self.measure.repeat.is_some()
+    }
+}
+
+/// The bars of one line that are worth reading again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RereadLine {
+    /// Its index in [`Structure::systems`].
+    pub line: usize,
+    /// (staff, bar), as they are indexed there.
+    pub bars: Vec<(usize, usize)>,
 }
 
 impl Structure {
@@ -248,6 +286,12 @@ impl Structure {
     /// them; recognized systems not here, or given no bars, stay as they
     /// are, in their place.
     pub fn apply(&self, pages: &[RawPage]) -> Vec<RawPage> {
+        self.apply_with(pages, &[])
+    }
+
+    /// [`Structure::apply`], with the music of changed bars as in `reread`
+    /// where they have been read again and anything was found.
+    pub fn apply_with(&self, pages: &[RawPage], reread: &[Reread]) -> Vec<RawPage> {
         // Each staff's key so far: every system starts by stating it, as
         // on the page.
         let mut keys: Vec<Option<i8>> = Vec::new();
@@ -261,14 +305,14 @@ impl Structure {
             };
             if bars.added {
                 if !bars.bars.is_empty() {
-                    let drawn = bars.cut(&RawSystem::default(), &mut keys, &mut clefs);
+                    let drawn = bars.cut(&RawSystem::default(), reread, &mut keys, &mut clefs);
                     placed[bars.page].push((None, drawn));
                 }
             } else if let Some(system) = page.systems.get(bars.system) {
                 let system = if bars.bars.is_empty() {
                     system.clone()
                 } else {
-                    bars.cut(system, &mut keys, &mut clefs)
+                    bars.cut(system, reread, &mut keys, &mut clefs)
                 };
                 placed[bars.page].push((Some(bars.system), system));
             }
@@ -291,6 +335,52 @@ impl Structure {
                 }
             })
             .collect()
+    }
+
+    /// The bars to read again on the page, by line: those that aren't
+    /// where one was recognized on `pages` ([`SystemBars::changed`]) and
+    /// aren't in `reread` yet. A multi-bar rest has nothing to read. Pages
+    /// in `exact` were read from the PDF's own glyphs, which looking at the
+    /// image can't improve on: there, and on pages it doesn't cover, only
+    /// lines drawn in by hand are read.
+    pub fn to_reread(
+        &self,
+        pages: &[RawPage],
+        exact: &[bool],
+        reread: &[Reread],
+    ) -> Vec<RereadLine> {
+        let mut lines = Vec::new();
+        for (index, line) in self.systems.iter().enumerate() {
+            let none = RawSystem::default();
+            let system = if line.added {
+                &none
+            } else if exact.get(line.page) == Some(&false) {
+                match pages
+                    .get(line.page)
+                    .and_then(|p| p.systems.get(line.system))
+                {
+                    Some(system) => system,
+                    None => continue,
+                }
+            } else {
+                continue;
+            };
+            let mut bars = Vec::new();
+            for staff in 0..line.staves.len() {
+                for (i, bar) in line.bars.iter().enumerate() {
+                    if bar.multi_rest.is_none_or(|c| c < 2)
+                        && line.changed(system, staff, bar)
+                        && !reread.iter().any(|r| r.is_at(line, staff, bar))
+                    {
+                        bars.push((staff, i));
+                    }
+                }
+            }
+            if !bars.is_empty() {
+                lines.push(RereadLine { line: index, bars });
+            }
+        }
+        lines
     }
 
     /// Bars saved before clefs could be set get the clefs read on
@@ -353,11 +443,41 @@ impl Structure {
 }
 
 impl SystemBars {
+    /// Whether `bar` of staff `staff` isn't as recognized in `system`, so
+    /// that its notes may not have been read, or not rightly: the line was
+    /// drawn in or its staff's height corrected, no bar was recognized
+    /// between these columns, or one was but as a multi-bar rest.
+    fn changed(&self, system: &RawSystem, staff: usize, bar: &Bar) -> bool {
+        if self.added {
+            return true;
+        }
+        let Some(own) = system.staves.get(staff) else {
+            return false;
+        };
+        let Some(read) = own.measures.iter().find_map(|m| m.bounds) else {
+            return false;
+        };
+        if self.staves.get(staff) != Some(&(read.y0, read.y1)) {
+            return true;
+        }
+        let here = |m: &&RawMeasure| m.bounds.is_some_and(|b| (b.x0, b.x1) == (bar.x0, bar.x1));
+        match own.measures.iter().find(here) {
+            Some(m) => m.multi_rest.is_some_and(|c| c >= 2),
+            // A staff can lack a bar that others of its line have.
+            None => !system
+                .staves
+                .iter()
+                .flat_map(|s| &s.measures)
+                .any(|m| here(&m)),
+        }
+    }
+
     /// `system` with these bars, keeping `keys` and `clefs` (each staff's
     /// key and clef so far) up to date.
     fn cut(
         &self,
         system: &RawSystem,
+        reread: &[Reread],
         keys: &mut Vec<Option<i8>>,
         clefs: &mut Vec<Option<RawClef>>,
     ) -> RawSystem {
@@ -421,6 +541,7 @@ impl SystemBars {
             .map(|k| {
                 let staff = system.staves.get(k).unwrap_or(&empty);
                 let (y0, y1) = self.staves.get(k).copied().unwrap_or_default();
+                let space = y1.saturating_sub(y0) as f64 / 4.0;
                 // What isn't corrected here stays with a bar that still
                 // starts where it did: a repeat sign ("%").
                 let same_start = |bar: &Bar| {
@@ -429,6 +550,21 @@ impl SystemBars {
                         .iter()
                         .find(|m| m.bounds.is_some_and(|b| b.x0 == bar.x0))
                 };
+                // What was found reading each bar again, if it was.
+                let again: Vec<Option<&Reread>> = bars
+                    .iter()
+                    .map(|bar| {
+                        Some(bar)
+                            .filter(|b| b.multi_rest.is_none_or(|c| c < 2))
+                            .filter(|b| self.changed(system, k, b))
+                            .and_then(|b| reread.iter().find(|r| r.is_at(self, k, b)))
+                    })
+                    .collect();
+                // If that was nothing, the notes read before stay.
+                let music: Vec<Option<&RawMeasure>> = again
+                    .iter()
+                    .map(|r| r.filter(|r| r.has_music()).map(|r| &r.measure))
+                    .collect();
                 let mut measures: Vec<RawMeasure> = bars
                     .iter()
                     .enumerate()
@@ -444,8 +580,21 @@ impl SystemBars {
                         key: bar_keys[i][k],
                         time: bar.time.map(|(b, t)| (b as u32, t as u32)),
                         structure: bar.structure.clone(),
-                        repeat: same_start(bar).and_then(|m| m.repeat),
-                        unread: self.added,
+                        repeat: music[i]
+                            .and_then(|m| m.repeat)
+                            .or_else(|| same_start(bar).and_then(|m| m.repeat)),
+                        events: music[i].map(|m| m.events.clone()).unwrap_or_default(),
+                        // A recognized line keeps the chords and markings
+                        // it has, which may have been read exactly.
+                        chords: again[i]
+                            .filter(|_| self.added)
+                            .map(|r| r.measure.chords.clone())
+                            .unwrap_or_default(),
+                        markings: again[i]
+                            .filter(|_| self.added)
+                            .map(|r| r.measure.markings.clone())
+                            .unwrap_or_default(),
+                        unread: self.added && music[i].is_none(),
                         ..RawMeasure::default()
                     })
                     .collect();
@@ -470,7 +619,7 @@ impl SystemBars {
                     .collect();
                 for &(_, event, bar) in &events {
                     // A multi-bar rest has no notes.
-                    if measures[bar].multi_rest.is_none() {
+                    if measures[bar].multi_rest.is_none() && music[bar].is_none() {
                         measures[bar].events.push(event.clone());
                     }
                 }
@@ -491,12 +640,21 @@ impl SystemBars {
                         .iter()
                         .find(|(at, _, _)| *at == (m, before))
                         .map_or_else(|| bar_at(column.round() as u32), |e| e.2);
-                    let earlier: Vec<&RawEvent> = events
-                        .iter()
-                        .filter(|(at, _, b)| *b == bar && *at < (m, before))
-                        .map(|e| e.1)
-                        .filter(|_| bars[bar].multi_rest.is_none_or(|c| c < 2))
-                        .collect();
+                    let earlier: Vec<&RawEvent> = match music[bar] {
+                        // Among the events read again, by its column, as
+                        // when it was first placed.
+                        Some(read) => read
+                            .events
+                            .iter()
+                            .filter(|e| (e.x as f64) < column + 0.3 * space)
+                            .collect(),
+                        None => events
+                            .iter()
+                            .filter(|(at, _, b)| *b == bar && *at < (m, before))
+                            .map(|e| e.1)
+                            .filter(|_| bars[bar].multi_rest.is_none_or(|c| c < 2))
+                            .collect(),
+                    };
                     let upper = earlier.iter().filter(|e| e.voice != Some(2)).count();
                     let b = bars[bar];
                     let width = (b.x1.saturating_sub(b.x0)).max(1) as f64;
@@ -515,15 +673,26 @@ impl SystemBars {
                     }
                     for marking in &measure.markings {
                         let (bar, before, before_upper, at) = place(m, marking.before, marking.at);
-                        // A bar moved or cut: how far a hairpin's end is
+                        // A bar moved, cut or read again: how far a hairpin's end is
                         // between its notes there.
                         let past = match staff.measures[m].bounds {
-                            Some(b) if (b.x0, b.x1) != (bars[bar].x0, bars[bar].x1) => {
+                            Some(b)
+                                if (b.x0, b.x1) != (bars[bar].x0, bars[bar].x1)
+                                    || music[bar].is_some() =>
+                            {
                                 let sp = b.y1.saturating_sub(b.y0) as f64 / 4.0;
-                                let upper: Vec<f64> = events
+                                let here: Vec<&RawEvent> = match music[bar] {
+                                    Some(read) => read.events.iter().collect(),
+                                    None => events
+                                        .iter()
+                                        .filter(|(_, _, b)| *b == bar)
+                                        .map(|(_, e, _)| *e)
+                                        .collect(),
+                                };
+                                let upper: Vec<f64> = here
                                     .iter()
-                                    .filter(|(_, e, b)| *b == bar && e.voice != Some(2))
-                                    .map(|(_, e, _)| e.x as f64)
+                                    .filter(|e| e.voice != Some(2))
+                                    .map(|e| e.x as f64)
                                     .collect();
                                 let last = before_upper.checked_sub(1);
                                 past(
@@ -930,6 +1099,160 @@ mod tests {
             xml(&Session::from_pages(&structure.apply(&pages)).score()),
             xml(&Session::from_pages(&pages).score())
         );
+    }
+
+    /// `line`'s bar `bar` read again as `n` quarters, 10 pixels apart.
+    fn reread(line: &SystemBars, bar: usize, n: u32) -> Reread {
+        let b = &line.bars[bar];
+        Reread {
+            page: line.page,
+            staff: line.staves[0],
+            x0: b.x0,
+            x1: b.x1,
+            measure: RawMeasure {
+                clef: Some(RawClef::Bass),
+                key: Some(5),
+                time: Some((7, 8)),
+                events: (0..n).map(|j| quarter(b.x0 + 5 + 10 * j)).collect(),
+                ..RawMeasure::default()
+            },
+        }
+    }
+
+    fn json(pages: &[RawPage]) -> String {
+        serde_json::to_string(pages).unwrap()
+    }
+
+    #[test]
+    fn only_bars_that_changed_are_to_be_read_again() {
+        let mut pages = page(&[4, 0, 4, 4]);
+        pages[0].systems[0].staves[0].measures[1].multi_rest = Some(4);
+        let mut structure = Structure::of(&pages);
+        let wanted = |s: &Structure, exact: &[bool], have: &[Reread]| -> Vec<(usize, usize)> {
+            let lines = s.to_reread(&pages, exact, have);
+            lines
+                .iter()
+                .flat_map(|l| l.bars.iter().map(|b| (l.line, b.1)))
+                .collect()
+        };
+        assert_eq!(wanted(&structure, &[false], &[]), []);
+
+        // A key, a time or another count moves nothing.
+        structure.systems[0].bars[2].keys = vec![Some(3)];
+        structure.systems[0].bars[1].multi_rest = Some(6);
+        assert_eq!(wanted(&structure, &[false], &[]), []);
+        // No rest after all, and a barline moved.
+        structure.systems[0].bars[1].multi_rest = None;
+        structure.systems[0].bars[2].x1 += 10;
+        structure.systems[0].bars[3].x0 += 10;
+        assert_eq!(wanted(&structure, &[false], &[]), [(0, 1), (0, 2), (0, 3)]);
+        // Not twice.
+        let have = [reread(&structure.systems[0], 2, 0)];
+        assert_eq!(wanted(&structure, &[false], &have), [(0, 1), (0, 3)]);
+
+        // Read exactly, or not known: only a line drawn in.
+        let mut line = structure.systems[0].clone();
+        (line.added, line.staves) = (true, vec![(140, 180)]);
+        line.bars[0].multi_rest = Some(2);
+        structure.systems.push(line);
+        for exact in [&[true][..], &[]] {
+            assert_eq!(wanted(&structure, exact, &have), [(1, 1), (1, 2), (1, 3)]);
+        }
+
+        // Another height: all of the line's bars.
+        let mut taller = Structure::of(&pages);
+        taller.systems[0].staves = vec![(40, 90)];
+        assert_eq!(wanted(&taller, &[false], &[]), [(0, 0), (0, 2), (0, 3)]);
+    }
+
+    #[test]
+    fn bars_read_again_take_what_was_found() {
+        let mut pages = page(&[2, 2, 4]);
+        let measures = &mut pages[0].systems[0].staves[0].measures;
+        measures[1].chords = vec![RawChord {
+            text: "F7".into(),
+            before: 1,
+            before_upper: 1,
+            at: 0.1,
+        }];
+        measures[1].markings = vec![RawMarking {
+            kind: crate::RawMarkingKind::Dynamic("mf".into()),
+            before: 0,
+            before_upper: 0,
+            at: 0.0,
+            past: 0.0,
+            offset: None,
+            below: true,
+        }];
+        let as_read = Structure::of(&pages);
+        let mut structure = as_read.clone();
+        let bars = &mut structure.systems[0].bars;
+        bars[0].x1 = bars[1].x1;
+        bars.remove(1);
+
+        // Joined, with more notes than were read before.
+        let again = [reread(&structure.systems[0], 0, 12)];
+        let applied = structure.apply_with(&pages, &again);
+        let staff = &applied[0].systems[0].staves[0];
+        let first = &staff.measures[0];
+        assert_eq!(first.events.len(), 12);
+        // What the person said about the bar holds.
+        assert_eq!((first.clef, first.key), (Some(RawClef::Treble), Some(0)));
+        assert_eq!(first.time, Some((4, 4)));
+        // The F7 starts at column 110, over the head centred on 115.
+        assert_eq!(
+            (first.chords[0].before, first.chords[0].text.as_str()),
+            (11, "F7")
+        );
+        assert_eq!(first.markings[0].before, 10);
+        // The other bar is as it was, to the letter.
+        let before = structure.apply(&pages);
+        assert_eq!(
+            serde_json::to_string(&staff.measures[1]).unwrap(),
+            serde_json::to_string(&before[0].systems[0].staves[0].measures[1]).unwrap()
+        );
+        xml(&Session::from_pages(&applied).score());
+
+        // Nothing found: the notes read before stay.
+        let nothing = [reread(&structure.systems[0], 0, 0)];
+        assert_eq!(json(&structure.apply_with(&pages, &nothing)), json(&before));
+        // The change undone: as first read, whatever was found since. Even
+        // there: a line drawn in over a deleted one leaves such a reading.
+        let there = [again[0].clone(), reread(&as_read.systems[0], 0, 3)];
+        assert_eq!(
+            json(&as_read.apply_with(&pages, &there)),
+            json(&as_read.apply(&pages))
+        );
+    }
+
+    #[test]
+    fn a_line_drawn_in_has_the_music_read_there() {
+        let pages = page(&[4]);
+        let mut structure = Structure::of(&pages);
+        let mut line = structure.systems[0].clone();
+        (line.added, line.staves) = (true, vec![(140, 180)]);
+        (line.bars[0].time, line.bars[0].keys) = (None, vec![None]);
+        let mut second = line.bars[0].clone();
+        (second.x0, second.x1) = (100, 199);
+        line.bars.push(second);
+        structure.systems.push(line);
+
+        let chord = RawChord {
+            text: "C7".into(),
+            ..RawChord::default()
+        };
+        let mut again = [0, 1].map(|b| reread(&structure.systems[1], b, 4 * (1 - b as u32)));
+        for r in &mut again {
+            r.measure.chords = vec![chord.clone()];
+        }
+        let applied = structure.apply_with(&pages, &again);
+        let measures = &applied[0].systems[1].staves[0].measures;
+        assert_eq!(measures[0].events.len(), 4);
+        assert_eq!((measures[0].unread, measures[1].unread), (false, true));
+        assert!(measures.iter().all(|m| m.chords == [chord.clone()]));
+        assert_eq!(measures[0].key, Some(0), "the key so far, not the one read");
+        let session = Session::from_pages(&applied);
+        assert_eq!(session.flagged(), vec![(0, 2)]);
     }
 
     #[test]
