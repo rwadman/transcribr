@@ -143,7 +143,8 @@ pub enum Flag {
     DisputedTime,
     /// No clef was read at the start of the system.
     UnreadClef,
-    /// The reading has tuplets inferred from the rhythm.
+    /// The reading has tuplets inferred from the rhythm: no number is
+    /// printed at them.
     InferredTuplet,
     /// A voice of the reading was only partly written and has been
     /// filled out with rests.
@@ -1364,9 +1365,9 @@ fn reading_of(voices: &MeasureVoices) -> Reading {
     } else if voices.uncertain {
         flags.push(Flag::PaddedVoice);
     }
-    // Triplets are inferred from the rhythm alone, so a measure that
-    // needed them is worth a look.
-    if voices.voices.iter().any(|v| !v.tuplets().is_empty()) {
+    // A measure that needed tuplets nobody printed a number at is worth a
+    // look; one with the number is read as surely as any other.
+    if voices.inferred_tuplets {
         flags.push(Flag::InferredTuplet);
     }
     Reading {
@@ -2022,6 +2023,32 @@ mod tests {
         pages[0].systems[0].staves[0].measures[2].uncertain = true;
         let mut session = Session::from_pages(&pages);
         assert_eq!(session.link_lookalikes(), 0);
+    }
+
+    /// The riff as a quarter-note triplet and a half note.
+    const TRIPLET: Lengths = Some([(1, 6), (1, 6), (1, 6), (1, 2)]);
+
+    #[test]
+    fn a_printed_triplet_is_not_overruled_by_plain_notes() {
+        let mut pages = bars_read(&[(RIFF, TRIPLET), (RIFF, None), (RIFF, None)]);
+        let measure = &mut pages[0].systems[0].staves[0].measures[0];
+        for event in &mut measure.events[..3] {
+            event.tuplet = Some((3, 2));
+        }
+        let mut session = Session::from_pages(&pages);
+        assert!(session.flagged().is_empty());
+        assert_eq!(session.link_lookalikes(), 0);
+        let tuplets = &session.parts[0].reading(0).voices[0].tuplets;
+        assert_eq!(tuplets.len(), 1);
+    }
+
+    #[test]
+    fn a_triplet_inferred_from_the_rhythm_follows_the_sure_readings() {
+        let pages = bars_read(&[(RIFF, TRIPLET), (RIFF, None), (RIFF, None)]);
+        let mut session = Session::from_pages(&pages);
+        assert_eq!(session.parts[0].reading(0).flags, [Flag::InferredTuplet]);
+        assert_eq!(session.link_lookalikes(), 2);
+        assert_eq!(session.parts[0].measures[0].same_as, Some(1));
     }
 
     #[test]

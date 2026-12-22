@@ -294,7 +294,8 @@ pub(crate) fn scan_text(staves: &[StaffLayout], found: &[Found], height: f64) ->
         if margin(f) && !is_jump(text) {
             continue;
         }
-        if let Some(k) = staff_of(f, staves) {
+        let over = (f.class == "rehearsalText").then(|| staff_under(f, staves));
+        if let Some(k) = over.flatten().or_else(|| staff_of(f, staves)) {
             near[k].push((f, text));
         }
     }
@@ -406,6 +407,23 @@ fn chord_symbols(f: &Found, text: &str) -> Vec<(f64, f64, String)> {
     out
 }
 
+/// How far from a staff its text can be, in staff spaces.
+const TEXT_REACH: f64 = 9.0;
+
+/// The staff a rehearsal mark is over: the next one below it, even if it
+/// is printed high, nearer the staff above.
+fn staff_under(f: &Found, staves: &[StaffLayout]) -> Option<usize> {
+    let y = f.y();
+    let below = |s: &StaffLayout| s.staff.top() - y;
+    staves
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| f.x1 > s.left as f64 - 8.0 * s.staff.staff_space && f.x0 < s.right as f64)
+        .filter(|(_, s)| (0.0..TEXT_REACH * s.staff.staff_space).contains(&below(s)))
+        .min_by(|a, b| below(a.1).total_cmp(&below(b.1)))
+        .map(|(k, _)| k)
+}
+
 /// The staff a text box belongs to: the nearest within nine spaces, but
 /// one just above a staff (chord symbols, tempo and rehearsal marks) is
 /// that staff's, even if the one above it is about as near.
@@ -421,7 +439,7 @@ fn staff_of(f: &Found, staves: &[StaffLayout]) -> Option<usize> {
             (k, away(s) * if over { 0.75 } else { 1.0 })
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))?;
-    (d < 9.0 * staves[k].staff.staff_space).then_some(k)
+    (d < TEXT_REACH * staves[k].staff.staff_space).then_some(k)
 }
 
 #[cfg(test)]
@@ -486,6 +504,17 @@ mod tests {
         let (_, marks, jumps) = scan_text(&staves, &found, 400.0).remove(0);
         assert!(marks.is_empty());
         assert_eq!(jumps, [(850.0, "D.S. al Coda".into())]);
+    }
+
+    #[test]
+    fn a_rehearsal_mark_goes_to_the_staff_below_it() {
+        // Its middle is 3.5 spaces under the first staff and 7.5 over the
+        // second.
+        let staves = [staff(100.0), staff(250.0)];
+        let found = [read("rehearsalText", (300.0, 330.0), (166.0, 184.0), "29")];
+        let text = scan_text(&staves, &found, 400.0);
+        assert!(text[0].1.is_empty());
+        assert_eq!(text[1].1, [(315.0, K::Rehearsal("29".into()), false)]);
     }
 
     #[test]

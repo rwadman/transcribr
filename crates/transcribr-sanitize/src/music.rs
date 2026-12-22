@@ -360,24 +360,26 @@ pub(crate) fn key_alter(step: Step, fifths: i8) -> i8 {
 /// fill `length` (the caller then falls back to a measure rest).
 #[cfg(test)]
 pub fn voice_events(events: &[RawEvent], length: Rational, clef: Clef, key: Key) -> Option<Voice> {
-    tied_voice(events, length, clef, key).map(|(voice, _)| voice)
+    tied_voice(events, length, clef, key).map(|(voice, ..)| voice)
 }
 
 /// Pitches tied on to the next note, per event of a voice.
 pub type Ties = Vec<Vec<Pitch>>;
 
-/// [`voice_events`], with the pitches each event ties on to the next.
+/// [`voice_events`], with the pitches each event ties on to the next and
+/// whether it has tuplets inferred from the rhythm ([`build_voice`]).
 fn tied_voice(
     events: &[RawEvent],
     length: Rational,
     clef: Clef,
     key: Key,
-) -> Option<(Voice, Ties)> {
+) -> Option<(Voice, Ties, bool)> {
     build_voice(events, &solve(events, length)?, length, clef, key)
 }
 
-/// A voice built from one of the solver's solutions, and its cost.
-type Built = (Voice, Ties, f64);
+/// A voice built from one of the solver's solutions ([`build_voice`]),
+/// and its cost.
+type Built = (Voice, Ties, bool, f64);
 
 /// The voices for the `k` cheapest solutions, cheapest first: `None`
 /// where a solution can't be written. Empty if nothing adds up.
@@ -391,20 +393,21 @@ fn tied_voices(
     solve_k(events, length, k)
         .into_iter()
         .map(|(durations, cost)| {
-            build_voice(events, &durations, length, clef, key).map(|(v, t)| (v, t, cost))
+            build_voice(events, &durations, length, clef, key).map(|(v, t, i)| (v, t, i, cost))
         })
         .collect()
 }
 
 /// The voice for `events` with the given `durations`, if every one can
-/// be written.
+/// be written; and whether any of its tuplets is inferred from the rhythm
+/// alone, not all of its events under a printed number.
 fn build_voice(
     events: &[RawEvent],
     durations: &[Rational],
     length: Rational,
     clef: Clef,
     key: Key,
-) -> Option<(Voice, Ties)> {
+) -> Option<(Voice, Ties, bool)> {
     let durations = durations.to_vec();
     // Each duration must be one written note value (a full-measure rest
     // is written as such, whatever its length).
@@ -427,6 +430,10 @@ fn build_voice(
     {
         return None;
     }
+    let inferred = events
+        .iter()
+        .zip(&ratios)
+        .any(|(e, ratio)| ratio.is_some() && e.tuplet.is_none());
     // The tuplet groups, closed where the solver closed them.
     let mut tuplets = Vec::new();
     let mut open = CLOSED;
@@ -485,7 +492,7 @@ fn build_voice(
         })
         .collect::<Option<Vec<Event>>>()?;
     let voice = Voice::with_tuplets(events, length, tuplets).ok()?;
-    Some((voice, ties))
+    Some((voice, ties, inferred))
 }
 
 /// A measure's voices, as [`measure_voices`] reads them.
@@ -499,6 +506,9 @@ pub struct MeasureVoices {
     /// Nothing read added up, so the durations were guessed to fit
     /// (see [`guessable`]); `uncertain` too.
     pub guessed: bool,
+    /// It has tuplets with no number printed at them, inferred from the
+    /// rhythm alone.
+    pub inferred_tuplets: bool,
     /// The solver's total cost for the durations (lower is likelier).
     pub cost: f64,
 }
@@ -510,7 +520,8 @@ impl MeasureVoices {
             ties: voices.iter().map(|b| b.1.clone()).collect(),
             uncertain,
             guessed: false,
-            cost: voices.iter().map(|b| b.2).sum(),
+            inferred_tuplets: voices.iter().any(|b| b.2),
+            cost: voices.iter().map(|b| b.3).sum(),
         }
     }
 }
@@ -591,7 +602,7 @@ pub fn measure_readings(
         let filled = longest_fill(events, length)?;
         let mut events = events.to_vec();
         events.extend(rests_for(length - filled));
-        tied_voice(&events, length, clef, key).map(|(v, t)| (v, t, 0.0))
+        tied_voice(&events, length, clef, key).map(|(v, t, i)| (v, t, i, 0.0))
     };
 
     // Every reading, keyed by where it came from: two voices (their
