@@ -12,6 +12,7 @@ use transcribr_sanitize::{
 use crate::accidentals::attach_accidentals;
 use crate::digits::DigitTemplates;
 use crate::events::staff_events_at;
+use crate::form;
 use crate::learned::{self, Found};
 use crate::markings;
 use crate::multirest::{count_glyphs, find_bar, read_count, MultiRest};
@@ -362,7 +363,7 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
     // Over the whole page at once: what is under one system's last staff
     // isn't also over the next one's first.
     let markings = found.map(|found| markings_around(&without_lines, &staves, found));
-    let systems = group_systems(binary, &staves)
+    let mut systems: Vec<SystemLayout> = group_systems(binary, &staves)
         .into_iter()
         .map(|members| {
             let mut system = build_system(&staves, members, found);
@@ -378,6 +379,9 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
             system
         })
         .collect();
+    if let Some(found) = found {
+        form::place(&without_lines, &staves, &mut systems, found);
+    }
 
     PageLayout {
         staves,
@@ -485,7 +489,8 @@ fn markings_around(clean: &GrayImage, staves: &[StaffLayout], found: &[Found]) -
     dynamics
         .into_iter()
         .zip(text)
-        .map(|(dynamics, (chords, marks))| {
+        .map(|(dynamics, (chords, marks, jumps))| {
+            let jumps = jumps.into_iter().map(|(x, text)| Placed::Jump(x, text));
             let chords = chords
                 .into_iter()
                 .map(|(x, root, text)| Placed::Chord(x, root, text));
@@ -494,6 +499,7 @@ fn markings_around(clean: &GrayImage, staves: &[StaffLayout], found: &[Found]) -
                 .chain(marks)
                 .map(Placed::Marking)
                 .chain(chords)
+                .chain(jumps)
                 .collect()
         })
         .collect()
@@ -597,6 +603,16 @@ fn place_markings(system: &mut SystemLayout, markings: &[Vec<Placed>]) {
             measure.x1 as f64
         };
         let here = |x: f64| x >= from && x < to;
+        // Said once for the whole system, though a score can print it over
+        // several staves.
+        for p in system.staves.iter().flat_map(|&k| &markings[k]) {
+            if let Placed::Jump(x, text) = p {
+                let jumps = &mut measure.structure.jumps;
+                if here(*x) && !jumps.contains(text) {
+                    jumps.push(text.clone());
+                }
+            }
+        }
         measure.markings = system
             .staves
             .iter()
@@ -634,6 +650,8 @@ pub(crate) enum Placed {
     Marking((f64, RawMarkingKind, bool)),
     /// Left edge, the middle of the root, text.
     Chord(f64, f64, String),
+    /// "D.S. al Coda" and the like: a column of its measure, and text.
+    Jump(f64, String),
 }
 
 /// [`read_music`] with the noteheads and rests from the learned
