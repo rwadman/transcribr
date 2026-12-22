@@ -480,6 +480,7 @@ mod tests {
     fn notes_before_the_first_readable_clef_use_that_clef() {
         let note = RawMeasure {
             events: vec![RawEvent {
+                marks: Vec::new(),
                 kind: RawEventKind::Notes(vec![RawHead::plain(0)]),
                 durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
                 voice: None,
@@ -555,6 +556,7 @@ mod tests {
     #[test]
     fn a_tie_across_the_barline_carries_its_accidental() {
         let note = |accidental, tied| RawEvent {
+            marks: Vec::new(),
             kind: RawEventKind::Notes(vec![RawHead {
                 position: 1,
                 accidental,
@@ -608,6 +610,7 @@ mod tests {
         let quarters = || RawMeasure {
             events: (0..4)
                 .map(|i| RawEvent {
+                    marks: Vec::new(),
                     kind: RawEventKind::Notes(vec![RawHead::plain(i)]),
                     durations: vec![(transcribr_ir::Rational::QUARTER, 0.0)],
                     voice: None,

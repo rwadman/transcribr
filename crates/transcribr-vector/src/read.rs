@@ -4,13 +4,15 @@
 //! ties), rests and tuplet numbers. Glyphs are SMuFL code points, so
 //! what each one is is known; only where it belongs is worked out here.
 
+use transcribr_ir::Mark;
 use transcribr_omr::{
     metronome_note, text_markings, Barline, Dynamic, Hairpin, HeadKind, HeaderReading, MeasureBox,
     MultiRest, PageLayout, Rest, RestKind, Staff, StaffLayout, Stem, SystemLayout, OVER_BARLINE,
 };
-use transcribr_sanitize::RawClef;
+use transcribr_sanitize::{RawClef, RawMarkingKind};
 
 use crate::extract::{Fill, Glyph, Line, VectorPage};
+use crate::marks::{note_marks, staff_of};
 
 type Head = transcribr_omr::Head;
 
@@ -471,6 +473,12 @@ fn measures(
         (above, below)
     };
 
+    // Every notehead's left edge and height: where glissandos go.
+    let all_heads: Vec<(f64, f64)> = glyphs
+        .iter()
+        .filter(|g| matches!(g.sym, Sym::Head(..)))
+        .map(|g| (g.g.x, g.g.y))
+        .collect();
     // Dynamics, hairpins, rehearsal and tempo marks and text around each
     // staff, read across the whole system.
     let markings: Vec<Vec<(f64, transcribr_sanitize::RawMarkingKind, bool)>> = (0..staves.len())
@@ -558,6 +566,7 @@ fn measures(
                 heads: Vec::new(),
                 rests: Vec::new(),
                 tuplet_marks: Vec::new(),
+                note_marks: Vec::new(),
                 repeats: Vec::new(),
                 chords: Vec::new(),
                 structure: Default::default(),
@@ -614,6 +623,30 @@ fn measures(
                     m.multi_rest = multi;
                 }
             }
+            for (k, &staff) in staves.iter().enumerate() {
+                let mine = |mark: Mark, x: f64, y: f64| {
+                    if x < x0 as f64 || x >= x1 as f64 {
+                        return false;
+                    }
+                    let inside = |k: &usize| {
+                        let (above, below) = band(*k);
+                        y >= above && y < below
+                    };
+                    let banded = (0..staves.len()).find(inside);
+                    let of =
+                        banded.map(|b| staff_of(mark, x, y, &m.heads, &m.rests, sp).unwrap_or(b));
+                    of == Some(k)
+                };
+                let read = note_marks(
+                    page,
+                    &m.heads[k],
+                    &all_heads,
+                    &mine,
+                    layouts[staff].right as f64,
+                    layouts[staff].staff.staff_space,
+                );
+                m.note_marks.push(read);
+            }
             if m.multi_rest.is_some() {
                 m.heads.iter_mut().for_each(Vec::clear);
                 m.rests.iter_mut().for_each(Vec::clear);
@@ -621,6 +654,20 @@ fn measures(
             m
         })
         .collect();
+    // "gliss." over a glissando's line says no more than the line does. The
+    // line can come from the measure before.
+    for k in 0..staves.len() {
+        let mut from_before = false;
+        for m in &mut measures {
+            let here = m.note_marks[k].iter().any(|n| n.mark.is_glissando());
+            if here || from_before {
+                m.markings[k].retain(|(_, kind, _)| {
+                    !matches!(kind, RawMarkingKind::Words(w) if w.trim().trim_end_matches('.').eq_ignore_ascii_case("gliss"))
+                });
+            }
+            from_before = here;
+        }
+    }
     // A rehearsal mark printed over a barline marks the measure after it;
     // over the line's last one, it is left there for the next line
     // ([`PageLayout::carry_marks_to_next_line`]).
@@ -941,7 +988,8 @@ impl StaffMeasure<'_, '_> {
     /// measure.
     fn tied(&self, head: &Head, right: f64) -> bool {
         let sp = self.sp;
-        self.page.fills.iter().filter(|f| f.curved).any(|f| {
+        let drawn = |f: &&Fill| f.curved && !f.stroked;
+        self.page.fills.iter().filter(drawn).any(|f| {
             let b = f.bounds;
             if b.height() > 1.5 * sp || b.width() < 0.8 * sp {
                 return false;

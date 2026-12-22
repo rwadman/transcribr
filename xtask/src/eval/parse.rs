@@ -36,6 +36,9 @@ pub struct Measure {
     /// Other markings: "dyn:mf", "wedge:crescendo", "wedge:stop",
     /// "reh:A", "tempo:92", "text:swing".
     pub markings: Vec<String>,
+    /// How its notes are played: articulations, ornaments, slides and the
+    /// like, each with its place and [`transcribr_ir::Mark::name`].
+    pub marks: Vec<(Rational, &'static str)>,
 }
 
 /// A chord symbol: where in the measure, and what it says.
@@ -345,6 +348,14 @@ fn parse_part(part: Node) -> Result<Vec<Staff>> {
                     let staff = child_num::<usize>(el, "staff")
                         .unwrap_or(1)
                         .clamp(1, staff_count);
+                    let place = Rational::new(onset, divisions);
+                    for mark in marks(el) {
+                        // Once for a chord, however many of its notes have it.
+                        let mark = (place, mark);
+                        if !current[staff - 1].marks.contains(&mark) {
+                            current[staff - 1].marks.push(mark);
+                        }
+                    }
                     current[staff - 1].events.push(Ev {
                         onset: Rational::new(onset, divisions),
                         duration: Rational::new(ticks, divisions),
@@ -376,6 +387,48 @@ fn parse_part(part: Node) -> Result<Vec<Staff>> {
         }
     }
     Ok(staves)
+}
+
+/// The marks in a note's `<notations>`, by [`transcribr_ir::Mark::name`].
+fn marks(note: Node) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for n in note
+        .children()
+        .filter(|n| n.has_tag_name("notations"))
+        .flat_map(|n| n.descendants())
+    {
+        let start = n.attribute("type") == Some("start");
+        let wavy = n.attribute("line-type") == Some("wavy");
+        let either = |plain, waves| vec![if wavy { waves } else { plain }];
+        out.extend(match n.tag_name().name() {
+            "staccato" => vec!["staccato"],
+            "staccatissimo" => vec!["staccatissimo"],
+            "tenuto" => vec!["tenuto"],
+            "detached-legato" => vec!["staccato", "tenuto"],
+            "accent" => vec!["accent"],
+            "strong-accent" => vec!["marcato"],
+            "fermata" => vec!["fermata"],
+            "trill-mark" => vec!["trill"],
+            "inverted-mordent" => vec!["short_trill"],
+            "mordent" => vec!["mordent"],
+            "turn" => vec!["turn"],
+            "inverted-turn" => vec!["inverted_turn"],
+            "tremolo" => vec!["tremolo"],
+            "falloff" => either("fall", "fall_wavy"),
+            "doit" => either("doit", "doit_wavy"),
+            "scoop" => either("scoop", "scoop_wavy"),
+            "plop" => either("plop", "plop_wavy"),
+            "glissando" | "slide" if start => either("glissando", "glissando_wavy"),
+            "stopped" => vec!["stopped"],
+            "open" | "open-string" => vec!["open"],
+            "up-bow" => vec!["up_bow"],
+            "down-bow" => vec!["down_bow"],
+            "breath-mark" => vec!["breath"],
+            "caesura" => vec!["caesura"],
+            _ => Vec::new(),
+        });
+    }
+    out
 }
 
 /// Applies an `<attributes>` element's clef, key and time to the staves

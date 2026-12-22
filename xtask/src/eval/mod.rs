@@ -555,9 +555,41 @@ fn f1(matched: usize, truth: usize, pred: usize) -> Option<f64> {
     pct(2 * matched, truth + pred)
 }
 
+/// The [`Counts::marks`] reported together; the rest are ornaments and
+/// the like.
+const ARTICULATIONS: &[&str] = &["staccato", "staccatissimo", "tenuto", "accent", "marcato"];
+const SLIDES: &[&str] = &[
+    "fall",
+    "fall_wavy",
+    "doit",
+    "doit_wavy",
+    "scoop",
+    "scoop_wavy",
+    "plop",
+    "plop_wavy",
+    "glissando",
+    "glissando_wavy",
+];
+
 /// (label, value) rows for one summary; `None` means "nothing to measure".
 fn metrics(s: &Summary) -> Vec<(&'static str, Option<f64>)> {
     let c = &s.counts;
+    let marks = |names: &[&str]| {
+        let of = |count: fn(&compare::Tally) -> usize| {
+            names
+                .iter()
+                .filter_map(|&n| c.marks.get(n))
+                .map(count)
+                .sum()
+        };
+        f1(of(|t| t.matched), of(|t| t.truth), of(|t| t.pred))
+    };
+    let other: Vec<&compare::Tally> = c
+        .marks
+        .iter()
+        .filter(|(n, _)| !ARTICULATIONS.contains(&n.as_str()) && !SLIDES.contains(&n.as_str()))
+        .map(|(_, tally)| tally)
+        .collect();
     vec![
         (
             "output ok (%)",
@@ -626,6 +658,16 @@ fn metrics(s: &Summary) -> Vec<(&'static str, Option<f64>)> {
                 c.markings[2].matched,
                 c.markings[2].truth,
                 c.markings[2].pred,
+            ),
+        ),
+        ("articulations (F1)", marks(ARTICULATIONS)),
+        ("falls, glissandos (F1)", marks(SLIDES)),
+        (
+            "ornaments, other marks (F1)",
+            f1(
+                other.iter().map(|t| t.matched).sum(),
+                other.iter().map(|t| t.truth).sum(),
+                other.iter().map(|t| t.pred).sum(),
             ),
         ),
         (

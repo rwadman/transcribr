@@ -78,6 +78,10 @@ pub struct Fill {
     /// The outline's corners and curve end points, in order.
     pub points: Vec<Point>,
     pub curved: bool,
+    /// Not a shape, but a curved line drawn with a pen (a fall): it ends
+    /// somewhere else than it starts. (The outline of a tie is drawn with
+    /// a pen too, over its filled shape.)
+    pub stroked: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -224,10 +228,10 @@ impl<'a> Device<'a> for Collector {
                     }
                 }
                 if let (false, DrawMode::Stroke(_)) = (straight, mode) {
-                    self.push_fill(&path);
+                    self.push_fill(&path, true);
                 }
             }
-            DrawMode::Fill(_) => self.push_fill(&path),
+            DrawMode::Fill(_) => self.push_fill(&path, false),
             DrawMode::Invisible => {}
         }
     }
@@ -276,14 +280,15 @@ impl<'a> Device<'a> for Collector {
 }
 
 impl Collector {
-    fn push_fill(&mut self, path: &BezPath) {
+    fn push_fill(&mut self, path: &BezPath, stroked: bool) {
         let bounds = path.bounding_box();
         // The page's white background.
         if bounds.width() >= self.page.width * 0.9 && bounds.height() >= self.page.height * 0.9 {
             return;
         }
-        let mut points = Vec::new();
+        let mut points: Vec<Point> = Vec::new();
         let mut curved = false;
+        let mut closed = false;
         for el in path.elements() {
             match *el {
                 PathEl::MoveTo(p) | PathEl::LineTo(p) => points.push(p),
@@ -291,13 +296,16 @@ impl Collector {
                     curved = true;
                     points.push(p);
                 }
-                PathEl::ClosePath => {}
+                PathEl::ClosePath => closed = true,
             }
         }
+        let ends = points.first().zip(points.last());
+        let open = !closed && ends.is_some_and(|(a, b)| a.distance(*b) > 0.5);
         self.page.fills.push(Fill {
             bounds,
             points,
             curved,
+            stroked: stroked && open,
         });
     }
 }

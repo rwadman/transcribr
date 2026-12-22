@@ -2,7 +2,7 @@
 //! (shared by the integration tests and the crate's own unit tests).
 
 use proptest::prelude::*;
-use transcribr_ir::Rational;
+use transcribr_ir::{Mark, Rational};
 use transcribr_sanitize::{
     RawChord, RawClef, RawEvent, RawEventKind, RawHead, RawMarking, RawMarkingKind, RawMeasure,
     RawPage, RawStaff, RawStructure, RawSystem,
@@ -64,8 +64,10 @@ pub fn arb_event() -> impl Strategy<Value = RawEvent> {
         prop::collection::vec((duration, 0.0f64..3.0), 1..4),
         voice,
         tuplet,
+        prop::collection::vec(prop::sample::select(Mark::NAMES.to_vec()), 0..3),
     )
-        .prop_map(|(kind, durations, voice, tuplet)| RawEvent {
+        .prop_map(|(kind, durations, voice, tuplet, marks)| RawEvent {
+            marks: marks.into_iter().map(|(mark, _)| mark).collect(),
             kind,
             durations,
             voice,
