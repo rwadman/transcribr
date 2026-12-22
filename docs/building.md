@@ -9,7 +9,12 @@ code. You need:
 - an internet connection for the first build, which downloads the
   dependencies and ONNX Runtime
 
-The app and the command-line tool can be installed separately.
+`cargo xtask setup`, in the steps below, installs what else is needed to work on
+transcribr, and names what you have to install yourself. Run it again whenever
+something seems to be missing; with `--check` it changes nothing.
+
+The app and the command-line tool can be installed separately. The command-line
+tool doesn't need `cargo xtask setup`.
 
 ## macOS
 
@@ -19,18 +24,18 @@ The app and the command-line tool can be installed separately.
    xcode-select --install
    ```
 
-2. Get the code and Tauri's build tool:
+2. Get the code and what else it needs:
 
    ```bash
    git clone https://github.com/rwadman/transcribr.git
    cd transcribr
-   cargo install tauri-cli --version "^2" --locked
+   cargo xtask setup
    ```
 
 3. Build the app, install it in `/Applications` and start it:
 
    ```bash
-   scripts/run-app.sh
+   cargo xtask app
    ```
 
    This replaces any transcribr already installed there, unless it's running
@@ -44,53 +49,41 @@ The app and the command-line tool can be installed separately.
 
 ## Linux
 
-1. Install the system libraries.
+1. Install a C compiler and OpenSSL's headers.
 
    Debian and Ubuntu:
 
    ```bash
    sudo apt update
-   sudo apt install git build-essential pkg-config curl file libssl-dev \
-     libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-     librsvg2-dev libxdo-dev
+   sudo apt install git curl build-essential pkg-config libssl-dev
    ```
 
    Fedora:
 
    ```bash
-   sudo dnf install git curl file openssl-devel webkit2gtk4.1-devel \
-     libappindicator-gtk3-devel librsvg2-devel libxdo-devel
-   sudo dnf group install "c-development"
+   sudo dnf install git curl gcc gcc-c++ make pkgconf-pkg-config openssl-devel
    ```
 
-   For other distributions, see
+   The next step installs the other libraries on these systems, with `sudo`. For
+   other distributions, see
    [Tauri's prerequisites](https://v2.tauri.app/start/prerequisites/#linux).
 
-2. Get the code and Tauri's build tool:
+2. Get the code and what else it needs:
 
    ```bash
    git clone https://github.com/rwadman/transcribr.git
    cd transcribr
-   cargo install tauri-cli --version "^2" --locked
+   cargo xtask setup
    ```
 
-3. Build the app's package and install it.
-
-   Debian and Ubuntu:
+3. Build the app, install it and start it:
 
    ```bash
-   (cd crates/transcribr-app && npm ci && cargo tauri build --bundles deb)
-   sudo apt install ./target/release/bundle/deb/*.deb
+   cargo xtask app
    ```
 
-   Fedora:
-
-   ```bash
-   (cd crates/transcribr-app && npm ci && cargo tauri build --bundles rpm)
-   sudo dnf install ./target/release/bundle/rpm/*.rpm
-   ```
-
-   Elsewhere, use `cargo tauri build --no-bundle` and put
+   This installs a `.deb` or `.rpm` package with `sudo`. On distributions with
+   neither apt nor dnf it only builds the app: put
    `target/release/transcribr-app` on your `PATH`.
 
 4. Install the command-line tool:
@@ -116,26 +109,17 @@ The app and the command-line tool can be installed separately.
    cargo install --path crates/transcribr-cli --locked
    ```
 
-3. To let `transcribr --review` find the app, set `TRANSCRIBR_APP`, then open
-   a new terminal:
-
-   ```powershell
-   setx TRANSCRIBR_APP "$env:LOCALAPPDATA\transcribr\transcribr-app.exe"
-   ```
-
 ### The app
 
 With the tools above and Node.js installed, run this in the `transcribr`
-folder:
+folder to build the app, install it and start it:
 
 ```powershell
-cargo install tauri-cli --version "^2" --locked
-cd crates\transcribr-app
-npm ci
-cargo tauri build --bundles nsis
+cargo xtask setup
+cargo xtask app
 ```
 
-That installer leaves out the models; see [below](#the-models).
+The installer leaves out the models; see [below](#the-models).
 
 The installer ends up in `target\release\bundle\nsis`, in the `transcribr`
 folder.
@@ -150,8 +134,8 @@ unless you add them, and the command-line tool never does.
 
 Get them from the releases that
 [detector.toml](../crates/transcribr-app/models/detector.toml) and
-[text.toml](../crates/transcribr-app/models/text.toml) name. On macOS and
-Linux, this downloads both to `crates/transcribr-app/models`:
+[text.toml](../crates/transcribr-app/models/text.toml) name. This downloads
+both to `crates/transcribr-app/models`:
 
 ```bash
 cargo xtask model fetch
@@ -167,4 +151,5 @@ Then put them in this folder, where both the app and the command-line tool look:
 
 Models there are used instead of the ones the app brings along. To build an app
 that includes them instead, leave them in `crates/transcribr-app/models` and add
-`--config tauri.model.json` to the `cargo tauri build` command.
+`--config tauri.model.json` when you run `cargo tauri build` in
+`crates/transcribr-app`.

@@ -113,7 +113,7 @@ jobs:
           done
 
       - name: Validate against the MusicXML 4.0 XSD
-        run: ./scripts/validate-xsd.sh samples/*.musicxml
+        run: cargo run -q -p xtask -- xsd samples/*.musicxml
 
       - uses: actions/cache@v6
         with:
@@ -136,9 +136,8 @@ jobs:
         env:
           MSCORE_BIN: /home/runner/musescore/squashfs-root/AppRun
         run: |
-          for f in samples/skeleton.musicxml samples/merged-*.musicxml $(ls samples/sample-*.musicxml | head -20); do
-            xvfb-run -a ./scripts/mscore-smoke-test.sh "$f"
-          done
+          xvfb-run -a cargo run -q -p xtask -- round-trip samples/skeleton.musicxml \
+            samples/merged-*.musicxml $(ls samples/sample-*.musicxml | head -20)
 
   changes:
     name: what changed

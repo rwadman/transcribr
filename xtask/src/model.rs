@@ -119,7 +119,7 @@ pub fn run(args: Args) -> Result<()> {
         .parent()
         .context("xtask has no parent folder")?;
     match args.cmd {
-        Cmd::Fetch => Kind::ALL.into_iter().try_for_each(|kind| fetch(root, kind)),
+        Cmd::Fetch => fetch_all(root),
         Cmd::Release { model, kind, tag } => release(root, kind, &model, &tag),
     }
 }
@@ -130,11 +130,29 @@ fn read_pin(root: &Path, kind: Kind) -> Result<Pin> {
     toml::from_str(&text).with_context(|| format!("reading {path:?}"))
 }
 
+pub fn fetch_all(root: &Path) -> Result<()> {
+    Kind::ALL.into_iter().try_for_each(|kind| fetch(root, kind))
+}
+
+/// Whether the models this commit goes with are there.
+pub fn is_fetched(root: &Path) -> Result<bool> {
+    for kind in Kind::ALL {
+        if !has(root, kind, &read_pin(root, kind)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn has(root: &Path, kind: Kind, pin: &Pin) -> bool {
+    fs::read(root.join(kind.model())).is_ok_and(|bytes| sha256_hex(&bytes) == pin.sha256)
+}
+
 fn fetch(root: &Path, kind: Kind) -> Result<()> {
     let pin = read_pin(root, kind)?;
     let (name, file) = (kind.model(), kind.file());
     let model = root.join(&name);
-    if fs::read(&model).is_ok_and(|bytes| sha256_hex(&bytes) == pin.sha256) {
+    if has(root, kind, &pin) {
         println!("{name} is already release {}", pin.release);
         return Ok(());
     }
