@@ -15,6 +15,7 @@
 //! compiled, and can break, on every one of them.
 
 use anyhow::{bail, ensure, Context, Result};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -84,24 +85,14 @@ pub fn run(args: Args) -> Result<()> {
 /// holds a folder for each kind.
 fn build(bundle: Option<&str>) -> Result<PathBuf> {
     let dir = util::workspace().join("crates/transcribr-app");
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let has_tauri = Command::new(&cargo)
-        .args(["tauri", "--version"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
     ensure!(
-        has_tauri,
-        "tauri-cli not found; install it with:\n  \
-         cargo install tauri-cli --version \"^2\" --locked"
+        has_tauri(),
+        "tauri-cli not found; `cargo xtask setup` installs it"
     );
     if !dir.join("node_modules").is_dir() {
-        // On Windows npm is a batch file, which is only found by its full name.
-        let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
-        exec(Command::new(npm).arg("ci").current_dir(&dir))?;
+        exec(Command::new(npm()).arg("ci").current_dir(&dir))?;
     }
-    let mut tauri = Command::new(&cargo);
+    let mut tauri = Command::new(cargo());
     tauri.args(["tauri", "build"]).current_dir(&dir);
     match bundle {
         Some(kind) => tauri.args(["--bundles", kind]),
@@ -109,6 +100,27 @@ fn build(bundle: Option<&str>) -> Result<PathBuf> {
     };
     exec(&mut tauri)?;
     Ok(util::target_dir().join("release").join("bundle"))
+}
+
+pub fn cargo() -> OsString {
+    std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
+}
+
+/// On Windows npm is a batch file, which is only found by its full name.
+pub fn npm() -> &'static str {
+    if cfg!(windows) {
+        "npm.cmd"
+    } else {
+        "npm"
+    }
+}
+
+/// Whether Tauri's build tool is installed, in the version the app needs.
+pub fn has_tauri() -> bool {
+    Command::new(cargo())
+        .args(["tauri", "--version"])
+        .output()
+        .is_ok_and(|out| out.stdout.starts_with(b"tauri-cli 2."))
 }
 
 fn install_macos(bundle: &Path) -> Result<()> {
@@ -191,11 +203,12 @@ fn newest(dir: &Path, extension: &str) -> Result<PathBuf> {
         .with_context(|| format!("the build left no .{extension} in {}", dir.display()))
 }
 
-fn on_path(program: &str) -> bool {
+pub fn on_path(program: &str) -> bool {
+    let program = format!("{program}{}", std::env::consts::EXE_SUFFIX);
     std::env::var_os("PATH")
         .iter()
         .flat_map(std::env::split_paths)
-        .any(|dir| dir.join(program).is_file())
+        .any(|dir| dir.join(&program).is_file())
 }
 
 /// Starts the app without waiting for it.
@@ -211,7 +224,7 @@ fn start(exe: &Path, files: &[PathBuf]) -> Result<()> {
 }
 
 /// Runs a command, and fails if it does.
-fn exec(command: &mut Command) -> Result<()> {
+pub fn exec(command: &mut Command) -> Result<()> {
     let name = command.get_program().to_string_lossy().into_owned();
     let status = command
         .status()

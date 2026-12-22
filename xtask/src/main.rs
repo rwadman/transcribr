@@ -15,6 +15,7 @@ mod musescore;
 mod musicxml;
 mod pdf;
 mod round_trip;
+mod setup;
 mod signature_templates;
 mod util;
 mod xsd;
@@ -30,6 +31,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Install what development on transcribr needs, or with --check only say
+    /// what is missing. Run it first in a new checkout.
+    Setup(setup::Args),
     /// Build the desktop app, install it on this system and start it
     /// (macOS, Windows and Linux).
     App(app::Args),
@@ -71,6 +75,7 @@ enum Cmd {
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().cmd {
+        Cmd::Setup(args) => setup::run(args),
         Cmd::App(args) => app::run(args),
         Cmd::RoundTrip(args) => round_trip::run(args),
         Cmd::Xsd(args) => xsd::run(args),

@@ -9,7 +9,12 @@ code. You need:
 - an internet connection for the first build, which downloads the
   dependencies and ONNX Runtime
 
-The app and the command-line tool can be installed separately.
+`cargo xtask setup`, in the steps below, installs what else is needed to work on
+transcribr, and names what you have to install yourself. Run it again whenever
+something seems to be missing; with `--check` it changes nothing.
+
+The app and the command-line tool can be installed separately. The command-line
+tool doesn't need `cargo xtask setup`.
 
 ## macOS
 
@@ -19,12 +24,12 @@ The app and the command-line tool can be installed separately.
    xcode-select --install
    ```
 
-2. Get the code and Tauri's build tool:
+2. Get the code and what else it needs:
 
    ```bash
    git clone https://github.com/rwadman/transcribr.git
    cd transcribr
-   cargo install tauri-cli --version "^2" --locked
+   cargo xtask setup
    ```
 
 3. Build the app, install it in `/Applications` and start it:
@@ -44,34 +49,31 @@ The app and the command-line tool can be installed separately.
 
 ## Linux
 
-1. Install the system libraries.
+1. Install a C compiler and OpenSSL's headers.
 
    Debian and Ubuntu:
 
    ```bash
    sudo apt update
-   sudo apt install git build-essential pkg-config curl file libssl-dev \
-     libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
-     librsvg2-dev libxdo-dev
+   sudo apt install git curl build-essential pkg-config libssl-dev
    ```
 
    Fedora:
 
    ```bash
-   sudo dnf install git curl file openssl-devel webkit2gtk4.1-devel \
-     libappindicator-gtk3-devel librsvg2-devel libxdo-devel
-   sudo dnf group install "c-development"
+   sudo dnf install git curl gcc gcc-c++ make pkgconf-pkg-config openssl-devel
    ```
 
-   For other distributions, see
+   The next step installs the other libraries on these systems, with `sudo`. For
+   other distributions, see
    [Tauri's prerequisites](https://v2.tauri.app/start/prerequisites/#linux).
 
-2. Get the code and Tauri's build tool:
+2. Get the code and what else it needs:
 
    ```bash
    git clone https://github.com/rwadman/transcribr.git
    cd transcribr
-   cargo install tauri-cli --version "^2" --locked
+   cargo xtask setup
    ```
 
 3. Build the app, install it and start it:
@@ -113,7 +115,7 @@ With the tools above and Node.js installed, run this in the `transcribr`
 folder to build the app, install it and start it:
 
 ```powershell
-cargo install tauri-cli --version "^2" --locked
+cargo xtask setup
 cargo xtask app
 ```
 
