@@ -4,6 +4,12 @@ Reads PDFs, scans and photos of sheet music and writes a score that MuseScore
 opens. In the desktop app you check the bars transcribr isn't sure of, then
 export MusicXML. There is also a command-line tool.
 
+> [!NOTE]
+> **transcribr is vibe coded.** AI (Claude) wrote practically all of it: the
+> code, the tests and the documentation, directed by a human. There are
+> automated tests, but don't assume that a person has reviewed the code. Check
+> the scores it makes before you rely on them.
+
 ## Installing
 
 | System | Download |
