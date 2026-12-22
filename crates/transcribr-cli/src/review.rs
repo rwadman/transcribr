@@ -12,7 +12,7 @@ pub fn open(inputs: &[PathBuf]) -> Result<(), String> {
     let app = find_app().ok_or_else(|| {
         format!(
             "can't find the transcribr app ({APP}); build it with \
-             `cargo build` in crates/transcribr-app, or set TRANSCRIBR_APP to its path"
+             `cargo xtask app`, or set TRANSCRIBR_APP to its path"
         )
     })?;
     let inputs: Vec<PathBuf> = inputs
@@ -28,7 +28,8 @@ pub fn open(inputs: &[PathBuf]) -> Result<(), String> {
 }
 
 /// The app: `TRANSCRIBR_APP`, else next to this executable, else on the
-/// `PATH`, else installed in /Applications (macOS).
+/// `PATH`, else where it is installed on macOS and Windows (on Linux that is
+/// on the `PATH`).
 fn find_app() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("TRANSCRIBR_APP") {
         return Some(PathBuf::from(path));
@@ -41,8 +42,14 @@ fn find_app() -> Option<PathBuf> {
         .into_iter()
         .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
         .map(|dir| dir.join(&exe));
-    let installed = cfg!(target_os = "macos")
-        .then(|| PathBuf::from(format!("/Applications/transcribr.app/Contents/MacOS/{APP}")));
+    let installed = if cfg!(target_os = "macos") {
+        Some(PathBuf::from("/Applications/transcribr.app/Contents/MacOS"))
+    } else if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("transcribr"))
+    } else {
+        None
+    }
+    .map(|dir| dir.join(&exe));
     beside
         .into_iter()
         .chain(on_path)

@@ -1,5 +1,6 @@
 //! Project tasks for transcribr. Run with `cargo xtask <task>`.
 
+mod app;
 mod corpus;
 mod dataset;
 mod degrade;
@@ -13,8 +14,10 @@ mod mscz;
 mod musescore;
 mod musicxml;
 mod pdf;
+mod round_trip;
 mod signature_templates;
 mod util;
+mod xsd;
 
 use clap::{Parser, Subcommand};
 
@@ -27,6 +30,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Build the desktop app, install it on this system and start it
+    /// (macOS, Windows and Linux).
+    App(app::Args),
+    /// Check that MusicXML files survive a round trip through MuseScore.
+    RoundTrip(round_trip::Args),
+    /// Validate MusicXML files against the MusicXML 4.0 schema (needs xmllint).
+    Xsd(xsd::Args),
     /// Build or update the test corpus from the folders listed in corpus/sources.toml
     /// (git-ignored: it names personal folders). Read-only against every source;
     /// only ever writes inside corpus/ and corpus.manifest.toml.
@@ -61,6 +71,9 @@ enum Cmd {
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().cmd {
+        Cmd::App(args) => app::run(args),
+        Cmd::RoundTrip(args) => round_trip::run(args),
+        Cmd::Xsd(args) => xsd::run(args),
         Cmd::Corpus(args) => corpus::run(args),
         Cmd::Eval(args) => eval::run(args),
         Cmd::Labels(args) => labels::run(args),

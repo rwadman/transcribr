@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "Project tasks for transcribr (corpus building, evaluation)"
+description = "Project tasks for transcribr (running the app, checking output, corpus building, evaluation)"
 
 [dependencies]
 anyhow = "1"
@@ -26,6 +26,7 @@ transcribr-input = { path = "../crates/transcribr-input" }
 transcribr-ir = { path = "../crates/transcribr-ir" }
 transcribr-musicxml = { path = "../crates/transcribr-musicxml" }
 transcribr-omr = { path = "../crates/transcribr-omr" }
+transcribr-pipeline = { path = "../crates/transcribr-pipeline" }
 transcribr-sanitize = { path = "../crates/transcribr-sanitize" }
 transcribr-vector = { path = "../crates/transcribr-vector" }
 walkdir = "2"

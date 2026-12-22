@@ -983,15 +983,18 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const url = `http://127.0.0.1:${server.address().port}/index.html`;
 
+const which = process.platform === "win32" ? "where" : "which";
 const chrome = [
   process.env.CHROME,
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
   "/Applications/Chromium.app/Contents/MacOS/Chromium",
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
   "google-chrome",
   "google-chrome-stable",
   "chromium",
   "chromium-browser",
-].find((c) => c && (c.includes("/") ? existsSync(c) : spawnSync("which", [c]).status === 0));
+].find((c) => c && (/[\\/]/.test(c) ? existsSync(c) : spawnSync(which, [c]).status === 0));
 if (!chrome) {
   console.error("smoke: no Chrome found; set CHROME to its path");
   process.exit(2);

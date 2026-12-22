@@ -30,7 +30,7 @@ The app and the command-line tool can be installed separately.
 3. Build the app, install it in `/Applications` and start it:
 
    ```bash
-   scripts/run-app.sh
+   cargo xtask app
    ```
 
    This replaces any transcribr already installed there, unless it's running
@@ -74,23 +74,14 @@ The app and the command-line tool can be installed separately.
    cargo install tauri-cli --version "^2" --locked
    ```
 
-3. Build the app's package and install it.
-
-   Debian and Ubuntu:
+3. Build the app, install it and start it:
 
    ```bash
-   (cd crates/transcribr-app && npm ci && cargo tauri build --bundles deb)
-   sudo apt install ./target/release/bundle/deb/*.deb
+   cargo xtask app
    ```
 
-   Fedora:
-
-   ```bash
-   (cd crates/transcribr-app && npm ci && cargo tauri build --bundles rpm)
-   sudo dnf install ./target/release/bundle/rpm/*.rpm
-   ```
-
-   Elsewhere, use `cargo tauri build --no-bundle` and put
+   This installs a `.deb` or `.rpm` package with `sudo`. On distributions with
+   neither apt nor dnf it only builds the app: put
    `target/release/transcribr-app` on your `PATH`.
 
 4. Install the command-line tool:
@@ -116,26 +107,17 @@ The app and the command-line tool can be installed separately.
    cargo install --path crates/transcribr-cli --locked
    ```
 
-3. To let `transcribr --review` find the app, set `TRANSCRIBR_APP`, then open
-   a new terminal:
-
-   ```powershell
-   setx TRANSCRIBR_APP "$env:LOCALAPPDATA\transcribr\transcribr-app.exe"
-   ```
-
 ### The app
 
 With the tools above and Node.js installed, run this in the `transcribr`
-folder:
+folder to build the app, install it and start it:
 
 ```powershell
 cargo install tauri-cli --version "^2" --locked
-cd crates\transcribr-app
-npm ci
-cargo tauri build --bundles nsis
+cargo xtask app
 ```
 
-That installer leaves out the models; see [below](#the-models).
+The installer leaves out the models; see [below](#the-models).
 
 The installer ends up in `target\release\bundle\nsis`, in the `transcribr`
 folder.
@@ -150,8 +132,8 @@ unless you add them, and the command-line tool never does.
 
 Get them from the releases that
 [detector.toml](../crates/transcribr-app/models/detector.toml) and
-[text.toml](../crates/transcribr-app/models/text.toml) name. On macOS and
-Linux, this downloads both to `crates/transcribr-app/models`:
+[text.toml](../crates/transcribr-app/models/text.toml) name. This downloads
+both to `crates/transcribr-app/models`:
 
 ```bash
 cargo xtask model fetch
@@ -167,4 +149,5 @@ Then put them in this folder, where both the app and the command-line tool look:
 
 Models there are used instead of the ones the app brings along. To build an app
 that includes them instead, leave them in `crates/transcribr-app/models` and add
-`--config tauri.model.json` to the `cargo tauri build` command.
+`--config tauri.model.json` when you run `cargo tauri build` in
+`crates/transcribr-app`.

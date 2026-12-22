@@ -82,11 +82,14 @@ npm ci                                   # once, in this directory
 cargo tauri dev                          # build the UI and start the app
 ```
 
+`cargo xtask app` builds the app for release, installs it on this system
+(macOS, Windows or Linux) and starts it.
+
 `transcribr --review sheet.pdf` opens a sheet in the app. It looks for
 the app in `TRANSCRIBR_APP`, next to the `transcribr` binary, on the
-`PATH`, and in `/Applications/transcribr.app`. "Open in MuseScore" finds
-MuseScore the way `scripts/mscore-smoke-test.sh` does: `MSCORE_BIN`,
-`mscore` on the `PATH`, then the default MuseScore 4 install location.
+`PATH`, and where it is installed on macOS and Windows. "Open in MuseScore"
+looks for MuseScore in `MSCORE_BIN`, as `mscore` on the `PATH`, then in the
+default MuseScore 4 install location.
 
 ## Releasing
 

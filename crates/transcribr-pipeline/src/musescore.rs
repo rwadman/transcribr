@@ -1,6 +1,5 @@
-//! Finding and starting MuseScore, the way `scripts/mscore-smoke-test.sh`
-//! finds it: `MSCORE_BIN`, else `mscore` on the `PATH`, else where the
-//! installer puts MuseScore 4.
+//! Finding and starting MuseScore: `MSCORE_BIN`, else `mscore` on the
+//! `PATH`, else where the installer puts MuseScore 4.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
