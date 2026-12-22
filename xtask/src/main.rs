@@ -7,6 +7,7 @@ mod degrade;
 mod detect;
 mod digit_templates;
 mod eval;
+mod install;
 mod labels;
 mod licenses;
 mod model;
@@ -31,11 +32,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Install everything: what the build needs, the command-line tool and the
+    /// desktop app, with the models. Run it again to update.
+    Install,
     /// Install what development on transcribr needs, or with --check only say
     /// what is missing. Run it first in a new checkout.
     Setup(setup::Args),
-    /// Build the desktop app, install it on this system and start it
-    /// (macOS, Windows and Linux).
+    /// Build the desktop app with the models, install it on this system and
+    /// start it (macOS, Windows and Linux).
     App(app::Args),
     /// Check that MusicXML files survive a round trip through MuseScore.
     RoundTrip(round_trip::Args),
@@ -68,13 +72,14 @@ enum Cmd {
     /// Collect the license texts of the Rust crates transcribr ships (writes
     /// licenses/rust-crates.txt).
     Licenses(licenses::Args),
-    /// Fetch the detector's model this commit goes with (to
+    /// Fetch the models this commit goes with (to
     /// crates/transcribr-app/models/), or publish a new one as a GitHub release.
     Model(model::Args),
 }
 
 fn main() -> anyhow::Result<()> {
     match Cli::parse().cmd {
+        Cmd::Install => install::run(),
         Cmd::Setup(args) => setup::run(args),
         Cmd::App(args) => app::run(args),
         Cmd::RoundTrip(args) => round_trip::run(args),

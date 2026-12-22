@@ -96,8 +96,9 @@ cargo tauri dev                          # build the UI and start the app
 
 The setup installs Tauri's build tool, the npm packages and the models, and on
 Linux the system's libraries. `cargo xtask app`, also in the root, builds the
-app for release, installs it on this system (macOS, Windows or Linux) and
-starts it.
+app for release with the models, installs it on this system (macOS, Windows or
+Linux) and starts it. `cargo xtask install` does all of that, and installs the
+command-line tool too.
 
 `transcribr --review sheet.pdf` opens a sheet in the app. It looks for
 the app in `TRANSCRIBR_APP`, next to the `transcribr` binary, on the
@@ -165,8 +166,9 @@ cargo tauri build --bundles app --config tauri.model.json
 ```
 
 `tauri.model.json` adds `models/detector.onnx` and `models/text.onnx` to the
-bundle; the workflows fetch the models the same way. For the
-command-line tool, point `TRANSCRIBR_DETECTOR` at `models/detector.onnx` and
+bundle; `cargo xtask app` and the workflows fetch the models the same way.
+`cargo xtask install` puts them in `share/transcribr`, next to the `bin` folder
+of the command-line tool, which looks there. For one run from `target/`, point `TRANSCRIBR_DETECTOR` at `models/detector.onnx` and
 `TRANSCRIBR_TEXT` at `models/text.onnx`.
 
 To ship a new model, `cargo xtask model release path/to/detector.onnx --tag
