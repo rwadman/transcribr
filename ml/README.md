@@ -3,8 +3,8 @@
 PLAN.md M6. The classical detectors in `transcribr-omr` are tuned on clean
 renders and fall apart on scans and photos. This trains a small CenterNet
 (5M parameters, plain convolutions; `detector/model.py`) to find noteheads,
-rests, clefs, accidentals, flags, dynamics, stems, barlines, beams and text
-regions, 81 classes in all. transcribr runs it with ONNX Runtime
+rests, clefs, accidentals, flags, dynamics, ornaments, slides, stems,
+barlines, beams and text regions, 105 classes in all. transcribr runs it with ONNX Runtime
 (`crates/transcribr-detector`).
 
 Everything here is trained on the local corpus, which can't be redistributed
@@ -25,7 +25,10 @@ cargo xtask dataset    # writes corpus/dataset/{train,val,test}.jsonl and classe
 vector PDF MuseScore exported alongside it. Each glyph is an exact SMuFL
 character, so the classes are fine-grained (`noteheadHalf`, `rest16th`,
 `accidentalNatural`, `timeSig6`, …). Things the PDF draws as lines and shapes
-come from the SVG labels. Each page comes in four music fonts (Leland,
+come from the SVG labels, which also tell which lines and curves are falls or
+glissandos. Slides are classes by shape alone (`slideUp`, `slideDown`,
+`glissando`, each straight or wavy): whether one is a fall, doit, scoop or
+plop depends on its side of the note, which `transcribr-omr` works out. Each page comes in four music fonts (Leland,
 Bravura, Petaluma and MuseJazz), plus a scan-like degraded copy of the default
 render. Titles in the corpus's test split go to `test`, which is never trained
 on. A quarter of the remaining titles are held out as `val`.
@@ -52,8 +55,21 @@ finder supplies each page's staff space. Clean renders are degraded on the fly
 - blur, noise, thresholding and JPEG;
 - small rotations, shear and scale changes.
 
+Some marks are rare in the corpus or, like mordents, not in it at all. So
+`detector/synth.py` draws ornaments, slides, breaths, caesuras and
+stopped/open signs at the real noteheads of 60% of the training pages, and a
+third of the crops are centred on such marks. It uses the music fonts of an
+installed MuseScore 4 (`MUSESCORE_FONTS` points at another folder of them).
+
 `train.py` scores the validation pages every 2000 steps and keeps the best
-checkpoint.
+checkpoint. It also scores the rare marks as drawn on validation pages:
+mordents, turns, stopped and open signs, breaths and caesuras have no real
+examples there, so nothing shows yet how well they're read on real scans.
+
+The wavy lines' precision there looks worse than it is. The detector often
+makes a second, less certain guess at the same line (a wavy fall as a
+`slideDown`, a trill line as a `glissandoWavy`), and only the surest line at
+each side of a note is kept.
 
 ## Using it
 
@@ -69,7 +85,8 @@ detector:
 
 - noteheads, with kind, cue size and x heads;
 - accidentals, dots, flags and rests;
-- tuplet numbers, measure-repeat signs, and barlines the pixel test missed.
+- tuplet numbers, measure-repeat signs, and barlines the pixel test missed;
+- articulations, ornaments, falls and other slides, breaths and caesuras.
 
 Staves, clefs, keys and time signatures are still read from the pixels. So
 are stems, beams and ties, except that the detector's stems and beams fill
@@ -79,6 +96,12 @@ To retrain with new classes, start from the old weights:
 
 ```bash
 uv run python train.py --init runs/detector/best.pt --lr 1e-3 --steps 12000 --out runs/detector2
+```
+
+If only the exported model is left, make a checkpoint from it first:
+
+```bash
+uv run python from_onnx.py --help
 ```
 
 ## Benchmark
@@ -94,6 +117,21 @@ End to end, on titles the detector wasn't trained on:
 cargo xtask eval --kind part --detector-split val --inputs clean,degraded
 TRANSCRIBR_DETECTOR= cargo xtask eval --kind part --detector-split val --inputs clean,degraded
 ```
+
+The 98 held-out parts before and after the ornaments, slides and breaths were
+added (clean / degraded scans, F1):
+
+| | before | after |
+|---|---|---|
+| falls, glissandos | 0.0 / 0.0 | 90.4 / 84.7 |
+| ornaments, other marks | 33.3 / 28.0 | 93.0 / 88.4 |
+| articulations | 79.1 / 67.4 | 79.0 / 67.3 |
+| notes | 95.4 / 84.6 | 95.4 / 84.5 |
+| rests | 87.6 / 79.9 | 87.7 / 79.9 |
+| accidentals (recall) | 94.2 / 81.4 | 93.7 / 80.2 |
+
+These parts have 90 trills, 52 falls, 2 short trills and 1 wavy glissando
+(missed); nothing else among the new marks.
 
 ## The text reader
 
