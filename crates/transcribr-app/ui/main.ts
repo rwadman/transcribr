@@ -703,6 +703,12 @@ function setBlend(amount: number) {
   if (showed !== amount > 0) renderScore();
 }
 
+/// The measure after this one, if it goes on on the same line.
+function nextOnLine(measures: Measure[], i: number): Measure | null {
+  const next = measures[i + 1];
+  return next?.location && !next.new_system && next.location.page === measures[i].location?.page ? next : null;
+}
+
 /// Where a measure's music goes on its page. Its box ends where the next
 /// one on its line starts: with a wide barline, there are some columns
 /// between the two.
@@ -710,9 +716,9 @@ function placeOfMeasure(measures: Measure[], i: number): PlacedBox {
   const { page, bounds } = measures[i].location!;
   const box: PlacedBox = { ...bounds, head: null };
   const staff = box.y1 - box.y0;
-  const next = measures[i + 1];
-  if (next?.location && !next.new_system && next.location.page === page) {
-    const gap = next.location.bounds.x0 - box.x1;
+  const next = nextOnLine(measures, i);
+  if (next) {
+    const gap = next.location!.bounds.x0 - box.x1;
     if (gap > 0 && gap < staff) box.x1 += gap - 1;
   }
   if (i === 0 || measures[i].new_system) {
@@ -765,6 +771,7 @@ function renderScore() {
                 {
                   id: `${p}/${measure}`,
                   box: placeOfMeasure(part.measures, measure),
+                  next: nextOnLine(part.measures, measure) ? `${p}/${measure + 1}` : null,
                   music: () => invoke<PlacedSnippet>("placed_musicxml", { part: p, measure }),
                 },
               ]

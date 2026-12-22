@@ -42,10 +42,16 @@ pub struct Args {
 }
 
 pub fn run(args: Args) -> Result<()> {
-    let mut setup = Setup {
-        check: args.check,
-        missing: 0,
-    };
+    prepare(args.check)?;
+    println!("\nReady. In crates/transcribr-app, start the app with:");
+    println!("  cargo tauri dev --config tauri.model.json");
+    Ok(())
+}
+
+/// Installs what is missing, or with `check` only names it. Fails if
+/// anything still is.
+pub fn prepare(check: bool) -> Result<()> {
+    let mut setup = Setup { check, missing: 0 };
     if cfg!(target_os = "linux") {
         setup.system_packages();
     }
@@ -95,8 +101,6 @@ pub fn run(args: Args) -> Result<()> {
     if setup.missing > 0 {
         anyhow::bail!("{} missing (see above)", setup.missing);
     }
-    println!("\nReady. In crates/transcribr-app, start the app with:");
-    println!("  cargo tauri dev --config tauri.model.json");
     Ok(())
 }
 

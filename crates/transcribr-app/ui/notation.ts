@@ -100,7 +100,8 @@ export async function renderPlaced(snippet: PlacedSnippet, box: PlacedBox): Prom
   if (box.head === null) return [await renderInto(snippet, box)];
   const head = await renderInto(snippet, { ...box, x0: box.head });
   const signs = ".clef, .keySig, .meterSig";
-  const others = [...head.querySelectorAll("g.measure > *, g.staff > g, g.layer > *")].filter(
+  // Ties from the bar before are next to the measure, not in it.
+  const others = [...head.querySelectorAll("g.system > *, g.measure > *, g.staff > g, g.layer > *")].filter(
     (g) => !g.matches(signs) && !g.querySelector(signs),
   );
   others.forEach((g) => g.remove());
@@ -113,6 +114,8 @@ async function renderInto(snippet: PlacedSnippet, box: Omit<PlacedBox, "head">):
     scale: 100,
     unit: UNIT,
     mnumInterval: 0,
+    // For joinTies.
+    svgAdditionalAttribute: ["note@pname", "note@oct", "tie@startid", "tie@endid"],
     // However little or much there is in it, it fills the line.
     minLastJustification: 0,
     pageMarginTop: 0,
@@ -161,4 +164,75 @@ async function renderInto(snippet: PlacedSnippet, box: Omit<PlacedBox, "head">):
   };
   for (const [name, value] of Object.entries(place)) svg.setAttribute(name, String(value));
   return document.importNode(svg, true);
+}
+
+/// A tie that a bar's drawing leaves open at its barline.
+interface OpenTie {
+  path: SVGPathElement;
+  /// Of the note it is on, in this bar.
+  pitch: string;
+  /// The drawing it is in.
+  svg: SVGElement;
+}
+
+/// The ties open at the end of a drawn bar, or at its start.
+function openTies(bar: Element | undefined, side: "start" | "end"): OpenTie[] {
+  const [here, there] = side === "end" ? ["startid", "endid"] : ["endid", "startid"];
+  return [...(bar?.querySelectorAll<SVGGElement>("g.tie") ?? [])].flatMap((tie) => {
+    const svg = tie.closest<SVGElement>(".definition-scale")?.parentElement as SVGElement | null | undefined;
+    const path = tie.querySelector("path");
+    const note = svg?.querySelector<SVGElement>(`[id="${tie.dataset[here]?.slice(1)}"]`);
+    if (!svg || !path || !note || svg.querySelector(`[id="${tie.dataset[there]?.slice(1)}"]`)) return [];
+    return [{ path, pitch: `${note.dataset.pname}${note.dataset.oct}`, svg }];
+  });
+}
+
+/// From a drawing's own coordinates (ten to a unit of its view box) to
+/// the page's pixels.
+function onPage(svg: SVGElement) {
+  const [x, y, width, height] = ["x", "y", "width", "height"].map((name) => Number(svg.getAttribute(name)));
+  const [, , w, h] = svg.getAttribute("viewBox")!.split(" ").map(Number);
+  return { x, y, sx: width / w / 10, sy: height / h / 10 };
+}
+
+/// Makes one curve of each tie from a drawn bar into the one drawn after
+/// it, where each has its half: the first bar's goes on to the note in the
+/// second, whose own is hidden. Without a bar on the other side, or a note
+/// there to go to, a tie is left open, as at a line break.
+export function joinTies(before: Element | undefined, after: Element | undefined) {
+  const out = openTies(before, "end");
+  const into = openTies(after, "start");
+  // As they were drawn, if they have been joined before.
+  for (const { path } of out) {
+    path.dataset.open ??= path.getAttribute("d")!;
+    path.setAttribute("d", path.dataset.open);
+  }
+  for (const { path } of into) path.removeAttribute("display");
+
+  for (const { path, pitch, svg } of out) {
+    const i = into.findIndex((t) => t.pitch === pitch);
+    if (i < 0) continue;
+    // Verovio's curve: there along its inner edge, back along its outer.
+    const points = (p: SVGPathElement) => p.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+    const a = points(path);
+    const b = points(into[i].path);
+    if (a.length !== 14 || b.length !== 14) continue;
+    const [half] = into.splice(i, 1);
+    const from = onPage(svg);
+    const to = onPage(half.svg);
+    const [x0, y0] = a;
+    const x1 = (to.x + b[6] * to.sx - from.x) / from.sx;
+    const inner = a[3] - y0;
+    const outer = a[9] - y0;
+    // One that curves the other way ends on the other side of its note:
+    // this one ends level with its start.
+    const y1 = Math.sign(b[3] - b[7]) === Math.sign(inner) ? (to.y + b[7] * to.sy - from.y) / from.sy : y0;
+    const bend = (x1 - x0) / 4;
+    path.setAttribute(
+      "d",
+      `M${x0},${y0} C${x0 + bend},${y0 + inner} ${x1 - bend},${y1 + inner} ${x1},${y1} ` +
+        `C${x1 - bend},${y1 + outer} ${x0 + bend},${y0 + outer} ${x0},${y0}`,
+    );
+    half.path.setAttribute("display", "none");
+  }
 }

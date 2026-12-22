@@ -8,6 +8,7 @@
 //!
 //! - `fetch` downloads those models to `crates/transcribr-app/models/`,
 //!   where the app's builds pick them up (`--config tauri.model.json`).
+//!   `cargo xtask app` and `install` do this themselves.
 //! - `release` publishes a new model and points its `.toml` at it.
 
 use anyhow::{bail, ensure, Context, Result};
@@ -129,6 +130,17 @@ struct Pin {
     sha256: String,
 }
 
+impl Pin {
+    /// Where the model is published, for messages.
+    fn source(&self) -> String {
+        match (&self.release, &self.url) {
+            (Some(tag), _) => format!("release {tag}"),
+            (None, Some(url)) => url.clone(),
+            (None, None) => "nowhere".into(),
+        }
+    }
+}
+
 pub fn run(args: Args) -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -157,6 +169,38 @@ pub fn is_fetched(root: &Path) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+/// Puts the fetched models in `dir`, in place of any that are there.
+pub fn install(root: &Path, dir: &Path) -> Result<()> {
+    fetch_all(root)?;
+    fs::create_dir_all(dir).with_context(|| format!("creating {dir:?}"))?;
+    for kind in Kind::ALL {
+        let to = dir.join(kind.file());
+        fs::copy(root.join(kind.model()), &to).with_context(|| format!("writing {to:?}"))?;
+    }
+    println!("installed the models in {}", dir.display());
+    Ok(())
+}
+
+/// Says so if the user's data folder has other models than the ones this
+/// commit goes with: they are used instead of the installed ones.
+pub fn warn_of_own(root: &Path) -> Result<()> {
+    for kind in Kind::ALL {
+        let Some(own) = transcribr_pipeline::user_model_path(&kind.file()) else {
+            continue;
+        };
+        let pin = read_pin(root, kind)?;
+        if sha256_hex(&fs::read(&own)?) != pin.sha256 {
+            println!(
+                "note: {} isn't the model from {}, and is used instead of it. \
+                 Remove it to use the installed one.",
+                own.display(),
+                pin.source()
+            );
+        }
+    }
+    Ok(())
 }
 
 fn has(root: &Path, kind: Kind, pin: &Pin) -> bool {
@@ -199,18 +243,17 @@ fn fetch(root: &Path, kind: Kind) -> Result<()> {
 }
 
 /// Downloads `file` from release `tag` of this repository to `to`: with
-/// `gh` if it's installed (which also reaches a private repository), else
-/// from the release's public URL with curl.
+/// `gh` if that works (which also reaches a private repository), else from
+/// the release's public URL with curl.
 fn download(root: &Path, file: &str, tag: &str, to: &Path) -> Result<()> {
     let gh = Command::new("gh")
         .current_dir(root)
         .args(["release", "download", tag, "--pattern", file, "--output"])
         .arg(to)
         .status();
-    match gh {
-        Ok(status) if status.success() => return Ok(()),
-        Ok(_) => bail!("gh couldn't download {file} from release {tag}"),
-        Err(_) => {} // no gh
+    // It may not be installed, or not logged in.
+    if gh.is_ok_and(|status| status.success()) {
+        return Ok(());
     }
     let url = format!(
         "https://github.com/{}/releases/download/{tag}/{file}",
