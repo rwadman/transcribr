@@ -12,8 +12,9 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use transcribr_ir::{
-    skeleton, Clef, ClefSign, Direction, DirectionKind, Event, Harmony, Key, Mark, Measure,
-    MeasureAttributes, NoteHead, PartBuilder, Pitch, Rational, Score, Step, Time, Tuplet, Voice,
+    skeleton, Clef, ClefSign, Direction, DirectionKind, Event, Harmony, Heading, Key, Mark,
+    Measure, MeasureAttributes, NoteHead, PartBuilder, Pitch, Rational, Score, Step, Time, Tuplet,
+    Voice,
 };
 
 use crate::music::{self, MeasureVoices, Ties};
@@ -31,6 +32,9 @@ pub struct Session {
     /// leaves the part unnamed, at concert pitch.
     #[serde(default)]
     pub instrument: Option<String>,
+    /// The titles, credits and part name on its first page of music.
+    #[serde(default, skip_serializing_if = "Heading::is_empty")]
+    pub heading: Heading,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -988,6 +992,11 @@ impl Session {
                 })
                 .collect(),
             instrument: None,
+            heading: pages
+                .iter()
+                .find(|p| !p.systems.is_empty())
+                .map(|p| p.heading.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -1383,6 +1392,7 @@ impl Session {
                 skeleton(&names, 1, Key::c_major(), four_four())
                     .expect("a one-measure skeleton is always valid")
             })
+            .with_heading(self.heading.clone())
     }
 }
 
@@ -1732,6 +1742,7 @@ mod tests {
         vec![
             RawPage::default(),
             RawPage {
+                heading: Default::default(),
                 systems: vec![RawSystem {
                     staves: vec![RawStaff {
                         measures: vec![measure],
@@ -1935,6 +1946,7 @@ mod tests {
             })
             .collect();
         vec![RawPage {
+            heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![RawStaff { measures }],
             }],
@@ -2180,6 +2192,7 @@ mod tests {
     #[test]
     fn why_a_measure_is_flagged_is_kept_apart() {
         let session = Session::from_pages(&[RawPage {
+            heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![
                     RawStaff {

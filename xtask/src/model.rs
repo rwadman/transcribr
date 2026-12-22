@@ -3,7 +3,8 @@
 //! release of its own, holding only the model (`detector.onnx` or
 //! `text.onnx`) and its checksum; `crates/transcribr-app/models/detector.toml`
 //! and `text.toml` name the releases the code at this commit goes with, and
-//! their hashes.
+//! their hashes. The models that read titles and names are PaddleOCR's:
+//! `ocr-find.toml` and `ocr-read.toml` say where its makers publish them.
 //!
 //! - `fetch` downloads those models to `crates/transcribr-app/models/`,
 //!   where the app's builds pick them up (`--config tauri.model.json`).
@@ -28,16 +29,24 @@ enum Kind {
     Detector,
     /// The text reader (`ml/export_text.py`).
     Text,
+    /// PaddleOCR's text detection.
+    #[value(skip)]
+    OcrFind,
+    /// PaddleOCR's text recognition.
+    #[value(skip)]
+    OcrRead,
 }
 
 impl Kind {
-    const ALL: [Kind; 2] = [Kind::Detector, Kind::Text];
+    const ALL: [Kind; 4] = [Kind::Detector, Kind::Text, Kind::OcrFind, Kind::OcrRead];
 
     /// The model's name: its file is `<name>.onnx`, its pin `<name>.toml`.
     fn name(self) -> &'static str {
         match self {
             Kind::Detector => "detector",
             Kind::Text => "text",
+            Kind::OcrFind => "ocr-find",
+            Kind::OcrRead => "ocr-read",
         }
     }
 
@@ -60,6 +69,7 @@ impl Kind {
         match self {
             Kind::Detector => "Detector model",
             Kind::Text => "Text reader model",
+            Kind::OcrFind | Kind::OcrRead => "Title reader model",
         }
     }
 
@@ -70,6 +80,7 @@ impl Kind {
             Kind::Text => {
                 "The text reader (chord symbols, rehearsal and tempo marks, other text on scans)"
             }
+            Kind::OcrFind | Kind::OcrRead => "Part of the reader of titles and names on scans",
         }
     }
 
@@ -78,6 +89,7 @@ impl Kind {
         match self {
             Kind::Detector => "TRANSCRIBR_DETECTOR",
             Kind::Text => "TRANSCRIBR_TEXT",
+            Kind::OcrFind | Kind::OcrRead => "TRANSCRIBR_OCR",
         }
     }
 }
@@ -90,8 +102,7 @@ pub struct Args {
 
 #[derive(clap::Subcommand)]
 enum Cmd {
-    /// Download the models detector.toml and text.toml name, check their
-    /// hashes, and put them in crates/transcribr-app/models/ (does nothing
+    /// Download the models the .toml files there name, check their hashes, and put them in crates/transcribr-app/models/ (does nothing
     /// for one that's already there).
     Fetch,
     /// Publish a model as a new GitHub release with only the model and its
@@ -108,11 +119,26 @@ enum Cmd {
     },
 }
 
-/// `detector.toml`: which release holds the model, and its SHA-256.
+/// `detector.toml`: which release of this repository holds the model, or
+/// the URL it is at elsewhere, and its SHA-256.
 #[derive(Deserialize, Serialize)]
 struct Pin {
-    release: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
     sha256: String,
+}
+
+impl Pin {
+    /// Where the model is published, for messages.
+    fn source(&self) -> String {
+        match (&self.release, &self.url) {
+            (Some(tag), _) => format!("release {tag}"),
+            (None, Some(url)) => url.clone(),
+            (None, None) => "nowhere".into(),
+        }
+    }
 }
 
 pub fn run(args: Args) -> Result<()> {
@@ -167,10 +193,10 @@ pub fn warn_of_own(root: &Path) -> Result<()> {
         let pin = read_pin(root, kind)?;
         if sha256_hex(&fs::read(&own)?) != pin.sha256 {
             println!(
-                "note: {} isn't release {}, and is used instead of it. \
+                "note: {} isn't the model from {}, and is used instead of it. \
                  Remove it to use the installed one.",
                 own.display(),
-                pin.release
+                pin.source()
             );
         }
     }
@@ -186,24 +212,33 @@ fn fetch(root: &Path, kind: Kind) -> Result<()> {
     let (name, file) = (kind.model(), kind.file());
     let model = root.join(&name);
     if has(root, kind, &pin) {
-        println!("{name} is already release {}", pin.release);
+        println!("{name} is already there");
         return Ok(());
     }
     let part = model.with_extension("onnx.part");
     let _ = fs::remove_file(&part);
-    download(root, &file, &pin.release, &part)?;
+    let from = match (&pin.release, &pin.url) {
+        (Some(tag), _) => {
+            download(root, &file, tag, &part)?;
+            format!("release {tag}")
+        }
+        (None, Some(url)) => {
+            download_url(url, &part)?;
+            url.clone()
+        }
+        (None, None) => bail!("{} names no release or url", kind.pin()),
+    };
     let got = sha256_hex(&fs::read(&part)?);
     if got != pin.sha256 {
         let _ = fs::remove_file(&part);
         bail!(
-            "release {}'s {file} has hash {got}, but {} expects {}",
-            pin.release,
+            "{file} from {from} has hash {got}, but {} expects {}",
             kind.pin(),
             pin.sha256
         );
     }
     fs::rename(&part, &model)?;
-    println!("fetched release {} to {name}", pin.release);
+    println!("fetched {name} from {from}");
     Ok(())
 }
 
@@ -224,6 +259,10 @@ fn download(root: &Path, file: &str, tag: &str, to: &Path) -> Result<()> {
         "https://github.com/{}/releases/download/{tag}/{file}",
         github_repo(root)?
     );
+    download_url(&url, to)
+}
+
+fn download_url(url: &str, to: &Path) -> Result<()> {
     let status = Command::new("curl")
         .args([
             "--fail",
@@ -233,7 +272,7 @@ fn download(root: &Path, file: &str, tag: &str, to: &Path) -> Result<()> {
             "--output",
         ])
         .arg(to)
-        .arg(&url)
+        .arg(url)
         .status()
         .context("running curl")?;
     ensure!(status.success(), "couldn't download {url}");
@@ -293,7 +332,8 @@ fn release(root: &Path, kind: Kind, model: &Path, tag: &str) -> Result<()> {
         root,
         kind,
         &Pin {
-            release: tag.to_string(),
+            release: Some(tag.to_string()),
+            url: None,
             sha256,
         },
     )?;
@@ -305,6 +345,7 @@ fn write_pin(root: &Path, kind: Kind, pin: &Pin) -> Result<()> {
     let whose = match kind {
         Kind::Detector => "The detector's model",
         Kind::Text => "The text reader's model",
+        Kind::OcrFind | Kind::OcrRead => bail!("{} isn't released here", kind.name()),
     };
     let header = format!(
         "# {whose} that goes with this commit: a GitHub release\n\

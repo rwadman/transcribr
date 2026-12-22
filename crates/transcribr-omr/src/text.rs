@@ -54,6 +54,16 @@ pub fn chord_sequence(text: &str) -> bool {
 /// its bottom), its size, and what it says.
 pub type TextLine = (f64, f64, f64, f64, String);
 
+/// A line of text over a page's first staff, and the box around it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeaderLine {
+    pub text: String,
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
 /// The markings among `lines`, by a staff from `top` to `bottom` whose
 /// lines run from `left` to `right`, with staff space `sp`: tempo marks
 /// and words worth keeping, with their left edge and whether they're

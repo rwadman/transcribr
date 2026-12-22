@@ -35,4 +35,6 @@ pub use signatures::{
     SignatureTemplates, Symbol,
 };
 pub use staff::{detect_staves, fit_staff, Staff};
-pub use text::{chord_sequence, is_jump, is_music, metronome_note, text_markings, TextLine};
+pub use text::{
+    chord_sequence, is_jump, is_music, metronome_note, text_markings, HeaderLine, TextLine,
+};

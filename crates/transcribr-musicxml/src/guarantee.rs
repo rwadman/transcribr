@@ -41,6 +41,7 @@ fn verified(score: &Score, write: fn(&Score) -> Result<String, WriteError>) -> V
     let fallback =
         transcribr_ir::skeleton(&part_names, measure_count, Key::c_major(), Time::common())
             .expect("a skeleton of plain measure rests is always a valid score");
+    let fallback = fallback.with_heading(score.heading().clone());
     // Still for the same instruments.
     let fallback = score
         .parts()

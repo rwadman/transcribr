@@ -132,7 +132,8 @@ pub fn merge(inputs: &[MergeInput]) -> Result<Merged, MergeError> {
 
     let names: Vec<String> = parts.iter().map(|p| p.name.clone()).collect();
     let measures = parts[0].measures.len();
-    let mut score = head(&roots[0], &inputs[0].name[..common], &parts);
+    let titled = roots.iter().find(|r| has_title(r)).unwrap_or(&roots[0]);
+    let mut score = head(titled, &inputs[0].name[..common], &parts);
     let mut entries = parts.iter().map(|p| p.score_part.clone());
     for entry in part_list.children.iter_mut().filter(|e| e.is("score-part")) {
         *entry = entries.next().expect("one entry was made per part");
@@ -1147,8 +1148,16 @@ fn put_at(
     measure.children.insert(position, direction);
 }
 
-/// The score up to its part list: titles and names from the first file,
-/// and staves small enough for a page to hold all the parts.
+fn has_title(score: &Element) -> bool {
+    score.children.iter().any(|c| {
+        c.is("movement-title") && !c.text.trim().is_empty()
+            || c.text_of("work-title").is_some_and(|t| !t.is_empty())
+    })
+}
+
+/// The score up to its part list: titles and names from the first file
+/// that has a title, and staves small enough for a page to hold all the
+/// parts.
 fn head(first: &Element, title: &str, parts: &[Part]) -> Element {
     let mut score = Element::new("score-partwise").attribute("version", "4.0");
     for child in &first.children {
@@ -1170,12 +1179,8 @@ fn head(first: &Element, title: &str, parts: &[Part]) -> Element {
         }
     }
     let title = title.replace('_', " ");
-    let titled = score.children.iter().any(|c| {
-        c.is("movement-title") && !c.text.trim().is_empty()
-            || c.text_of("work-title").is_some_and(|t| !t.is_empty())
-    });
     let title = title.trim_matches(|c: char| !c.is_alphanumeric());
-    if !titled && !title.is_empty() {
+    if !has_title(&score) && !title.is_empty() {
         score
             .children
             .retain(|c| !c.is("work") && !c.is("movement-title"));

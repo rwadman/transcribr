@@ -296,6 +296,7 @@ mod tests {
             ..RawMeasure::default()
         };
         let raw = vec![RawPage {
+            heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![RawStaff {
                     measures: vec![bar(0), bar(1)],
