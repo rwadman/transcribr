@@ -2,8 +2,9 @@ name: Release
 
 # Builds the desktop app for macOS, Linux and Windows, and installs and
 # starts each build. A tag like v0.2.0 also publishes them as a GitHub
-# release; see "Releasing" in crates/transcribr-app/README.md. To only
-# build, run `gh workflow run release.yml --ref <branch>`: the installers
+# release, and a push to main replaces those of the pre-release
+# `main-build`; see "Releasing" in crates/transcribr-app/README.md. To
+# only build, run `gh workflow run release.yml --ref <branch>`: the installers
 # are the run's artifacts.
 #
 # Pull requests that change the packaging build macOS and Linux here, and
@@ -13,15 +14,14 @@ on:
   workflow_dispatch:
   push:
     tags: ["v[0-9]*"]
-    # On main, for the build cache: tags and pull requests can only reuse main's.
+    # Also fills the build cache: tags and pull requests can only reuse main's.
     branches: [main]
-    paths:
-      - .github/workflows/release.yml
-      - Cargo.lock
-      - crates/transcribr-app/Cargo.lock
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - .github/release-notes.md
+      - scripts/fetch-models.sh
+      - scripts/publish.sh
       - scripts/version.sh
       - crates/transcribr-app/tauri.conf.json
       - crates/transcribr-app/build.rs
@@ -30,6 +30,11 @@ on:
 
 permissions:
   contents: read
+
+# One build of main at a time. Of the pushes that come meanwhile only the
+# newest waits, and none is stopped halfway through publishing.
+concurrency:
+  group: release-${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'main' || github.run_id }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -223,13 +228,13 @@ jobs:
   windows:
     name: Windows
     needs: version
-    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/windows.yml
 
   publish:
     name: publish
     needs: [macos, linux, windows]
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -245,24 +250,5 @@ jobs:
           path: installers
           merge-multiple: true
 
-      # The files are named without the version, so that
-      # releases/latest/download/<name> always gets the newest.
-      - name: Publish the release
-        run: |
-          cd installers
-          find . -type f
-          one() { test "$(find . -name "$1" | wc -l)" = 1; find . -name "$1" -exec mv {} "$2" \; ; }
-          mkdir ../assets
-          one '*.dmg' ../assets/transcribr-macos-arm64.dmg
-          one '*.deb' ../assets/transcribr-linux-x64.deb
-          one '*.rpm' ../assets/transcribr-linux-x64.rpm
-          one '*-setup.exe' ../assets/transcribr-windows-x64-setup.exe
-          cd ..
-          # What changed since the last version (the models have releases too).
-          previous=$(gh release list --exclude-drafts --limit 100 --json tagName \
-            -q '[.[].tagName | select(test("^v[0-9]"))][0] // ""')
-          changes=()
-          if [ -n "$previous" ]; then changes=(--generate-notes --notes-start-tag "$previous"); fi
-          gh release create "$GITHUB_REF_NAME" assets/* --verify-tag --latest \
-            --title "transcribr ${GITHUB_REF_NAME#v}" \
-            --notes-file .github/release-notes.md ${changes[@]+"${changes[@]}"}
+      - name: Publish the installers
+        run: scripts/publish.sh installers

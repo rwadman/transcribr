@@ -103,7 +103,16 @@ The "Release" workflow (`.github/workflows/release.yml`) stops if the tag and
 the version differ. It builds the app for macOS, Linux and Windows, installs
 each build and checks that the window opens, and only if all of them pass
 publishes them as a GitHub release. Its notes are `.github/release-notes.md`
-and the pull requests since the last version. To build without publishing:
+and the pull requests since the last version.
+
+Every push to `main` is built the same way, and replaces the files of the
+pre-release
+[main-build](https://github.com/rwadman/transcribr/releases/tag/main-build),
+whose notes name the commit. If more are pushed during a build, only the newest
+of them is built next. Older builds of `main` are the workflow runs' artifacts,
+which GitHub keeps for 90 days.
+
+To build without publishing:
 
 ```bash
 gh workflow run release.yml --ref <branch>

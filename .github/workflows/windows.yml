@@ -8,15 +8,8 @@ name: Windows build
 
 on:
   workflow_dispatch:
-  # From release.yml, which publishes the installer.
+  # From release.yml, for every push to main and every version.
   workflow_call:
-  # On main, for the build cache: pull requests can only reuse main's.
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/windows.yml
-      - Cargo.lock
-      - crates/transcribr-app/Cargo.lock
   pull_request:
     paths:
       - .github/workflows/windows.yml

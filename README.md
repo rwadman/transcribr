@@ -46,6 +46,11 @@ To open scores in MuseScore straight from the app, also install
   folder you downloaded it to.
 - **Fedora:** `sudo dnf install ./transcribr-linux-x64.rpm`
 
+To try what's new before it's released, get the
+[latest build from main](https://github.com/rwadman/transcribr/releases/tag/main-build).
+It may be unfinished, and work saved with it may not open in the released
+version.
+
 ## Building it yourself
 
 The command-line tool, and the app on other systems, you build yourself. That
