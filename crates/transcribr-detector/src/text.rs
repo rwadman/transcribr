@@ -100,8 +100,13 @@ impl TextReader {
 /// Where the line of words in a box ends: the detector's boxes for long
 /// lines can stop short. Its ink is followed to the right over columns
 /// with ink in the middle of the box's rows, and gaps no wider than a space
-/// between words.
-pub fn line_end(page: &GrayImage, (_, y0, x1, y1): (f32, f32, f32, f32)) -> f32 {
+/// between words, but not into one of `marks`: the boxes of the page's
+/// rehearsal marks, whose frame and text are ink too.
+pub fn line_end(
+    page: &GrayImage,
+    (_, y0, x1, y1): (f32, f32, f32, f32),
+    marks: &[(f32, f32, f32, f32)],
+) -> f32 {
     let h = y1 - y0;
     let (top, bottom) = (
         (y0 + 0.2 * h).max(0.0) as u32,
@@ -124,7 +129,12 @@ pub fn line_end(page: &GrayImage, (_, y0, x1, y1): (f32, f32, f32, f32)) -> f32 
         }
         x += 1;
     }
-    (right as f32).max(x1)
+    let mark = marks
+        .iter()
+        .filter(|m| (m.0 + m.2) / 2.0 > x1 && m.1 < y1 && m.3 > y0)
+        .map(|m| m.0)
+        .fold(f32::INFINITY, f32::min);
+    (right as f32).min(mark).max(x1)
 }
 
 /// Greedy CTC: each column's likeliest character, repeats and blanks
@@ -172,7 +182,11 @@ mod tests {
             letter(x);
         }
         letter(130);
-        assert_eq!(line_end(&page, (40.0, 15.0, 70.0, 25.0)), 107.0);
+        let line = (40.0, 15.0, 70.0, 25.0);
+        assert_eq!(line_end(&page, line, &[]), 107.0);
+        // A rehearsal mark on the line ends it; one on another doesn't.
+        assert_eq!(line_end(&page, line, &[(80.0, 12.0, 96.0, 28.0)]), 80.0);
+        assert_eq!(line_end(&page, line, &[(80.0, 30.0, 96.0, 39.0)]), 107.0);
     }
 
     #[test]
