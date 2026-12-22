@@ -426,6 +426,17 @@ pub fn given_staff(binary: &GrayImage, (top, bottom): (u32, u32), x0: u32, x1: u
     }
 }
 
+/// `staff`, found on the page, with where its lines start and end.
+pub fn on_staff(binary: &GrayImage, staff: Staff) -> StaffLayout {
+    let (left, right) = staff_extent(binary, &staff);
+    StaffLayout {
+        staff,
+        left,
+        right,
+        barlines: Vec::new(),
+    }
+}
+
 /// Reads one system whose bars are given, left to right: the first
 /// `count` of `staves`, the rest being the other staves of the page, whose
 /// symbols aren't this system's. `binary` and `found` are as for
@@ -477,6 +488,76 @@ pub fn read_given(
     let page = PageLayout {
         staves,
         systems: vec![system],
+        part_count: None,
+    };
+    page.to_raw_page().systems.remove(0)
+}
+
+/// Finds the bars of one system whose staves are given (the first `count`
+/// of `staves`, the rest being the other staves of the page), and reads
+/// what they start with, their barlines, endings and multi-bar rests, and
+/// their music. `binary` and `found` are as for [`read_given`]. It has no
+/// measures if none were found.
+pub fn find_bars(
+    binary: &GrayImage,
+    staves: Vec<StaffLayout>,
+    count: usize,
+    found: Option<&[Found]>,
+) -> RawSystem {
+    let mut staves = staves;
+    let count = count.min(staves.len());
+    if count == 0 {
+        return RawSystem::default();
+    }
+    let lines: Vec<Staff> = staves.iter().map(|s| s.staff.clone()).collect();
+    let clean = remove_staff_lines(binary, &lines);
+    // What is nearer to another line is that line's.
+    let own: Option<Vec<Found>> = found.map(|found| {
+        let nearest = learned::by_staff(found, &lines.iter().collect::<Vec<_>>());
+        nearest.into_iter().take(count).flatten().cloned().collect()
+    });
+    for layout in &mut staves[..count] {
+        let (staff, left, right) = (&layout.staff, layout.left, layout.right);
+        let mut barlines = find_barlines(&clean, staff, left, right);
+        if let Some(own) = &own {
+            barlines = learned::with_barlines(barlines, staff, own, left, right);
+        }
+        let dots = own
+            .as_ref()
+            .map_or(Vec::new(), |own| learned::repeat_dots(staff, own));
+        layout.barlines = read_types(&clean, staff, barlines, &dots);
+    }
+    let templates = SignatureTemplates::builtin();
+    let mut system = build_system(&staves, (0..count).collect(), own.as_deref());
+    detect_multi_rests(
+        binary,
+        &clean,
+        &staves,
+        &mut system,
+        &DigitTemplates::builtin(),
+    );
+    read_signatures(&clean, &staves, &mut system, &templates);
+    let mut systems = vec![system];
+    match (found, &own) {
+        (Some(found), Some(own)) => {
+            place_markings(&mut systems[0], &markings_around(&clean, &staves, found));
+            read_music_learned(&clean, &staves, &mut systems[0], own);
+            // Endings and signs stand high over the staff, but under the
+            // line above.
+            let top = staves[0].staff.top();
+            let above = staves[count..]
+                .iter()
+                .map(|s| s.staff.bottom())
+                .filter(|&y| y < top)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let under: Vec<Found> = found.iter().filter(|f| f.y() > above).cloned().collect();
+            form::place(&clean, &staves, &mut systems, &under);
+        }
+        _ => read_music(&clean, &staves, &mut systems[0], &templates),
+    }
+    let page = PageLayout {
+        staves,
+        systems,
         part_count: None,
     };
     page.to_raw_page().systems.remove(0)

@@ -236,6 +236,15 @@ window.__TAURI__ = {
           window.__staves = args.structure.systems.map((l) => l.staves);
           Object.assign(opened, { structure: args.structure, bars_checked: true });
           return structuredClone(opened);
+        case 'find_bars': {
+          // Two bars in 3/4, when a check asks for them.
+          if (!window.__findBars) return null;
+          const { structure, line } = structuredClone(args);
+          const [bar] = structure.systems[line].bars;
+          const middle = Math.round((bar.x0 + bar.x1) / 2);
+          structure.systems[line].bars = [{ ...bar, x1: middle, time: [3, 4] }, { ...bar, x0: middle }];
+          return structure;
+        }
         case 'reading_musicxml': return SNIPPET;
         case 'draft_musicxml': {
           const error = misfit(args.reading);
@@ -411,6 +420,20 @@ const mouse = (target, type, x, y) =>
     $('#remove-line').click();
     await wait(100);
     check(text('#status').startsWith('8 bars on 2 lines'), 'bars: after removing it, ' + text('#status'));
+
+    // The bars found there take its place, with their signatures.
+    window.__findBars = true;
+    key('l');
+    await wait(50);
+    mouse($('.page img'), 'mousedown', ...at(0.1, 0.6));
+    mouse(document, 'mousemove', ...at(0.9, 0.63));
+    mouse(document, 'mouseup', ...at(0.9, 0.63));
+    await wait(100);
+    window.__findBars = false;
+    check(text('#status').startsWith('10 bars on 3 lines'), 'bars: with the bars found, ' + text('#status'));
+    check(signs().includes('3/4') && $('#rereading').hidden, 'bars: and their time: ' + signs());
+    $('#remove-line').click();
+    await wait(100);
 
     // Or click on it: as wide as the others, on its staff lines.
     const click = async (y) => {

@@ -506,6 +506,27 @@ async fn set_structure(
     })
 }
 
+/// Finds the bars of a line just drawn in, with their clefs, keys and
+/// times. Returns the bars with them; `None` if none were found. Nothing
+/// is kept yet: the window has the bars while they are being checked.
+#[tauri::command]
+async fn find_bars(
+    state: State<'_, AppState>,
+    structure: Structure,
+    line: usize,
+) -> Result<Option<Structure>, String> {
+    let page = state.with_doc(|doc| {
+        let page = structure.systems.get(line).ok_or("no such line")?.page;
+        Ok::<_, String>(doc.pages.get(page).ok_or("no such page")?.clone())
+    })?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut structure = structure;
+        doc::find_bars(&mut structure, line, &page).then_some(structure)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// Sets what a part (of a single-part sheet) is played on; `None` leaves
 /// it unnamed at concert pitch. Returns the name as stored.
 #[tauri::command]
@@ -764,6 +785,7 @@ fn main() {
             draft_musicxml,
             edit,
             set_structure,
+            find_bars,
             link,
             unlink,
             lookalikes,

@@ -468,12 +468,22 @@ pub fn reread(
     pages: &BTreeMap<usize, Vec<u8>>,
     on_line: impl FnMut(usize),
 ) -> Vec<Reread> {
-    let page = |index: usize| {
-        let png = pages.get(&index)?;
-        let image = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
-        Some(image.into_luma8())
-    };
+    let page = |index: usize| decoded(pages.get(&index)?);
     transcribr_pipeline::reread(structure, lines, page, on_line)
+}
+
+/// Finds the bars of line `line` of `structure`, just drawn in, on its
+/// page `png`, with their clefs, keys and times, and puts them there.
+/// Returns whether there were any.
+pub fn find_bars(structure: &mut Structure, line: usize, png: &[u8]) -> bool {
+    decoded(png)
+        .and_then(|page| transcribr_pipeline::find_bars(structure, line, &page))
+        .is_some_and(|read| structure.fill_line(line, &read))
+}
+
+fn decoded(png: &[u8]) -> Option<image::GrayImage> {
+    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
+    Some(image.into_luma8())
 }
 
 fn first_bar(structure: &mut Structure) -> Option<&mut Bar> {
@@ -712,6 +722,41 @@ pub(crate) mod tests {
         let mut fresh = Session::from_pages(&as_read.apply(&raw));
         fresh.link_lookalikes();
         assert_eq!(json(&doc.session.parts), json(&fresh.parts));
+    }
+
+    #[test]
+    fn a_line_drawn_in_gets_its_bars() {
+        let doc = sheet();
+        let as_read = &doc.structure;
+        // Drawn over the staff exactly, loosely around the notes, and too
+        // narrow.
+        for (staff, x0, x1) in [
+            ((260, 325), 40, 659),
+            ((225, 345), 20, 680),
+            ((262, 320), 200, 500),
+        ] {
+            let mut structure = as_read.clone();
+            let line = &mut structure.systems[1];
+            line.added = true;
+            line.staves = vec![staff];
+            line.bars.truncate(1);
+            (line.bars[0].x0, line.bars[0].x1) = (x0, x1);
+            assert!(find_bars(&mut structure, 1, &doc.pages[0]));
+            let line = &mut structure.systems[1];
+            assert!(line.added);
+            (line.added, line.system) = (false, 1);
+            // Its staff lines' ends, give or take a pixel.
+            let left = &mut line.bars[0].x0;
+            assert!((39..=41).contains(left), "drawn at {staff:?}: {left}");
+            *left = 40;
+            assert_eq!(&structure, as_read, "drawn at {staff:?}");
+        }
+        // No staff there: it stays as drawn.
+        let mut structure = as_read.clone();
+        structure.systems[1].staves = vec![(365, 395)];
+        let drawn = structure.clone();
+        assert!(!find_bars(&mut structure, 1, &doc.pages[0]));
+        assert_eq!(structure, drawn);
     }
 
     #[test]

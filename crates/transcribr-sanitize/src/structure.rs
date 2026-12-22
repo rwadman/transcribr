@@ -431,6 +431,88 @@ impl Structure {
         }
     }
 
+    /// Gives line `line`, drawn in by hand, the bars found there (`read`,
+    /// with bounds) in place of its own, stating the time, keys and clefs
+    /// that change in it. The line after it keeps the keys and clefs it
+    /// had: each line shows its own. Returns whether there were any bars.
+    pub fn fill_line(&mut self, line: usize, read: &RawSystem) -> bool {
+        let Some(drawn) = self.systems.get(line) else {
+            return false;
+        };
+        let page = drawn.page;
+        let first = self.systems[..line].iter().all(|s| s.bars.is_empty());
+        // The piece's first bar states what it starts in, if nothing is
+        // read there: as it did before.
+        let start = self.in_force(if first { line + 1 } else { line });
+        let end = self.in_force(line + 1);
+
+        let mut read = read.clone();
+        let unread = |m: Option<&RawMeasure>| m.is_none_or(|m| m.time.is_none());
+        let no_time = read.staves.iter().all(|s| unread(s.measures.first()));
+        for (k, staff) in read.staves.iter_mut().enumerate() {
+            if let Some(m) = staff.measures.first_mut() {
+                if no_time {
+                    m.time = start.time.map(|(b, t)| (b as u32, t as u32));
+                }
+                m.key = m.key.filter(|&key| Key::new(key).is_ok());
+                m.key = m.key.or(start.key(k)).or(Some(0));
+                m.clef = m.clef.or(start.clef(k));
+            }
+        }
+        let found = Structure::of(&[RawPage {
+            systems: vec![read],
+        }]);
+        let Some(mut found) = found.systems.into_iter().next() else {
+            return false;
+        };
+        found.page = page;
+        found.added = true;
+        if !first {
+            let bar = &mut found.bars[0];
+            bar.time = bar.time.filter(|&t| t != start.time.unwrap_or((4, 4)));
+            for (k, key) in bar.keys.iter_mut().enumerate() {
+                *key = key.filter(|&key| key != start.key(k).unwrap_or(0));
+            }
+            for (k, clef) in bar.clefs.iter_mut().enumerate() {
+                *clef = clef.filter(|&clef| Some(clef) != start.clef(k));
+            }
+        }
+        self.systems[line] = found;
+
+        let now = self.in_force(line + 1);
+        let mut after = self.systems[line + 1..].iter_mut();
+        if let Some(next) = after.find_map(|s| s.bars.first_mut()) {
+            for (k, key) in next.keys.iter_mut().enumerate() {
+                if now.key(k) != end.key(k) {
+                    *key = key.or(end.key(k));
+                }
+            }
+            for (k, clef) in next.clefs.iter_mut().enumerate() {
+                if now.clef(k) != end.clef(k) {
+                    *clef = clef.or(end.clef(k));
+                }
+            }
+        }
+        true
+    }
+
+    /// The time, keys and clefs in force after the first `lines` lines.
+    fn in_force(&self, lines: usize) -> InForce {
+        let mut now = InForce::default();
+        for bar in self.systems.iter().take(lines).flat_map(|s| &s.bars) {
+            now.time = bar.time.or(now.time);
+            now.keys.resize(now.keys.len().max(bar.keys.len()), None);
+            for (key, change) in now.keys.iter_mut().zip(&bar.keys) {
+                *key = change.or(*key);
+            }
+            now.clefs.resize(now.clefs.len().max(bar.clefs.len()), None);
+            for (clef, change) in now.clefs.iter_mut().zip(&bar.clefs) {
+                *clef = change.or(*clef);
+            }
+        }
+        now
+    }
+
     /// How many bars of music this stands for, counting each multi-bar
     /// rest in full.
     pub fn bar_count(&self) -> u32 {
@@ -439,6 +521,24 @@ impl Structure {
             .flat_map(|s| &s.bars)
             .map(|b| b.multi_rest.filter(|&c| c >= 2).unwrap_or(1))
             .sum()
+    }
+}
+
+/// The time and each staff's key and clef at some point of the piece.
+#[derive(Default)]
+struct InForce {
+    time: Option<(u8, u8)>,
+    keys: Vec<Option<i8>>,
+    clefs: Vec<Option<RawClef>>,
+}
+
+impl InForce {
+    fn key(&self, staff: usize) -> Option<i8> {
+        self.keys.get(staff).copied().flatten()
+    }
+
+    fn clef(&self, staff: usize) -> Option<RawClef> {
+        self.clefs.get(staff).copied().flatten()
     }
 }
 
@@ -1225,6 +1325,65 @@ mod tests {
             json(&as_read.apply_with(&pages, &there)),
             json(&as_read.apply(&pages))
         );
+    }
+
+    #[test]
+    fn a_line_drawn_in_is_filled_with_the_bars_found() {
+        let pages = page(&[4, 4]);
+        let mut structure = Structure::of(&pages);
+        let mut drawn = structure.systems[0].clone();
+        drawn.added = true;
+        drawn.bars.truncate(1);
+        let bar = &mut drawn.bars[0];
+        (bar.time, bar.keys, bar.clefs) = (None, vec![None], vec![None]);
+        let mut next = drawn.clone();
+        next.added = false;
+        structure.systems.extend([drawn, next]);
+        let before = structure.clone();
+        let read = |change: &dyn Fn(&mut [RawMeasure])| {
+            let mut system = page(&[4, 4, 4])[0].systems[0].clone();
+            change(&mut system.staves[0].measures);
+            system
+        };
+
+        // Nothing new said: nothing changes there.
+        assert!(structure.fill_line(1, &read(&|_| {})));
+        let line = &structure.systems[1];
+        assert!(line.added && line.bars.len() == 3);
+        let says = |b: &Bar| (b.time, b.keys[0], b.clefs[0]);
+        assert!(line.bars.iter().all(|b| says(b) == (None, None, None)));
+        assert_eq!(structure.systems[2], before.systems[2]);
+
+        // The time goes on into the next line, which has its own key and
+        // clef.
+        let mut structure = before.clone();
+        assert!(structure.fill_line(
+            1,
+            &read(&|m| {
+                (m[0].clef, m[0].key) = (Some(RawClef::Bass), Some(2));
+                m[1].time = Some((3, 4));
+            })
+        ));
+        let bars = &structure.systems[1].bars;
+        assert_eq!(says(&bars[0]), (None, Some(2), Some(RawClef::Bass)));
+        assert_eq!(says(&bars[1]), (Some((3, 4)), None, None));
+        assert_eq!(
+            says(&structure.systems[2].bars[0]),
+            (None, Some(0), Some(RawClef::Treble))
+        );
+
+        // The first line states what isn't read as it did before.
+        let mut structure = before.clone();
+        structure.systems[0].bars[0].keys = vec![Some(-3)];
+        let unread = read(&|m| (m[0].clef, m[0].key, m[0].time) = (None, None, Some((2, 4))));
+        assert!(structure.fill_line(0, &unread));
+        assert_eq!(
+            says(&structure.systems[0].bars[0]),
+            (Some((2, 4)), Some(-3), Some(RawClef::Treble))
+        );
+
+        assert!(!structure.fill_line(0, &RawSystem::default()));
+        assert!(!structure.fill_line(9, &unread));
     }
 
     #[test]
