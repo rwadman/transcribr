@@ -12,8 +12,9 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use transcribr_ir::{
-    skeleton, Clef, ClefSign, Direction, DirectionKind, Event, Harmony, Heading, Key, Measure,
-    MeasureAttributes, NoteHead, PartBuilder, Pitch, Rational, Score, Step, Time, Tuplet, Voice,
+    skeleton, Clef, ClefSign, Direction, DirectionKind, Event, Harmony, Heading, Key, Mark,
+    Measure, MeasureAttributes, NoteHead, PartBuilder, Pitch, Rational, Score, Step, Time, Tuplet,
+    Voice,
 };
 
 use crate::music::{self, MeasureVoices, Ties};
@@ -187,6 +188,13 @@ pub struct ReadingVoice {
 pub enum ReadingEvent {
     Rest {
         duration: Fraction,
+        /// A fermata, a breath or a caesura at it.
+        #[serde(
+            with = "crate::music::marks",
+            default,
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        marks: Vec<Mark>,
     },
     Notes {
         duration: Fraction,
@@ -199,6 +207,13 @@ pub enum ReadingEvent {
         /// Drawn as x noteheads.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cross: bool,
+        /// Articulations, ornaments, slides and the like.
+        #[serde(
+            with = "crate::music::marks",
+            default,
+            skip_serializing_if = "Vec::is_empty"
+        )]
+        marks: Vec<Mark>,
     },
 }
 
@@ -576,7 +591,7 @@ impl SessionMeasure {
             let mut total = Rational::ZERO;
             for (e, event) in voice.events.iter().enumerate() {
                 let (duration, pitched) = match event {
-                    ReadingEvent::Rest { duration } => (duration, true),
+                    ReadingEvent::Rest { duration, .. } => (duration, true),
                     ReadingEvent::Notes {
                         duration, pitches, ..
                     } => (
@@ -702,6 +717,17 @@ impl SessionPart {
             })
             .collect();
         shape.iter().flatten().any(|e| e.is_some()).then_some(shape)
+    }
+
+    /// Whether two measures that are alike have the same marks at the same
+    /// notes: one that has a fall where the other doesn't can't follow it.
+    fn marked_alike(&self, a: usize, b: usize) -> bool {
+        let marks = |i: usize| {
+            let voices = &self.measures[i].reading().voices;
+            let events = voices.iter().flat_map(|v| &v.events);
+            events.map(ReadingEvent::marks).collect::<Vec<_>>()
+        };
+        marks(a) == marks(b)
     }
 }
 
@@ -1170,7 +1196,8 @@ impl Session {
 
     /// Links the measures that surely play the same, none of them checked
     /// by anyone yet, kept apart, or linked already; returns how many.
-    /// Among measures that look alike (as [`Session::lookalikes`]):
+    /// Among measures that look alike (as [`Session::lookalikes`]) and
+    /// have the same articulations and other marks:
     ///
     /// - if those whose rhythm recognition is sure of are at least two
     ///   and read exactly the same, the others follow the first of them:
@@ -1191,7 +1218,10 @@ impl Session {
                 .collect();
             let mut groups: Vec<Vec<usize>> = Vec::new();
             for &i in &open {
-                match groups.iter_mut().find(|g| part.alike(g[0], i)) {
+                match groups
+                    .iter_mut()
+                    .find(|g| part.alike(g[0], i) && part.marked_alike(g[0], i))
+                {
                     Some(group) => group.push(i),
                     None if SessionPart::shape(&part.measures[i]).is_some() => groups.push(vec![i]),
                     None => {}
@@ -1425,7 +1455,7 @@ impl Reading {
             let mut at = Rational::ZERO;
             for (e, event) in voice.events.iter().enumerate() {
                 order.push((at, v, e));
-                let (ReadingEvent::Rest { duration } | ReadingEvent::Notes { duration, .. }) =
+                let (ReadingEvent::Rest { duration, .. } | ReadingEvent::Notes { duration, .. }) =
                     event;
                 at = at + duration.to_rational().unwrap_or(Rational::ZERO);
             }
@@ -1464,6 +1494,12 @@ impl Reading {
 }
 
 impl ReadingEvent {
+    fn marks(&self) -> &[Mark] {
+        match self {
+            ReadingEvent::Rest { marks, .. } | ReadingEvent::Notes { marks, .. } => marks,
+        }
+    }
+
     /// Its pitches, those tied on among them; none for a rest.
     fn pitches_mut(&mut self) -> Vec<&mut SessionPitch> {
         match self {
@@ -1481,11 +1517,15 @@ impl ReadingVoice {
             .iter()
             .enumerate()
             .map(|(i, event)| match event {
-                Event::Rest { duration } => ReadingEvent::Rest {
+                Event::Rest { duration, marks } => ReadingEvent::Rest {
                     duration: Fraction::of(*duration),
+                    marks: marks.clone(),
                 },
                 Event::Chord {
-                    notes, duration, ..
+                    notes,
+                    duration,
+                    marks,
+                    ..
                 } => ReadingEvent::Notes {
                     duration: Fraction::of(*duration),
                     pitches: notes.iter().map(|n| SessionPitch::of(n.pitch)).collect(),
@@ -1497,6 +1537,7 @@ impl ReadingVoice {
                         .collect(),
                     slash: notes.iter().all(|n| n.slash),
                     cross: notes.iter().all(|n| n.cross),
+                    marks: marks.clone(),
                 },
             })
             .collect();
@@ -1520,8 +1561,9 @@ impl ReadingVoice {
         let mut events = Vec::with_capacity(self.events.len());
         for event in &self.events {
             match event {
-                ReadingEvent::Rest { duration } => {
-                    events.push(Event::rest(duration.to_rational()?));
+                ReadingEvent::Rest { duration, marks } => {
+                    let rest = Event::rest(duration.to_rational()?);
+                    events.push(rest.with_marks(marks.clone()));
                     ties.push(Vec::new());
                 }
                 ReadingEvent::Notes {
@@ -1530,6 +1572,7 @@ impl ReadingVoice {
                     tied,
                     slash,
                     cross,
+                    marks,
                 } => {
                     let heads: Vec<NoteHead> = pitches
                         .iter()
@@ -1544,7 +1587,8 @@ impl ReadingVoice {
                     if heads.is_empty() {
                         return None;
                     }
-                    events.push(Event::chord(heads, duration.to_rational()?));
+                    let chord = Event::chord(heads, duration.to_rational()?);
+                    events.push(chord.with_marks(marks.clone()));
                     ties.push(tied.iter().map(|p| p.to_pitch()).collect::<Option<_>>()?);
                 }
             }
@@ -1675,6 +1719,7 @@ mod tests {
     /// readings differ in which note is a half.
     fn ambiguous() -> Vec<RawPage> {
         let event = |position, half_cost| RawEvent {
+            marks: Vec::new(),
             kind: RawEventKind::Notes(vec![RawHead::plain(position)]),
             durations: vec![(Rational::QUARTER, 0.0), (Rational::HALF, half_cost)],
             voice: None,
@@ -1775,6 +1820,7 @@ mod tests {
         let mut session = Session::from_pages(&pages);
         let default = xml(&session.score());
         let quarter = |pitches: Vec<SessionPitch>| ReadingEvent::Notes {
+            marks: Vec::new(),
             duration: Fraction { num: 1, den: 4 },
             pitches,
             tied: Vec::new(),
@@ -1829,6 +1875,7 @@ mod tests {
 
         // Writing another replaces it.
         reading.voices[0].events[4] = ReadingEvent::Rest {
+            marks: Vec::new(),
             duration: Fraction { num: 1, den: 4 },
         };
         assert_eq!(session.edit(0, 0, reading), Ok(last));
@@ -1886,6 +1933,7 @@ mod tests {
                         .iter()
                         .enumerate()
                         .map(|(j, &position)| RawEvent {
+                            marks: Vec::new(),
                             kind: RawEventKind::Notes(vec![RawHead::plain(position)]),
                             durations: vec![(Rational::QUARTER, 0.0), (Rational::EIGHTH, 1.0)],
                             voice: None,
@@ -2016,6 +2064,24 @@ mod tests {
         assert_eq!(notes(&after, 2), notes(&before, 2));
         // Done once, there's nothing left to link.
         assert_eq!(session.link_lookalikes(), 0);
+    }
+
+    #[test]
+    fn a_bar_with_marks_of_its_own_does_not_follow_one_without() {
+        let mut pages = bars_read(&[(RIFF, None), (RIFF, None), (RIFF, None), (RIFF, SHORT)]);
+        let measures = &mut pages[0].systems[0].staves[0].measures;
+        for i in [1, 3] {
+            measures[i].events[3].marks = vec![Mark::Fall];
+        }
+        let mut session = Session::from_pages(&pages);
+        session.link_lookalikes();
+        let links: Vec<_> = session.parts[0]
+            .measures
+            .iter()
+            .map(|m| m.same_as)
+            .collect();
+        assert_eq!(links, vec![None, None, Some(0), None]);
+        assert_eq!(xml(&session.score()).matches("<falloff").count(), 2);
     }
 
     #[test]

@@ -3,6 +3,8 @@
 // to check, draw and take. Pitches are typed as in MuseScore's note
 // input: a letter, in the key, nearest the note before.
 
+import { fits, isAtEnd, toggled, type Mark } from "./marks.js";
+
 // ---- Readings, as transcribr_sanitize::Session sends them ----
 
 export interface Fraction {
@@ -17,8 +19,8 @@ export interface Pitch {
 }
 
 export type ReadingEvent =
-  | { kind: "rest"; duration: Fraction }
-  | { kind: "notes"; duration: Fraction; pitches: Pitch[]; tied: Pitch[]; slash?: boolean };
+  | { kind: "rest"; duration: Fraction; marks?: Mark[] }
+  | { kind: "notes"; duration: Fraction; pitches: Pitch[]; tied: Pitch[]; slash?: boolean; marks?: Mark[] };
 
 export interface TupletSpan {
   first: number;
@@ -137,6 +139,8 @@ export interface Note {
   /// Pitches tied on to the next note.
   tied: Pitch[];
   slash: boolean;
+  /// Articulations, ornaments, slides and the like.
+  marks: Mark[];
   /// The tuplet it's in, by id into `Draft.tuplets`.
   tuplet: number | null;
 }
@@ -219,6 +223,7 @@ export class Draft {
           pitches: event.kind === "notes" ? event.pitches : [],
           tied: event.kind === "notes" ? event.tied : [],
           slash: event.kind === "notes" && !!event.slash,
+          marks: event.marks ?? [],
           tuplet: span >= 0 ? ids[span] : null,
         };
       });
@@ -327,8 +332,8 @@ export class Draft {
         const events = notes.map((n): ReadingEvent => {
           const duration = this.duration(n);
           return n.rest
-            ? { kind: "rest", duration }
-            : { kind: "notes", duration, pitches: n.pitches, tied: n.tied, slash: n.slash };
+            ? { kind: "rest", duration, marks: n.marks }
+            : { kind: "notes", duration, pitches: n.pitches, tied: n.tied, slash: n.slash, marks: n.marks };
         });
         return { events, tuplets };
       }),
@@ -395,12 +400,12 @@ export class Draft {
   toggleRest() {
     const n = this.note;
     if (!n) {
-      this.notes.push({ rest: true, ...this.next, pitches: [], tied: [], slash: false, tuplet: null });
+      this.notes.push({ rest: true, ...this.next, pitches: [], tied: [], slash: false, marks: [], tuplet: null });
       this.selected = this.notes.length;
       return;
     }
     if (!n.rest) {
-      Object.assign(n, { rest: true, tied: [] });
+      Object.assign(n, { rest: true, tied: [], marks: n.marks.filter((m) => fits(m, true)) });
       return;
     }
     const before = this.notes.slice(0, this.selected).reverse();
@@ -412,6 +417,13 @@ export class Draft {
   toggleTie() {
     const n = this.note;
     if (n && !n.rest) n.tied = n.tied.length ? [] : [...n.pitches];
+  }
+
+  /// Gives the note `mark`, or takes it away. A mark it can't be with
+  /// (an accent, for a marcato) goes. At the end, the last note's.
+  toggleMark(mark: Mark) {
+    const n = this.note ?? this.notes[this.notes.length - 1];
+    if (n && fits(mark, n.rest)) n.marks = toggled(n.marks, mark);
   }
 
   /// Splits the note into `actual` notes that take its time, in the ratio
@@ -452,6 +464,7 @@ export class Draft {
       tuplet,
       pitches: [...n.pitches],
       tied: i + 1 === actual ? n.tied : [],
+      marks: n.marks.filter((m) => i === (isAtEnd(m) ? actual - 1 : 0)),
     }));
     notes.splice(at, 1, ...members);
     this.voices[this.voice] = notes;
@@ -470,25 +483,35 @@ export class Draft {
     const members = notes.slice(first, last + 1);
     const v = valueOf(members.map((m) => this.duration(m)).reduce(plus));
     if (v) {
-      notes.splice(first, members.length, { ...members[0], ...v, tuplet: null, tied: members[members.length - 1].tied });
+      const end = members[members.length - 1];
+      const marks = [...members[0].marks.filter((m) => !isAtEnd(m)), ...end.marks.filter(isAtEnd)];
+      notes.splice(first, members.length, {
+        ...members[0],
+        ...v,
+        tuplet: null,
+        tied: end.tied,
+        marks: marks.filter((m) => fits(m, members[0].rest)),
+      });
     } else {
       members.forEach((m) => (m.tuplet = null));
     }
     return first;
   }
 
-  /// A copy of the note after it, which takes over its tie. At the end,
+  /// A copy of the note after it, which takes over its tie, and its fall
+  /// or whatever else is at its end; its other marks aren't copied. At the end,
   /// a note of the next value, at the pitch of the note before.
   add() {
     const n = this.note;
     if (!n) {
       const pitches = [...(this.pitchedBefore(this.selected)?.pitches ?? [this.pitch])];
-      this.notes.push({ rest: false, ...this.next, pitches, tied: [], slash: false, tuplet: null });
+      this.notes.push({ rest: false, ...this.next, pitches, tied: [], slash: false, marks: [], tuplet: null });
       this.selected = this.notes.length;
       return;
     }
-    this.notes.splice(this.selected + 1, 0, { ...n, pitches: [...n.pitches], tied: n.tied });
+    this.notes.splice(this.selected + 1, 0, { ...n, pitches: [...n.pitches], marks: n.marks.filter(isAtEnd) });
     n.tied = [];
+    n.marks = n.marks.filter((m) => !isAtEnd(m));
     this.selected++;
   }
 
@@ -515,7 +538,7 @@ export class Draft {
     const from = this.pitchedBefore(this.selected)?.pitches[0] ?? (n && !n.rest ? n.pitches[0] : undefined) ?? this.pitch;
     const pitch = this.typed(step, from, false, this.selected);
     if (!n) {
-      this.notes.push({ rest: false, ...this.next, pitches: [pitch], tied: [], slash: false, tuplet: null });
+      this.notes.push({ rest: false, ...this.next, pitches: [pitch], tied: [], slash: false, marks: [], tuplet: null });
       this.selected = this.notes.length;
       return;
     }
@@ -613,6 +636,7 @@ const rest = (value: number): Note => ({
   pitches: [],
   tied: [],
   slash: false,
+  marks: [],
   tuplet: null,
 });
 

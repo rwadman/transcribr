@@ -1608,8 +1608,8 @@ span.tempo svg {
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 4px;
-  padding: 14px 6px 16px;
-  row-gap: 20px;
+  padding: 18px 6px 16px;
+  row-gap: 30px;
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -1643,6 +1643,21 @@ span.tempo svg {
   font: 600 10px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   white-space: nowrap;
   color: var(--muted);
+}
+
+/* Its articulations and the like, over it. */
+.chip .note-marks {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  color: var(--text);
+}
+
+/* Under the bracket, clear of its number. */
+.tuplet:has(.note-marks) {
+  padding-top: 15px;
 }
 
 .chip.selected .pitch {
@@ -1733,7 +1748,8 @@ span.tempo svg {
   border-radius: 6px;
 }
 
-#values {
+#values,
+#usual-marks {
   display: contents;
 }
 

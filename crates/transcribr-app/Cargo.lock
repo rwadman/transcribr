@@ -5259,6 +5259,7 @@ version = "0.1.0"
 dependencies = [
  "hayro",
  "kurbo",
+ "transcribr-ir",
  "transcribr-omr",
  "transcribr-sanitize",
 ]

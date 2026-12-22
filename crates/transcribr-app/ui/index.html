@@ -156,6 +156,11 @@
                   <input type="text" inputmode="numeric" id="tuplet-normal" aria-label="In the time of" placeholder="4" />
                   <button id="tuplet-make" title="Divide the note in this ratio">Make</button>
                 </div>
+                <div class="tool-row">
+                  <span id="usual-marks"></span>
+                  <button id="t-marks" title="Other articulations, ornaments, falls and slides">More marks…</button>
+                </div>
+                <div class="tool-row" id="mark-row" hidden></div>
               </div>
               <p class="fit" id="fit" role="status"></p>
               <div class="notation draft" id="draft-notation"></div>
@@ -165,6 +170,7 @@
                 <kbd>↑</kbd><kbd>↓</kbd> a semitone, <kbd>⌘↑</kbd><kbd>⌘↓</kbd> an octave.
                 Length: <kbd>W</kbd> doubles, <kbd>Q</kbd> halves; with <kbd>⇧</kbd>, to the next value, dots included.
                 Tuplets: <kbd>⌘2</kbd>–<kbd>⌘9</kbd>.
+                Marks: <kbd>⇧S</kbd> staccato, <kbd>⇧N</kbd> tenuto, <kbd>⇧V</kbd> accent, <kbd>⇧O</kbd> marcato.
               </details>
               <div class="editor-actions">
                 <button id="edit-cancel">Cancel <kbd>Esc</kbd></button>

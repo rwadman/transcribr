@@ -667,9 +667,13 @@ fn tied_to(reading: &Reading, length: Fraction) -> Option<Reading> {
             let tied = tied_out(voice);
             let events = values.iter().enumerate().map(|(i, &duration)| {
                 if i > 0 || tied.is_empty() {
-                    return ReadingEvent::Rest { duration };
+                    return ReadingEvent::Rest {
+                        duration,
+                        marks: Vec::new(),
+                    };
                 }
                 ReadingEvent::Notes {
+                    marks: Vec::new(),
                     duration,
                     pitches: tied.to_vec(),
                     tied: Vec::new(),
@@ -700,6 +704,7 @@ mod tests {
 
     fn note(position: i32, duration: (i64, i64), tied: bool) -> RawEvent {
         RawEvent {
+            marks: Vec::new(),
             kind: RawEventKind::Notes(vec![RawHead {
                 tied,
                 ..RawHead::plain(position)
@@ -800,6 +805,7 @@ mod tests {
             panic!("the first measure starts with a note");
         };
         let note = |num, den| ReadingEvent::Notes {
+            marks: Vec::new(),
             duration: Fraction { num, den },
             pitches: pitches.clone(),
             tied: Vec::new(),
@@ -835,6 +841,7 @@ mod tests {
         // A second voice resting through the bar.
         reading.voices.push(ReadingVoice {
             events: vec![ReadingEvent::Rest {
+                marks: Vec::new(),
                 duration: Fraction { num: 1, den: 1 },
             }],
             tuplets: Vec::new(),
@@ -876,6 +883,7 @@ mod tests {
         };
         assert!(!tied.is_empty());
         let half = |pitches| ReadingEvent::Notes {
+            marks: Vec::new(),
             duration: Fraction { num: 1, den: 2 },
             pitches,
             tied: Vec::new(),
