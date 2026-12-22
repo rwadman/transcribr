@@ -27,11 +27,10 @@ on:
 permissions:
   contents: read
 
-# One build of main at a time. Of the pushes that come meanwhile only the
-# newest waits, and none is stopped halfway through publishing. A pull
-# request's older build is stopped when it gets new commits.
+# A pull request's older build is stopped when it gets new commits. Builds of
+# main run side by side, but for the jobs with a `concurrency` of their own.
 concurrency:
-  group: release-${{ github.event_name == 'pull_request' && github.head_ref || github.ref == 'refs/heads/main' && github.event_name == 'push' && 'main' || github.run_id }}
+  group: release-${{ github.event_name == 'pull_request' && github.head_ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -74,6 +73,10 @@ jobs:
     name: macOS (Apple silicon)
     needs: version
     if: github.event_name != 'pull_request'
+    # One at a time on main. Of the commits that come meanwhile only the
+    # newest waits, so that they don't queue for the few runners there are.
+    concurrency:
+      group: release-macos-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || github.run_id }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -84,6 +87,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: crates/transcribr-app -> ../../target
           cache-on-failure: true
 
@@ -168,13 +172,15 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: crates/transcribr-app -> ../../target
           cache-on-failure: true
 
       - name: Install the webview's libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            libwebkit2gtk-4.1-dev libgtk-3-dev
             libayatana-appindicator3-dev librsvg2-dev
 
       - uses: actions/setup-node@v7
@@ -259,17 +265,17 @@ jobs:
       version: ${{ needs.version.outputs.version }}
       suffix: ${{ needs.version.outputs.suffix }}
 
+  # A version is published whole, once every system's build has passed.
   publish:
     name: publish
     needs: [version, macos, linux, windows]
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
 
@@ -281,3 +287,62 @@ jobs:
 
       - name: Publish the installers
         run: scripts/publish.sh installers
+
+  # The build of main doesn't wait for macOS, whose runners can take long to
+  # get: its installer follows in a job of its own. The two share a queue,
+  # over all commits, because both edit the release's notes.
+  publish-main:
+    name: publish main (Linux, Windows)
+    needs: [version, linux, windows]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-publish-main
+      queue: max
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # publish.sh looks up which commit is newer
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: transcribr-{linux,windows}-*
+          path: installers
+          merge-multiple: true
+
+      - name: Publish the installers
+        run: scripts/publish.sh installers linux-windows
+
+  publish-main-macos:
+    name: publish main (macOS)
+    needs: [version, macos, publish-main]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-publish-main
+      queue: max
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # publish.sh looks up which commit is newer
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: transcribr-macos-*
+          path: installers
+          merge-multiple: true
+
+      - name: Publish the installer
+        run: scripts/publish.sh installers macos

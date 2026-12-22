@@ -24,6 +24,7 @@ while IFS= read -r file; do
         # How the app is packaged.
         .github/workflows/release.yml | scripts/fetch-models.sh | scripts/version.sh)
             jobs="linux windows" ;;
+        .github/actions/apt-install/*) jobs="app linux" ;;
         .github/workflows/windows.yml) jobs="windows" ;;
         $app/tauri.conf.json | $app/tauri.model.json | $app/build.rs | $app/models/* | $app/icons/*)
             jobs="app linux windows" ;;
@@ -55,4 +56,5 @@ is_needed() { [[ $needed == *" $1 "* ]] && echo true || echo false; }
 for job in test app output-gates linux windows; do
     echo "$job=$(is_needed $job)"
 done
+echo "smoke=$(is_needed app)"  # the app's window, in a job of its own
 if [[ $needed =~ \ (linux|windows)\  ]]; then echo installers=true; else echo installers=false; fi

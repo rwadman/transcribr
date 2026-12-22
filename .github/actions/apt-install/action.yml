@@ -1,0 +1,54 @@
+name: Install apt packages
+description: >-
+  Installs Ubuntu packages, keeping what was downloaded in the build cache:
+  the package mirror is sometimes very slow.
+
+inputs:
+  packages:
+    description: The packages, separated by white space
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The key has the exact versions to download, so that updated packages
+    # make a new cache.
+    - name: Look up the packages
+      id: lookup
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        sudo apt-get update
+        uris=$(apt-get install -y -qq --print-uris $PACKAGES)
+        hash=$(awk '{print $2, $4}' <<<"$uris" | sort | sha256sum | cut -c1-16)
+        names=$(xargs -n1 <<<"$PACKAGES" | sort | sha256sum | cut -c1-8)
+        echo "prefix=apt-$ImageOS-$RUNNER_ARCH-$names-" | tee -a "$GITHUB_OUTPUT"
+        echo "hash=$hash" | tee -a "$GITHUB_OUTPUT"
+
+    - uses: actions/cache/restore@v6
+      id: cache
+      with:
+        path: ~/apt-packages
+        key: ${{ steps.lookup.outputs.prefix }}${{ steps.lookup.outputs.hash }}
+        restore-keys: ${{ steps.lookup.outputs.prefix }}
+
+    # apt checks the cached files, and downloads those that are missing. Its
+    # lock and `partial` are only readable by root, which would fail the save.
+    - name: Install the packages
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        mkdir -p ~/apt-packages/partial
+        options=(-o "Dir::Cache::archives=$HOME/apt-packages" -o APT::Keep-Downloaded-Packages=true)
+        sudo apt-get install -y "${options[@]}" $PACKAGES
+        sudo apt-get autoclean "${options[@]}"
+        sudo rm -rf ~/apt-packages/partial ~/apt-packages/lock
+
+    # Pull requests can use main's cache, but main can't use theirs.
+    - uses: actions/cache/save@v6
+      if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+      with:
+        path: ~/apt-packages
+        key: ${{ steps.lookup.outputs.prefix }}${{ steps.lookup.outputs.hash }}
