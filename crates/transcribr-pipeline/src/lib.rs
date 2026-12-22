@@ -156,6 +156,9 @@ fn text_reader() -> Option<&'static Mutex<TextReader>> {
 
 /// Text the reader keeps: what it is less sure of than this is dropped.
 const TEXT_SURE: f32 = 0.5;
+/// The same for a jump ("D.S. al Coda"), which can't be taken for much
+/// else: a letter in doubt matters less than missing it.
+const JUMP_SURE: f32 = 0.3;
 
 /// The symbols the learned detector finds on `page` (dark ink on light
 /// paper), or `None` without a detector; with what the text reader reads
@@ -172,7 +175,7 @@ fn learned_symbols(page: &GrayImage) -> Option<Vec<Found>> {
                 let class = detector.classes()[d.class].clone();
                 let is_text = matches!(
                     class.as_str(),
-                    "chordText" | "rehearsalText" | "text" | "metNote"
+                    "chordText" | "rehearsalText" | "text" | "metNote" | "volta"
                 );
                 // A line of words is read to where its ink ends.
                 let x1 = if class == "text" && reader.is_some() {
@@ -184,7 +187,11 @@ fn learned_symbols(page: &GrayImage) -> Option<Vec<Found>> {
                     .as_mut()
                     .filter(|_| is_text && d.score >= 0.4)
                     .and_then(|r| r.read(page, (d.x0, d.y0, x1, d.y1)).ok())
-                    .filter(|(text, sure)| !text.is_empty() && *sure >= TEXT_SURE)
+                    .filter(|(text, sure)| {
+                        !text.is_empty()
+                            && (*sure >= TEXT_SURE
+                                || (*sure >= JUMP_SURE && transcribr_omr::is_jump(text)))
+                    })
                     .map(|(text, _)| text);
                 Found {
                     class,
