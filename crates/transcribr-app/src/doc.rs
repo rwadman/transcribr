@@ -534,13 +534,15 @@ pub(crate) mod tests {
         let markings: Vec<Marking> = serde_json::from_str(
             r#"[{"kind": "dynamic", "text": "mf", "offset": {"num": 1, "den": 4}, "below": true},
                 {"kind": "hairpin", "crescendo": true, "offset": {"num": 1, "den": 2},
-                 "to_measure": 0, "to": {"num": 1, "den": 1}, "below": true}]"#,
+                 "to_measure": 0, "to": {"num": 1, "den": 1}, "below": true},
+                {"kind": "chord", "text": "F♯m7", "offset": {"num": 3, "den": 4}, "below": false}]"#,
         )
         .unwrap();
         let now = doc.set_markings(0, 0, &markings).unwrap();
         assert_eq!(now.markings, markings);
         let xml = String::from_utf8(doc.write(false).bytes).unwrap();
         assert!(xml.contains("<mf/>") && xml.contains(r#"type="crescendo""#));
+        assert!(xml.contains("minor-seventh"));
         assert!(doc.set_markings(0, 7, &markings).is_err());
     }
 

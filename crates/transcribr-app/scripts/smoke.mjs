@@ -261,7 +261,9 @@ window.__TAURI__ = {
         case 'ask_unsaved': return window.__answer;
         case 'close_window': return null;
         case 'markings': return markings(args.measure);
-        case 'set_markings': marks[args.measure] = structuredClone(args.markings); return markings(args.measure);
+        case 'set_markings':
+          if (args.markings.some((m) => m.kind === 'chord' && !/^[A-GN]/.test(m.text))) throw "part 0, measure 2: it isn't a chord symbol";
+          marks[args.measure] = structuredClone(args.markings); return markings(args.measure);
         case 'choose': measures[args.measure].reviewed = true; return flagged();
         default: throw 'not in the smoke test: ' + cmd;
       }
@@ -315,26 +317,37 @@ const mouse = (target, type, x, y) =>
     const signs = () => $$('.bar-number .signatures').map((s) => s.closest('.box').dataset.key + ' ' + s.textContent).join(', ');
     const set = (sel, value) => { $(sel).value = value; $(sel).dispatchEvent(new Event('change')); };
     check(signs() === '0/0 4/4 ♮', 'bars: only bar 1 states its signatures: ' + signs());
-    set('#bar-signatures .time', '3/4');
-    set('#bar-signatures .key', '-2');
+    // A tile opens a menu of pictures.
+    const pickSign = (sel, value) => { $(sel).click(); $('.picture-menu [data-value="' + value + '"]').click(); };
+    $('#bar-signatures .key').click();
+    check($$('.picture-menu .choice svg').length === 15 && $$('.picture-menu .choice').length === 16,
+      'bars: the key menu shows 15 keys and no change: ' + $$('.picture-menu .choice').length);
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    check(!$('.picture-menu') && text('#bar-title') === 'Bar 2', 'bars: Escape closes only the menu');
+    pickSign('#bar-signatures .time', '3/4');
+    pickSign('#bar-signatures .key', '-2');
     await wait(50);
     check(signs() === '0/0 4/4 ♮, 0/1 3/4 2♭', 'bars: bar 2 set to 3/4 and 2 flats: ' + signs());
-    set('#bar-signatures .time', 'other');
-    check($('#bar-signatures .time').hidden && !$('.time-other').hidden, 'bars: another time can be typed');
-    set('.time-other', '11/8');
+    $('#bar-signatures .time').click();
+    set('.picture-menu input', '11/8');
     await wait(50);
-    check($('#bar-signatures .time').value === '11/8', 'bars: 11/8 taken, not ' + $('#bar-signatures .time').value);
-    set('#bar-signatures .time', '');
-    set('#bar-signatures .key', '');
+    check($('#bar-signatures .time').dataset.value === '11/8', 'bars: 11/8 taken, not ' + $('#bar-signatures .time').dataset.value);
+    // Their crosses take them away again.
+    const cross = (sel) => $(sel).parentElement.querySelector('.signature-clear');
+    check(!cross('#bar-signatures .clef'), 'bars: no cross where nothing is set');
+    cross('#bar-signatures .time').click();
+    cross('#bar-signatures .key').click();
+    check(!$('.picture-menu') && !$('#bar-signatures .signature-clear') && $('#bar-signatures .time').dataset.value === '',
+      'bars: the crosses set no change, with no menu');
     await wait(50);
     check(signs() === '0/0 4/4 ♮', 'bars: back to no change: ' + signs());
     // The clef: none was read here, so the first bar says so.
-    check(text('#bar-signatures .clef option:checked') === 'No change (treble, not read)',
-      'bars: the clef in force is shown: ' + text('#bar-signatures .clef option:checked'));
-    set('#bar-signatures .clef', 'bass');
+    check($('#bar-signatures .clef').ariaLabel === 'Clef: No change (treble, not read)',
+      'bars: the clef in force is shown: ' + $('#bar-signatures .clef').ariaLabel);
+    pickSign('#bar-signatures .clef', 'bass');
     await wait(50);
     check(signs() === '0/0 4/4 ♮, 0/1 𝄢', 'bars: bar 2 set to bass clef: ' + signs());
-    set('#bar-signatures .clef', '');
+    pickSign('#bar-signatures .clef', '');
     await wait(50);
     check(signs() === '0/0 4/4 ♮', 'bars: and back: ' + signs());
 
@@ -422,6 +435,22 @@ const mouse = (target, type, x, y) =>
     await click(520);
     check(text('#status').startsWith('8 bars on 2 lines') && text('#toast').includes('no room'),
       'bars: a click on a line there adds none: ' + text('#toast'));
+    // A line above the first takes over its time and key.
+    key('Escape');
+    await click(100);
+    check(text('#bar-title') === 'Bar 1' && signs() === '0/0 4/4 ♮', 'bars: a new first line states the signatures: ' + signs());
+    pickSign('#bar-signatures .key', '-3');
+    await wait(50);
+    $('#remove-line').click();
+    await wait(100);
+    check(signs() === '0/0 4/4 3♭', 'bars: removed, the next one does: ' + signs());
+    $('.bar-box[data-key="0/0"]').click();
+    await wait(50);
+    pickSign('#bar-signatures .key', '0');
+    await wait(50);
+    check($('#bar-signatures .key').ariaLabel.startsWith('Key: No sharps or flats') && $$('#bar-signatures .signature svg').length === 3,
+      'bars: the first bar shows its three signatures: ' + $('#bar-signatures .key').ariaLabel);
+    key('l');
     key('l');
     await wait(50);
 
@@ -459,6 +488,22 @@ const mouse = (target, type, x, y) =>
     check($('.box[data-key="0/2"]').classList.contains('hovered'), 'notes: hovering a chip highlights its bar');
     chip.dispatchEvent(new MouseEvent('mouseleave'));
     check(!$('.box[data-key="0/2"]').classList.contains('hovered'), 'notes: and stops');
+    // One out of view is scrolled to for as long.
+    const pages = $('#pages');
+    pages.style.scrollBehavior = 'auto';
+    pages.scrollTo({ top: pages.scrollHeight, behavior: 'instant' });
+    const scrolled = pages.scrollTop;
+    const inView = () => {
+      const [box, view] = [$('.box[data-key="0/2"]'), pages].map((e) => e.getBoundingClientRect());
+      return box.top >= view.top && box.bottom <= view.bottom;
+    };
+    check(scrolled > 0 && !inView(), 'notes: bar 3 is scrolled out of view');
+    chip.dispatchEvent(new MouseEvent('mouseenter'));
+    await until(inView, 3000);
+    check(inView(), 'notes: hovering its chip scrolls to it');
+    chip.dispatchEvent(new MouseEvent('mouseleave'));
+    await until(() => Math.abs(pages.scrollTop - scrolled) < 2, 3000);
+    check(Math.abs(pages.scrollTop - scrolled) < 2, 'notes: and back: ' + pages.scrollTop + ', not ' + scrolled);
     const auto = $('.box[data-key="0/4"]');
     check(auto.title === 'Bar 5: plays the same as bar 1 (linked automatically), looks like bar 4',
       'notes: bar 5 says why it is highlighted: ' + auto.title);
@@ -499,53 +544,180 @@ const mouse = (target, type, x, y) =>
     // Its key can be set here too: the notes are read again, and it
     // stays on the bar.
     const sent = __calls.filter((c) => c === 'set_structure').length;
-    check($('#measure-signatures .key').value === '', 'notes: bar 3 has no key change');
+    check($('#measure-signatures .key').dataset.value === '', 'notes: bar 3 has no key change');
     $('#save-work').click();
     await wait(100);
     check(window.__unsaved === false, 'notes: saved before the key change');
-    set('#measure-signatures .key', '1');
+    pickSign('#measure-signatures .key', '1');
     await wait(300);
     check(window.__unsaved === true, 'notes: a key change is unsaved');
     check(__calls.filter((c) => c === 'set_structure').length === sent + 1, 'notes: a key change is sent');
     check(text('#measure-title') === 'Bar 3', 'notes: it stays on bar 3, not ' + text('#measure-title'));
-    check($('#measure-signatures .key').value === '1', 'notes: bar 3 shows its key');
-    set('#measure-signatures .key', '');
+    check($('#measure-signatures .key').dataset.value === '1', 'notes: bar 3 shows its key');
+    pickSign('#measure-signatures .key', '');
     await wait(300);
 
     // Dynamics and text: added, changed and removed in the bar.
     const saved = () => JSON.stringify(marks[2].map(({ kind, text, offset, below, to_measure, to }) =>
       [kind, text, offset.num + '/' + offset.den, below, to_measure, to && to.num + '/' + to.den].filter((x) => x !== undefined)));
     const markingSaves = (n) => __calls.filter((c) => c === 'set_markings').length === n;
-    check($$('.marking').length === 0, 'notes: bar 3 has no dynamics yet');
+    check($$('.marker').length === 0, 'notes: bar 3 has no dynamics yet');
     $('#save-work').click();
     await wait(100);
     check(window.__unsaved === false, 'notes: saved before the dynamics');
-    button('#markings', '+ Dynamic').click();
-    await wait(200);
-    set('.marking.dynamic select[title="Dynamic"]', 'ff');
+    $('#markings').open = true;
+    const tool = (title) => $('.mark-tool[data-tool="' + title + '"]').click();
+    /// The strip's place for a beat, on the screen.
+    const beat = (n) => {
+      const strip = $('.strip').getBoundingClientRect();
+      return [strip.x + strip.width * (0.04 + 0.92 * (n - 1) / 4), strip.y + strip.height / 2];
+    };
+    mouse($('.strip'), 'mousedown', ...beat(2));
+    tool('mf');
     await wait(200);
     check(window.__unsaved === true, 'notes: a new dynamic is unsaved');
+    check(saved() === '[["dynamic","mf","1/4",true]]', 'notes: mf on beat 2, not ' + saved());
+    // It stays picked, and another changes it. Nothing moves or goes blank
+    // meanwhile, and the button clicked stays.
+    await until(() => $$('#readings .notation svg').length === $$('#readings .notation').length, 60000);
+    const ffTool = $('.mark-tool[data-tool="ff"]');
+    const spot = ffTool.getBoundingClientRect().y;
+    let steady = true;
+    let redrawn = 0;
+    const watch = new MutationObserver(() => {
+      redrawn++;
+      if (!$$('#readings .notation').every((n) => n.querySelector('svg')) || ffTool.getBoundingClientRect().y !== spot) steady = false;
+    });
+    watch.observe($('#panel-measure') ?? document.body, { childList: true, subtree: true });
+    let tools = 0;
+    const watchTools = new MutationObserver(() => tools++);
+    watchTools.observe($('#marking-tools'), { childList: true, subtree: true });
+    tool('ff');
+    await wait(600);
+    watch.disconnect();
+    watchTools.disconnect();
+    check(redrawn > 0 && steady, 'notes: the previews and buttons stay put when a dynamic changes');
+    check(tools === 0 && ffTool.isConnected, 'notes: the buttons are not made again');
+    check(saved() === '[["dynamic","ff","1/4",true]]', 'notes: then ff, not ' + saved());
+    check(text('.marking .at') === 'beat 2' && $('.strip .marker.on'), 'notes: it says beat 2: ' + text('.marking'));
+    check(text('#markings-summary') === 'ff', 'notes: folded, it says what there is: ' + text('#markings-summary'));
+    // Clicked again, it goes; Backspace removes one just added too.
+    const isOn = (title) => $('.mark-tool[data-tool="' + title + '"]').classList.contains('on');
+    check(isOn('ff'), 'notes: the button of what is there is on');
+    tool('ff');
     await wait(200);
-    set('.marking.dynamic select[title^="Where"]', '1/4');
+    check(saved() === '[]' && !isOn('ff'), 'notes: ff again removes it: ' + saved());
+    tool('ff');
     await wait(200);
-    check(saved() === '[["dynamic","ff","1/4",true]]', 'notes: ff on beat 2, not ' + saved());
-    check($('.marking.dynamic select[title^="Where"]').selectedOptions[0].textContent === 'beat 2', 'notes: it says beat 2');
-    button('#markings', '+ Text').click();
+    check(document.activeElement.matches('.strip .marker.on'), 'notes: keys go to the one added');
+    key('Backspace');
     await wait(200);
-    check(markingSaves(3), 'notes: a text with nothing in it is not sent');
-    check(document.activeElement === $('.marking.words input'), 'notes: a new text can be typed at once');
-    set('.marking.words input', 'Solo');
+    check(saved() === '[]', 'notes: Backspace removes one just added: ' + saved());
+    // A tempo and a text come back as they were.
+    tool('Tempo');
     await wait(200);
-    button('#markings', '+ Hairpin').click();
+    set('.marking.of-tempo input', '96');
     await wait(200);
-    set('.marking.hairpin select[title="Bar it ends in"]', '3');
+    tool('Tempo');
+    await wait(200);
+    check(saved() === '[]', 'notes: Tempo again removes it: ' + saved());
+    tool('Tempo');
+    await wait(200);
+    check(marks[2][0]?.per_minute === 96, 'notes: and once more brings it back: ' + JSON.stringify(marks[2]));
+    tool('Tempo');
+    await wait(200);
+    for (const name of ['Text', 'Rehearsal mark']) {
+      tool(name);
+      await wait(100);
+      set('.marking input', 'B2');
+      await wait(200);
+      tool(name);
+      await wait(200);
+      check(saved() === '[]', 'notes: ' + name + ' again removes it: ' + saved());
+      tool(name);
+      await wait(200);
+      check(marks[2][0]?.text === 'B2', 'notes: and once more brings it back: ' + saved());
+      set('.marking input', '');
+      await wait(200);
+      check(saved() === '[]', 'notes: a cleared ' + name + ' goes: ' + saved());
+    }
+    // Chord symbols: typed, on to the next beat with a space, put together
+    // from buttons, and refused if they aren't any.
+    const field = () => $('.marking.of-chord input');
+    const type = (value, k) => {
+      set('.marking.of-chord input', value);
+      field().dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+    };
+    mouse($('.strip'), 'mousedown', ...beat(1));
+    tool('Chord');
+    await wait(100);
+    check(document.activeElement === field(), 'notes: a new chord can be typed at once');
+    type('bbm7b5/ab', ' ');
+    await wait(200);
+    check(document.activeElement === field() && text('.marking .at') === 'beat 2', 'notes: space goes on to beat 2: ' + text('.marking'));
+    type('xyz', ' ');
+    await wait(200);
+    check(field().value === 'xyz' && text('.marking .at') === 'beat 2' && field().classList.contains('refused'),
+      'notes: what is no chord can be put right: ' + field().value);
+    check(saved() === '[["chord","B♭m7♭5/A♭","0/1",false]]', 'notes: the chord as printed: ' + saved());
+    set('.marking.of-chord input', 'F');
+    await wait(200);
+    const press = async (title) => { $('.marking .mark-tool[title="' + title + '"]').click(); await wait(200); };
+    await press('Sharp');
+    await press('Minor seventh');
+    await press('Root G');
+    check(saved().includes('["chord","G♯m7","1/4",false]'), 'notes: a chord by its buttons: ' + saved());
+    tool('Chord');
+    await wait(200);
+    check(!saved().includes('G♯m7'), 'notes: Chord again removes it: ' + saved());
+    tool('Chord');
+    await wait(200);
+    check(saved().includes('["chord","G♯m7","1/4",false]'), 'notes: and brings it back: ' + saved());
+    key('Backspace');
+    await wait(200);
+    mouse($('.strip'), 'mousedown', ...beat(1));
+    tool('Chord');
+    await wait(200);
+    check(saved() === '[]', 'notes: no chords left: ' + saved());
+    // One with nothing written yet just goes.
+    $('.box[data-key="0/1"]').click();
+    await wait(200);
+    $('.box[data-key="0/2"]').click();
+    await wait(200);
+    mouse($('.strip'), 'mousedown', ...beat(2));
+    tool('ff');
+    await wait(200);
+    // Dragged a beat back and above the staff.
+    const mark = $('.strip .marker').getBoundingClientRect();
+    const by = beat(1)[0] - beat(2)[0];
+    mouse($('.strip .marker'), 'mousedown', mark.x + 4, mark.y + 4);
+    mouse(document, 'mousemove', mark.x + 4 + by, $('.strip').getBoundingClientRect().y + 5);
+    mouse(document, 'mouseup', mark.x + 4 + by, $('.strip').getBoundingClientRect().y + 5);
+    await wait(200);
+    check(saved() === '[["dynamic","ff","0/1",false]]', 'notes: dragged to beat 1, above: ' + saved());
+    const sends = __calls.filter((c) => c === 'set_markings').length;
+    mouse($('.strip'), 'mousedown', ...beat(1));
+    tool('Text');
+    await wait(200);
+    check(markingSaves(sends), 'notes: a text with nothing in it is not sent');
+    check(document.activeElement === $('.marking.of-words input'), 'notes: a new text can be typed at once');
+    set('.marking.of-words input', 'Solo');
+    await wait(200);
+    tool('Crescendo');
+    await wait(200);
+    set('.marking.of-hairpin select[title="Bar it ends in"]', '3');
     await wait(200);
     check(saved().includes('["hairpin","0/1",true,3,"1/1"]') && saved().includes('["words","Solo","0/1",false]'),
       'notes: text and a hairpin to the end of bar 4, not ' + saved());
-    check($('.marking.hairpin select[title^="Where it ends"]').selectedOptions[0].textContent === 'the end', 'notes: it ends at the end');
-    button('.marking.dynamic', '✕').click();
+    check($('.marking.of-hairpin select[title^="Where it ends"]').selectedOptions[0].textContent === 'the end', 'notes: it ends at the end');
+    check(text('.strip .on-to') === '→ 4', 'notes: the strip says where it goes on to: ' + text('.strip .on-to'));
+    $('.strip .of-dynamic').dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
     await wait(200);
-    set('.marking.words input', '');
+    const words = $('.strip .of-words');
+    mouse(words, 'mousedown', 5, 5);
+    mouse(document, 'mouseup', 5, 5);
+    await wait(100);
+    set('.marking.of-words input', '');
     await wait(200);
     check(!saved().includes('dynamic') && !saved().includes('words'), 'notes: removed, and a cleared text goes too: ' + saved());
     $('.box[data-key="0/1"]').click();

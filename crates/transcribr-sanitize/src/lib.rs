@@ -196,6 +196,10 @@ pub struct RawChord {
     pub before: usize,
     pub before_upper: usize,
     pub at: f64,
+    /// Where someone put it, from the start of the measure, whatever
+    /// notes it was printed at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<Fraction>,
 }
 
 /// One measure as seen on the page. A multi-bar rest is one measure on

@@ -38,13 +38,16 @@ checked) and its blue outline what it has to do with the selected bar:
 solid if it plays the same, dashed if it looks similar. The legend over
 the page names the ones there are.
 
-A bar's dynamics, hairpins, tempo and rehearsal marks and other text are
-listed under its picture when checking the notes. (Scans are read for
-dynamics and hairpins only, vector PDFs for all of them.) Add, change or remove them there: a
-change is taken at once, and shows in the readings below. A hairpin is
-listed in the bar it starts in and can end in a later one; where two would
-overlap, the later one cuts the earlier one short. What you've set stays
-when the bars are read again, unless the bar itself moves.
+A bar's chord symbols, dynamics, hairpins, tempo and rehearsal marks and
+other text are under its readings when checking the notes, drawn at their
+beats. Click a beat, then what goes there; click its button again (or press
+Backspace) to take it away, and once more to get it back as it was. Drag one
+to move it. A chord symbol can be typed ("Bbm7b5/Ab"; space goes on to the
+next beat) or put together from buttons. A change is taken at once, and
+shows in the readings. A hairpin is listed in the bar it starts in and can
+end in a later one; where two would overlap, the later one cuts the earlier
+one short. What you've set stays when the bars are read again, unless the
+bar itself moves.
 
 Writing a bar takes MuseScore's keys: 2–7 for note values, W and Q to
 double and halve (with ⇧, to the next value, dotted ones among them),

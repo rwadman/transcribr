@@ -237,6 +237,7 @@ fn chords_at(
                 before,
                 before_upper,
                 at,
+                offset: None,
             }
         })
         .collect()

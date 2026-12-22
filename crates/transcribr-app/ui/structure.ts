@@ -347,8 +347,29 @@ export function addLine(s: Structure, page: number, x0: number, x1: number, stav
   s.systems.forEach((l, i) => {
     if (before(l)) at = i + 1;
   });
+  // The first line states the time, key and clef: it takes them over from
+  // the line that was first.
+  const first = s.systems[at]?.bars[0];
+  if (at === 0 && first && first.keys.length === staves.length) {
+    const { time, keys, clefs } = first;
+    Object.assign(line.bars[0], { time, keys, clefs });
+    Object.assign(first, { time: null, keys: keys.map(() => null), clefs: clefs?.map(() => null) });
+  }
   s.systems.splice(at, 0, line);
   return at;
+}
+
+/// Removes a line. If it was the first, the next one states the time, keys
+/// and clefs in force there.
+export function dropLine(s: Structure, line: number) {
+  const next = s.systems[line + 1]?.bars[0];
+  if (line === 0 && next) {
+    const { time, keys, clefs } = inForce(s, [1, 0]);
+    next.time = time;
+    next.keys = next.keys.map((_, k) => keys[k] ?? null);
+    if (next.clefs) next.clefs = next.clefs.map((_, k) => clefs[k] ?? null);
+  }
+  s.systems.splice(line, 1);
 }
 
 const MAJOR = ["C♭", "G♭", "D♭", "A♭", "E♭", "B♭", "F", "C", "G", "D", "A", "E", "B", "F♯", "C♯"];
@@ -356,8 +377,39 @@ const MAJOR = ["C♭", "G♭", "D♭", "A♭", "E♭", "B♭", "F", "C", "G", "D
 /// "2♭", or "♮" for no sharps or flats.
 const keySign = (fifths: number) => (fifths === 0 ? "♮" : `${Math.abs(fifths)}${fifths < 0 ? "♭" : "♯"}`);
 
+const staffLines = [12, 16, 20, 24, 28].map((y) => `<path d="M3 ${y}H41"/>`).join("");
+const picture = (what: string) => `<svg viewBox="0 0 44 40" aria-hidden="true">${what}</svg>`;
+
+/// A key signature as drawn, on a treble staff.
+export function keyPicture(fifths: number): string {
+  const [sign, rows] = fifths > 0 ? ["♯", [12, 18, 10, 16, 22, 14, 20]] : ["♭", [20, 14, 22, 16, 24, 18, 26]];
+  const count = Math.abs(fifths);
+  const signs = rows
+    .slice(0, count)
+    .map((y, i) => `<text x="${22 + (i - (count - 1) / 2) * 5}" y="${y + 6}" font-size="19">${sign}</text>`);
+  return picture(staffLines + (count ? signs.join("") : '<text x="22" y="28" font-size="24">♮</text>'));
+}
+
+export function clefPicture(clef: ClefName): string {
+  if (clef === "percussion") return picture(staffLines + '<rect x="17" y="16" width="3.5" height="8"/><rect x="23.5" y="16" width="3.5" height="8"/>');
+  const [sign, low] = [...clefSign(clef)];
+  return picture(
+    `${staffLines}<text x="22" y="${clef.startsWith("treble") ? 31 : 29}" font-size="${clef.startsWith("treble") ? 34 : 30}">${sign}</text>` +
+      (low ? '<text x="34" y="38" font-size="11">8</text>' : ""),
+  );
+}
+
+export function timePicture([beats, type]: [number, number]): string {
+  return picture(
+    [beats, type].map((n, i) => `<text class="time-digit" x="22" y="${18 + 16 * i}" font-size="19">${n}</text>`).join(""),
+  );
+}
+
+/// "B♭": the major key with these sharps or flats.
+export const majorName = (fifths: number) => MAJOR[fifths + 7];
+
 /// "2♭ (B♭ major)".
 export function keyName(fifths: number): string {
   const sign = fifths === 0 ? "No sharps or flats" : keySign(fifths);
-  return `${sign} (${MAJOR[fifths + 7]} major)`;
+  return `${sign} (${majorName(fifths)} major)`;
 }
