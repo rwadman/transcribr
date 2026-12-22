@@ -1,10 +1,10 @@
-// A bar's dynamics, hairpins, rehearsal and tempo marks and text, as the
+// A bar's chord symbols, dynamics, hairpins, rehearsal and tempo marks and text, as the
 // window shows and changes them (see transcribr_sanitize::markings).
 
 import { Fraction } from "./rhythm.js";
 
 export type Marking = { offset: Fraction; below: boolean } & (
-  | { kind: "dynamic" | "rehearsal" | "words"; text: string }
+  | { kind: "dynamic" | "rehearsal" | "words" | "chord"; text: string }
   | { kind: "hairpin"; crescendo: boolean; to_measure: number; to: Fraction }
   | { kind: "tempo"; beat_den: number; dotted: boolean; per_minute: number }
 );
@@ -22,17 +22,44 @@ export interface BarMarkings {
   beat_den: number;
 }
 
-/// The kinds there are to add, with their names.
-export const KINDS: [MarkingKind, string][] = [
-  ["dynamic", "Dynamic"],
-  ["hairpin", "Hairpin"],
-  ["words", "Text"],
-  ["tempo", "Tempo"],
-  ["rehearsal", "Rehearsal mark"],
-];
-
 /// Softest to loudest, then the accented ones.
 export const DYNAMICS = ["ppp", "pp", "p", "mp", "mf", "f", "ff", "fff", "fp", "sf", "sfz", "sffz", "sfp", "fz", "rfz"];
+
+/// What a chord symbol says after its root, plain chord first.
+export const CHORDS: [string, string][] = [
+  ["", "Major"],
+  ["m", "Minor"],
+  ["7", "Seventh"],
+  ["maj7", "Major seventh"],
+  ["m7", "Minor seventh"],
+  ["m7♭5", "Half-diminished"],
+  ["dim7", "Diminished seventh"],
+  ["6", "Sixth"],
+  ["m6", "Minor sixth"],
+  ["9", "Ninth"],
+  ["7♭9", "Seventh, flat ninth"],
+  ["sus4", "Suspended fourth"],
+];
+
+/// A chord symbol's root ("B♭"), what kind it is ("m7♭5") and its bass
+/// with the slash ("/D").
+export function chordParts(text: string): { root: string; suffix: string; bass: string } {
+  const [, root, suffix, bass] = /^([A-G][♭♯]?)?(.*?)(\/[A-G][♭♯]?)?$/.exec(text)!;
+  return { root: root ?? "", suffix, bass: bass ?? "" };
+}
+
+/// A chord symbol typed plainly ("bbm7b5/ab") as it's printed: "B♭m7♭5/A♭".
+export function chordText(typed: string): string {
+  const text = typed.replace(/\s+/g, "");
+  if (/^n\.?c\.?$/i.test(text)) return "N.C.";
+  return text
+    .replace(/^[a-g]/, (c) => c.toUpperCase())
+    .replace(/\/([a-g])(?=[b#♭♯]?$)/, (_, c: string) => `/${c.toUpperCase()}`)
+    .replace(/^([A-G])b/, "$1♭")
+    .replace(/\/([A-G])b$/, "/$1♭")
+    .replace(/b(?=\d)/g, "♭")
+    .replace(/#/g, "♯");
+}
 
 /// Beats a tempo can count: value (4: a quarter), dotted, name.
 export const BEATS: [number, boolean, string][] = [
@@ -82,25 +109,21 @@ export function placeName(f: Fraction, beatDen: number): string {
   return `beat ${whole + 1}${part}`;
 }
 
-/// A new marking of `kind` for measure `measure`, `length` long, or null
-/// if there's no room for one: hairpins can't overlap.
-export function newMarking(kind: MarkingKind, now: BarMarkings, measure: number, length: Fraction): Marking | null {
-  const start = { num: 0, den: 1 };
+/// A new marking of `kind` at `at` in measure `measure`, `length` long. A
+/// hairpin runs to the next one or the next dynamic, or the end of the bar.
+export function newMarking(kind: MarkingKind, now: BarMarkings, measure: number, length: Fraction, at: Fraction): Marking {
   switch (kind) {
     case "dynamic":
-      return { kind, text: "mf", offset: start, below: true };
+      return { kind, text: "mf", offset: at, below: true };
     case "words":
     case "rehearsal":
-      return { kind, text: "", offset: start, below: false };
+    case "chord":
+      return { kind, text: "", offset: at, below: false };
     case "tempo":
-      return { kind, beat_den: 4, dotted: false, per_minute: 120, offset: start, below: false };
+      return { kind, beat_den: 4, dotted: false, per_minute: 120, offset: at, below: false };
     case "hairpin": {
-      // After the bar's last hairpin, to the end of the bar.
-      const last = [...now.markings].reverse().find((m) => m.kind === "hairpin");
-      if (last?.kind === "hairpin" && last.to_measure > measure) return null;
-      const from = last?.kind === "hairpin" ? last.to : start;
-      const offset = now.places.find((p) => compare(p, from) >= 0);
-      return offset ? { kind, crescendo: true, offset, to_measure: measure, to: length, below: true } : null;
+      const next = now.markings.filter((m) => (m.kind === "hairpin" || m.kind === "dynamic") && compare(m.offset, at) > 0).map((m) => m.offset);
+      return { kind, crescendo: true, offset: at, to_measure: measure, to: next.sort(compare)[0] ?? length, below: true };
     }
   }
 }

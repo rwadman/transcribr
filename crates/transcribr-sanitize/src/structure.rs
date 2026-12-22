@@ -922,6 +922,7 @@ mod tests {
             before,
             before_upper: before,
             at,
+            offset: None,
         };
         let measures = &mut pages[0].systems[0].staves[0].measures;
         measures[0].chords = vec![chord("C7", 0, 0.0)];
@@ -1174,6 +1175,7 @@ mod tests {
             before: 1,
             before_upper: 1,
             at: 0.1,
+            offset: None,
         }];
         measures[1].markings = vec![RawMarking {
             kind: crate::RawMarkingKind::Dynamic("mf".into()),

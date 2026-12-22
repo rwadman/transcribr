@@ -179,6 +179,7 @@ pub fn arb_measure() -> impl Strategy<Value = RawMeasure> {
                             before,
                             before_upper,
                             at,
+                            offset: None,
                         })
                         .collect(),
                     ..RawMeasure::default()

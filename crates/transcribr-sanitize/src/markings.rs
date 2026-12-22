@@ -1,5 +1,5 @@
-//! The dynamics, hairpins, rehearsal and tempo marks and text of a
-//! review session, as a person sees and changes them: each at a place in
+//! The chord symbols, dynamics, hairpins, rehearsal and tempo marks and
+//! text of a review session, as a person sees and changes them: each at a place in
 //! its bar, a hairpin as one thing from where it starts to where it ends
 //! (in that bar or a later one).
 //!
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use transcribr_ir::{MeasureAttributes, Rational};
 
 use crate::session::{notes, Place};
-use crate::{ChoiceError, Fraction, RawMarking, RawMarkingKind, Session, SessionPart};
+use crate::{ChoiceError, Fraction, RawChord, RawMarking, RawMarkingKind, Session, SessionPart};
 
 /// A marking of a bar.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,6 +51,10 @@ pub enum MarkingKind {
     },
     /// Any other text.
     Words {
+        text: String,
+    },
+    /// A chord symbol: "Cm7", "F♯7(♭9)/A♯", "N.C.".
+    Chord {
         text: String,
     },
 }
@@ -99,6 +103,7 @@ struct Hairpin {
 enum Source {
     Raw(usize),
     Hairpin(Hairpin),
+    Chord(usize),
 }
 
 pub(crate) fn is_wedge(marking: &RawMarking) -> bool {
@@ -215,6 +220,22 @@ impl SessionPart {
             };
             out.push((h.start.offset, marking, Source::Hairpin(*h)));
         }
+        // One that can't be made out isn't in the score, nor here.
+        let place = self.place(measure);
+        for (index, chord) in self.measures[measure].chords.iter().enumerate() {
+            if crate::chords::parse(&chord.text).is_none() {
+                continue;
+            }
+            let offset = place.chord(chord);
+            let marking = Marking {
+                offset: Fraction::of(offset),
+                below: false,
+                kind: MarkingKind::Chord {
+                    text: chord.text.clone(),
+                },
+            };
+            out.push((offset, marking, Source::Chord(index)));
+        }
         out.sort_by_key(|(offset, ..)| *offset);
         out.into_iter().map(|(_, m, s)| (m, s)).collect()
     }
@@ -237,6 +258,12 @@ impl SessionPart {
         match &marking.kind {
             MarkingKind::Dynamic { text: t } => text(t),
             MarkingKind::Rehearsal { text: t } | MarkingKind::Words { text: t } => text(t),
+            MarkingKind::Chord { text: t } => {
+                text(t)?;
+                crate::chords::parse(t)
+                    .map(|_| ())
+                    .ok_or("it isn't a chord symbol")
+            }
             MarkingKind::Tempo {
                 beat_den,
                 per_minute,
@@ -275,8 +302,8 @@ impl Session {
         Ok(p)
     }
 
-    /// The dynamics, hairpins, rehearsal and tempo marks and text of a
-    /// measure.
+    /// The chord symbols, dynamics, hairpins, rehearsal and tempo marks
+    /// and text of a measure.
     pub fn markings(&self, part: usize, measure: usize) -> Result<BarMarkings, ChoiceError> {
         let p = self.part_with(part, measure)?;
         let hairpins = p.hairpins();
@@ -342,6 +369,13 @@ impl Session {
         }
         hairpins.retain(|h| h.start.measure != measure);
         let mut others: Vec<RawMarking> = Vec::new();
+        // Chord symbols that aren't listed stay too.
+        let mut chords: Vec<RawChord> = p.measures[measure]
+            .chords
+            .iter()
+            .filter(|c| crate::chords::parse(&c.text).is_none())
+            .cloned()
+            .collect();
         for marking in markings {
             let unchanged = before
                 .iter()
@@ -355,6 +389,18 @@ impl Session {
                 }
                 (_, Some(Source::Hairpin(h))) => {
                     hairpins.push(h);
+                    continue;
+                }
+                (_, Some(Source::Chord(i))) => {
+                    chords.push(p.measures[measure].chords[i].clone());
+                    continue;
+                }
+                (MarkingKind::Chord { text }, None) => {
+                    chords.push(RawChord {
+                        text: text.trim().to_string(),
+                        offset: Some(Fraction::of(offset)),
+                        ..Default::default()
+                    });
                     continue;
                 }
                 (
@@ -444,6 +490,10 @@ impl Session {
             }
             if at == measure {
                 now.append(&mut others);
+                if chords != m.chords {
+                    m.chords = std::mem::take(&mut chords);
+                    m.marked_by_hand = true;
+                }
             }
             if now != m.markings {
                 m.markings = now;
@@ -738,6 +788,67 @@ mod tests {
     }
 
     #[test]
+    fn chord_symbols_are_read_changed_and_kept() {
+        let mut raw = pages(vec![vec![], vec![]]);
+        let read = |text: &str, before| RawChord {
+            text: text.into(),
+            before,
+            before_upper: before,
+            ..Default::default()
+        };
+        // The last can't be made out.
+        raw[0].systems[0].staves[0].measures[0].chords =
+            vec![read("Cm7", 0), read("F7", 2), read("Qx", 3)];
+        let mut s = Session::from_pages(&raw);
+        let chord = |text: &str, offset| Marking {
+            offset,
+            below: false,
+            kind: MarkingKind::Chord { text: text.into() },
+        };
+        let written = |s: &Session| -> Vec<(String, String)> {
+            let score = s.score();
+            assert!(!transcribr_musicxml::write_verified(&score).fell_back_to_skeleton);
+            score.parts()[0].measures()[0]
+                .harmonies()
+                .iter()
+                .map(|h| (h.offset.to_string(), h.text.clone()))
+                .collect()
+        };
+        let now = s.markings(0, 0).unwrap().markings;
+        assert_eq!(now, vec![chord("Cm7", at(0, 1)), chord("F7", at(1, 2))]);
+
+        // One changed, one moved, a dynamic added; what's left alone stays
+        // as it was read.
+        s.set_markings(
+            0,
+            0,
+            &[
+                chord("Cm7", at(0, 1)),
+                chord("B♭7(♭9)/D", at(3, 4)),
+                dynamic("p", at(0, 1)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(written(&s), pairs(&[("0/1", "m7"), ("3/4", "7(♭9)")]));
+        let chords = &s.parts[0].measures[0].chords;
+        assert!(chords.contains(&read("Cm7", 0)) && chords.contains(&read("Qx", 3)));
+        assert!(s.parts[0].measures[0].marked_by_hand);
+
+        // Saved, and kept when the bars are read again.
+        let saved = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Session>(&saved).unwrap(), s);
+        let mut again = Session::from_pages(&raw);
+        again.keep_choices(&s);
+        assert_eq!(written(&again), written(&s));
+
+        for bad in ["", "H7", "Cfoo"] {
+            assert!(s.set_markings(0, 0, &[chord(bad, at(0, 1))]).is_err());
+        }
+        s.set_markings(0, 0, &[]).unwrap();
+        assert!(written(&s).is_empty());
+    }
+
+    #[test]
     fn what_does_not_fit_is_refused() {
         let mut s = session(vec![vec![], vec![]]);
         let words = |text: &str| Marking {
@@ -808,6 +919,13 @@ mod tests {
                 let mut markings = if keep { here.markings } else { Vec::new() };
                 markings.push(new.clone());
                 markings.push(dynamic("mf", offset));
+                markings.push(Marking {
+                    offset,
+                    below: false,
+                    kind: MarkingKind::Chord {
+                        text: "G7/B".into(),
+                    },
+                });
                 let alone = !keep;
                 if s.set_markings(0, measure, &markings).is_err() {
                     continue;

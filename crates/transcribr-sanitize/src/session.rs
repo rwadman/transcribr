@@ -78,7 +78,8 @@ pub struct SessionMeasure {
     /// Dynamics, hairpins, rehearsal and tempo marks, text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markings: Vec<crate::RawMarking>,
-    /// Someone has changed the markings ([`Session::set_markings`]).
+    /// Someone has changed the markings or chord symbols
+    /// ([`Session::set_markings`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub marked_by_hand: bool,
     /// Plays the same as this measure of its part (by index): it takes
@@ -330,7 +331,7 @@ fn harmonies(chords: &[crate::RawChord], measure: &Measure, length: Rational) ->
         .iter()
         .filter_map(|c| {
             let mut harmony = crate::chords::parse(&c.text)?;
-            harmony.offset = place.offset(c.before, c.before_upper, c.at);
+            harmony.offset = place.chord(c);
             Some(harmony)
         })
         .collect()
@@ -424,6 +425,15 @@ impl Place {
             Some(_) => self.onsets.last().copied().unwrap_or(Rational::ZERO),
             None if crate::markings::is_wedge(m) => self.hairpin_end(m),
             None => self.offset(m.before, m.before_upper, m.at),
+        }
+    }
+
+    /// Where a chord symbol stands, likewise.
+    pub(crate) fn chord(&self, c: &crate::RawChord) -> Rational {
+        match c.offset.and_then(Fraction::to_offset) {
+            Some(offset) if offset < self.length => offset,
+            Some(_) => self.onsets.last().copied().unwrap_or(Rational::ZERO),
+            None => self.offset(c.before, c.before_upper, c.at),
         }
     }
 
@@ -1093,6 +1103,7 @@ impl Session {
                     .find(|o| o.marked_by_hand && o.location.is_some() && o.location == m.location)
                 {
                     m.markings = o.markings.clone();
+                    m.chords = o.chords.clone();
                     m.marked_by_hand = true;
                 }
                 // Measures someone unlinked stay apart, checked or not.

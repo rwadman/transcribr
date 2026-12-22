@@ -33,10 +33,10 @@ function load(): Promise<Toolkit> {
       header: "none",
       footer: "none",
       scale: 50,
-      pageMarginTop: 20,
-      pageMarginBottom: 20,
-      pageMarginLeft: 20,
-      pageMarginRight: 20,
+      pageMarginTop: 10,
+      pageMarginBottom: 10,
+      pageMarginLeft: 5,
+      pageMarginRight: 5,
     });
     return tk;
   });
