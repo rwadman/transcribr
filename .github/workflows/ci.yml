@@ -28,7 +28,6 @@ jobs:
       installers: ${{ steps.jobs.outputs.installers }}
       linux: ${{ steps.jobs.outputs.linux }}
       windows: ${{ steps.jobs.outputs.windows }}
-      macos: ${{ steps.jobs.outputs.macos }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -192,7 +191,6 @@ jobs:
     with:
       linux: ${{ needs.changes.outputs.linux == 'true' }}
       windows: ${{ needs.changes.outputs.windows == 'true' }}
-      macos: ${{ needs.changes.outputs.macos == 'true' }}
     # GitHub refuses the call without what release.yml's `publish` job asks
     # for. That job is skipped here, and the others only get to read.
     permissions:

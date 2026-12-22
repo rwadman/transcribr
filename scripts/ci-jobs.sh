@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Which CI jobs a change needs: reads the changed files' paths, one a line,
 # and prints `job=true` or `job=false` for each job of ci.yml, and for each
-# system release.yml can build installers for. The first match counts, and a
-# file that matches nothing gets every check but the installers.
+# system that pull requests build installers for: not macOS, whose runners can
+# take long to get. The first match counts, and a file that matches nothing
+# gets every check but the installers.
 #
 # Usage: git diff --name-only --no-renames main...HEAD | scripts/ci-jobs.sh
 
@@ -22,14 +23,13 @@ while IFS= read -r file; do
 
         # How the app is packaged.
         .github/workflows/release.yml | scripts/fetch-models.sh | scripts/version.sh)
-            jobs="linux windows macos" ;;
+            jobs="linux windows" ;;
         .github/workflows/windows.yml) jobs="windows" ;;
         $app/tauri.conf.json | $app/tauri.model.json | $app/build.rs | $app/models/* | $app/icons/*)
-            jobs="app linux windows macos" ;;
+            jobs="app linux windows" ;;
 
         # The webview and its bindings differ by system. The app job has Linux's.
-        $app/Cargo.toml | $app/Cargo.lock) jobs="app windows macos" ;;
-        $app/src/quit.rs) jobs="app macos" ;;
+        $app/Cargo.toml | $app/Cargo.lock) jobs="app windows" ;;
         $app/*) jobs="app" ;;
 
         # What writes MusicXML, and what checks it.
@@ -52,7 +52,7 @@ done
 
 is_needed() { [[ $needed == *" $1 "* ]] && echo true || echo false; }
 
-for job in test app output-gates linux windows macos; do
+for job in test app output-gates linux windows; do
     echo "$job=$(is_needed $job)"
 done
-if [[ $needed =~ \ (linux|windows|macos)\  ]]; then echo installers=true; else echo installers=false; fi
+if [[ $needed =~ \ (linux|windows)\  ]]; then echo installers=true; else echo installers=false; fi
