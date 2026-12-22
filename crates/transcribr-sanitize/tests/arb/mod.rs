@@ -192,5 +192,8 @@ pub fn arb_page() -> impl Strategy<Value = RawPage> {
     let staff =
         prop::collection::vec(arb_measure(), 0..8).prop_map(|measures| RawStaff { measures });
     let system = prop::collection::vec(staff, 0..5).prop_map(|staves| RawSystem { staves });
-    prop::collection::vec(system, 0..5).prop_map(|systems| RawPage { systems })
+    prop::collection::vec(system, 0..5).prop_map(|systems| RawPage {
+        systems,
+        ..RawPage::default()
+    })
 }

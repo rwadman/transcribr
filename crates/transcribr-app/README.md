@@ -148,8 +148,10 @@ both systems warn when they're first opened.
 
 ## The models
 
-Installers bring the learned detector and the text reader along. The models
-aren't in git: each model is a GitHub release of its own holding only
+Installers bring the learned detector, the text reader and the two models that
+read titles and names along. The models aren't in git. The last two are
+PaddleOCR's, downloaded from the URLs in `models/ocr-find.toml` and
+`models/ocr-read.toml`. Each of the others is a GitHub release of its own holding only
 `detector.onnx` (or `text.onnx`) and its checksum, and `models/detector.toml`
 and `models/text.toml` name the releases this commit goes with and the models'
 hashes. A model in the user's data folder (`%APPDATA%\transcribr\`, on macOS
@@ -162,10 +164,10 @@ cargo tauri dev --config tauri.model.json          # run the app with them
 cargo tauri build --bundles app --config tauri.model.json
 ```
 
-`tauri.model.json` adds `models/detector.onnx` and `models/text.onnx` to the
-bundle; the workflows fetch the models the same way. For the
+`tauri.model.json` adds the models to the bundle; the workflows fetch the models the same way. For the
 command-line tool, point `TRANSCRIBR_DETECTOR` at `models/detector.onnx` and
-`TRANSCRIBR_TEXT` at `models/text.onnx`.
+`TRANSCRIBR_TEXT` at `models/text.onnx`, and `TRANSCRIBR_OCR` at the `models`
+folder.
 
 To ship a new model, `cargo xtask model release path/to/detector.onnx --tag
 detector-2` (or `release path/to/text.onnx --kind text --tag text-2`)

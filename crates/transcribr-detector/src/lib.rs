@@ -10,7 +10,9 @@
 
 use std::path::Path;
 
+mod ocr;
 mod text;
+pub use ocr::{Ocr, OcrLine};
 pub use text::{line_end, TextReader};
 
 use image::imageops::FilterType;

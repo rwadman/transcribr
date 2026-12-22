@@ -4,7 +4,8 @@ use std::io::Cursor;
 use thiserror::Error;
 
 use transcribr_ir::{
-    Clef, ClefSign, Key, Measure, MeasureAttributes, Score, Time, TimeSymbol, Transpose, Tuplet,
+    Clef, ClefSign, Heading, Key, Measure, MeasureAttributes, Score, Time, TimeSymbol, Transpose,
+    Tuplet,
 };
 
 use crate::beams::{beams, Beams};
@@ -56,6 +57,7 @@ fn write(score: &Score, beamed: bool) -> Result<String, WriteError> {
     root_open.push_attribute(("version", "4.0"));
     w.write_event(Event::Start(root_open))?;
 
+    write_heading(&mut w, score.heading())?;
     write_part_list(&mut w, score)?;
 
     for (part_index, part) in score.parts().iter().enumerate() {
@@ -89,6 +91,37 @@ fn write(score: &Score, beamed: bool) -> Result<String, WriteError> {
 
     let bytes = w.into_inner().into_inner();
     Ok(String::from_utf8(bytes).expect("writer only emits UTF-8 text and escaped entities"))
+}
+
+/// The titles and who made it, which score editors set over the music.
+fn write_heading(w: &mut XmlWriter<Cursor<Vec<u8>>>, heading: &Heading) -> Result<(), WriteError> {
+    if let Some(title) = &heading.title {
+        w.write_event(Event::Start(BytesStart::new("work")))?;
+        write_text_element(w, "work-title", title)?;
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new("work")))?;
+    }
+    let creators = [
+        ("composer", &heading.composer),
+        ("lyricist", &heading.lyricist),
+        ("arranger", &heading.arranger),
+    ];
+    if creators.iter().all(|(_, name)| name.is_none()) {
+        return Ok(());
+    }
+    w.write_event(Event::Start(BytesStart::new("identification")))?;
+    for (kind, name) in creators {
+        if let Some(name) = name {
+            let mut creator = BytesStart::new("creator");
+            creator.push_attribute(("type", kind));
+            w.write_event(Event::Start(creator))?;
+            w.write_event(Event::Text(BytesText::new(name)))?;
+            w.write_event(Event::End(quick_xml::events::BytesEnd::new("creator")))?;
+        }
+    }
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new(
+        "identification",
+    )))?;
+    Ok(())
 }
 
 fn write_part_list(w: &mut XmlWriter<Cursor<Vec<u8>>>, score: &Score) -> Result<(), WriteError> {

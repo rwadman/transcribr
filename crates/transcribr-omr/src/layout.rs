@@ -3,7 +3,7 @@
 //! the same rules hold at any resolution.
 
 use image::{GrayImage, Luma};
-use transcribr_ir::BarStyle;
+use transcribr_ir::{BarStyle, Heading};
 use transcribr_sanitize::{
     past, Bounds, RawChord, RawMarking, RawMarkingKind, RawMeasure, RawPage, RawStaff,
     RawStructure, RawSystem,
@@ -129,6 +129,12 @@ pub struct PageLayout {
     /// How many parts the whole document has, where
     /// [`SystemLayout::parts`] is known.
     pub part_count: Option<usize>,
+    /// The lines of text over its first staff, where they're known from
+    /// the PDF.
+    pub header: Vec<text::HeaderLine>,
+    /// What they, or those read on the scan, say: the titles, credits and
+    /// part name.
+    pub heading: Heading,
 }
 
 /// How close to the end of a bar the middle of a rehearsal mark is, in
@@ -273,7 +279,10 @@ impl PageLayout {
                 RawSystem { staves }
             })
             .collect();
-        RawPage { systems }
+        RawPage {
+            systems,
+            heading: self.heading.clone(),
+        }
     }
 }
 
@@ -439,6 +448,8 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
         staves,
         systems,
         part_count: None,
+        header: Vec::new(),
+        heading: Heading::default(),
     };
     page.carry_marks_to_next_line();
     page
@@ -543,6 +554,8 @@ pub fn read_given(
         staves,
         systems: vec![system],
         part_count: None,
+        header: Vec::new(),
+        heading: Heading::default(),
     };
     page.to_raw_page().systems.remove(0)
 }
@@ -614,6 +627,8 @@ pub fn find_bars(
         staves,
         systems,
         part_count: None,
+        header: Vec::new(),
+        heading: Heading::default(),
     };
     page.to_raw_page().systems.remove(0)
 }

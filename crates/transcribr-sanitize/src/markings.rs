@@ -592,6 +592,7 @@ mod tests {
             })
             .collect();
         vec![RawPage {
+            heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![RawStaff { measures }],
             }],

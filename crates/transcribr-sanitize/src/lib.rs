@@ -30,7 +30,7 @@ pub use session::{
 };
 pub use structure::{Bar, Reread, RereadLine, Structure, SystemBars};
 
-use transcribr_ir::{Clef, ClefSign, Measure, Pitch, Score, SpanRegistry, Time};
+use transcribr_ir::{Clef, ClefSign, Heading, Measure, Pitch, Score, SpanRegistry, Time};
 
 /// Everything recognized on one page, top to bottom. Like the review
 /// session, it is plain data (serde), so that work saved half done can
@@ -38,6 +38,9 @@ use transcribr_ir::{Clef, ClefSign, Measure, Pitch, Score, SpanRegistry, Time};
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct RawPage {
     pub systems: Vec<RawSystem>,
+    /// The titles, credits and part name printed over its music.
+    #[serde(default, skip_serializing_if = "Heading::is_empty")]
+    pub heading: Heading,
 }
 
 /// One line of music: the staves that are played together, top to
@@ -399,6 +402,7 @@ mod tests {
     #[test]
     fn single_staff_systems_concatenate_into_one_part() {
         let page = RawPage {
+            heading: Default::default(),
             systems: vec![
                 RawSystem {
                     staves: vec![staff(&[None, None, None])],
@@ -419,6 +423,7 @@ mod tests {
     #[test]
     fn short_staff_is_padded_and_flagged() {
         let page = RawPage {
+            heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![staff(&[None, None, None]), staff(&[None])],
             }],
@@ -453,6 +458,7 @@ mod tests {
             }],
         };
         let page = RawPage {
+            heading: Default::default(),
             systems: vec![
                 system(headed(RawClef::Bass, -3, Some((6, 8)))),
                 system(headed(RawClef::Bass, -3, None)),
@@ -489,6 +495,7 @@ mod tests {
             ..Default::default()
         };
         let page = RawPage {
+            heading: Default::default(),
             systems: vec![
                 RawSystem {
                     staves: vec![RawStaff {
@@ -523,6 +530,7 @@ mod tests {
             measures: vec![headed(RawClef::Treble, 0, Some(time))],
         };
         let page = RawPage {
+            heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![staff((3, 4)), staff((3, 4)), staff((2, 4))],
             }],
@@ -540,6 +548,7 @@ mod tests {
     #[test]
     fn unrepresentable_time_is_ignored_and_flagged() {
         let page = RawPage {
+            heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![RawStaff {
                     measures: vec![headed(RawClef::Treble, 0, Some((12, 20)))],
@@ -583,6 +592,7 @@ mod tests {
             },
         ];
         let page = RawPage {
+            heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![RawStaff { measures }],
             }],
@@ -618,6 +628,7 @@ mod tests {
             ..Default::default()
         };
         let page = RawPage {
+            heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![RawStaff {
                     measures: vec![

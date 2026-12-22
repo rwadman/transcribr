@@ -81,6 +81,21 @@ fn parts_keep_their_order_names_and_own_ids() {
 }
 
 #[test]
+fn titles_come_from_the_first_file_that_has_one() {
+    let titled = file("Bass", FOUR_FOUR, &[REST]).replace(
+        "<part-list>",
+        "<work><work-title>Merlin</work-title></work><identification>\
+         <creator type=\"composer\">Lars Gullin</creator></identification><part-list>",
+    );
+    let flute = file("Flute", FOUR_FOUR, &[REST]);
+    let m = merged(&[("scan 1", flute), ("scan 2", titled)]);
+    assert_eq!(m.parts, ["Flute", "Bass"]);
+    assert_eq!(count(&m.musicxml, "<work-title>"), 1);
+    assert!(m.musicxml.contains("<work-title>Merlin</work-title>"));
+    assert!(m.musicxml.contains("Lars Gullin</creator>"));
+}
+
+#[test]
 fn unnamed_and_same_named_parts_are_told_apart() {
     let bars: &[&str] = &[REST];
     let m = merged(&[

@@ -385,8 +385,11 @@ impl Doc {
             first_page: Some(self.first_page.unwrap_or(0) + page),
         };
         rest.refresh();
-        // Played on something else, most likely.
-        rest.session.instrument = None;
+        // Played on something else, most likely: what its page says.
+        let printed = rest.session.heading.part.as_deref();
+        rest.session.instrument = printed
+            .and_then(transcribr_pipeline::instrument::parse)
+            .map(|i| i.name.to_string());
         self.first_page = self.first_page.or(Some(0));
         self.stale = true;
         self.refresh();
@@ -504,6 +507,7 @@ fn png(image: &image::GrayImage) -> Vec<u8> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use transcribr_ir::Heading;
     use transcribr_sanitize::{RawMeasure, RawStaff, RawSystem, SystemBars};
 
     pub(crate) fn blank_page() -> RecognizedPage {
@@ -596,6 +600,37 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_the_page_says_goes_into_the_score() {
+        let mut page = blank_page();
+        page.layout.heading = Heading {
+            title: Some("All of Me".into()),
+            composer: Some("Gerald Marks".into()),
+            part: Some("Tenor Sax 2".into()),
+            ..Heading::default()
+        };
+        let lines = Structure::of(&[page.layout.to_raw_page()]);
+        let mut doc = Doc::new(vec![PathBuf::from("/x/scan.pdf")], &[blank_page()]);
+        doc.raw = vec![RawPage {
+            systems: vec![RawSystem {
+                staves: vec![RawStaff {
+                    measures: vec![RawMeasure::default()],
+                }],
+            }],
+            heading: page.layout.heading.clone(),
+        }];
+        doc.set_structure(lines);
+        doc.set_instrument(Some("tenor sax")).unwrap();
+        let score = String::from_utf8(doc.write(false).bytes).unwrap();
+        assert!(score.contains("<work-title>All of Me</work-title>"));
+        assert!(score.contains("Gerald Marks</creator>"));
+        assert!(score.contains("<part-name>Tenor Sax 2</part-name>"));
+        // Another instrument isn't called what the page says.
+        doc.set_instrument(Some("trumpet")).unwrap();
+        let score = String::from_utf8(doc.write(false).bytes).unwrap();
+        assert!(score.contains("<part-name>Trumpet in B♭</part-name>"));
+    }
+
+    #[test]
     fn joined_pages_go_on_in_the_time_and_key_before_them() {
         // One bar on a page of its own, stating what is given.
         let page = |key, time| {
@@ -615,6 +650,7 @@ pub(crate) mod tests {
             };
             let mut doc = Doc::new(vec![PathBuf::from("/x/a.pdf")], &[blank_page()]);
             doc.raw = vec![RawPage {
+                heading: Default::default(),
                 systems: vec![RawSystem {
                     staves: vec![staff],
                 }],

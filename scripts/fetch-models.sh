@@ -12,3 +12,10 @@ for name in detector text; do
     gh release download "$release" --pattern "$name.onnx" --clobber
     echo "$sha256  $name.onnx" | shasum -a 256 -c -
 done
+
+for name in ocr-find ocr-read; do
+    url=$(sed -n 's/^url = "\(.*\)"$/\1/p' "$name.toml")
+    sha256=$(sed -n 's/^sha256 = "\(.*\)"$/\1/p' "$name.toml")
+    curl --fail --location --silent --show-error --retry 3 --output "$name.onnx" "$url"
+    echo "$sha256  $name.onnx" | shasum -a 256 -c -
+done

@@ -2930,6 +2930,7 @@ name = "transcribr-ir"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "serde",
  "thiserror 1.0.69",
 ]
 
