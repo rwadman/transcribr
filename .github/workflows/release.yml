@@ -9,7 +9,8 @@ name: Release
 #
 # ci.yml calls this for pull requests that change the packaging (its job
 # `changes` has the list), so that its gate covers these builds. Nothing is
-# published then.
+# published then, and macOS is left out: its runners can take long to get. To
+# build it for a branch, use the command above.
 
 on:
   workflow_dispatch:
@@ -72,6 +73,7 @@ jobs:
   macos:
     name: macOS (Apple silicon)
     needs: version
+    if: github.event_name != 'pull_request'
     runs-on: macos-15
     timeout-minutes: 60
     steps:
