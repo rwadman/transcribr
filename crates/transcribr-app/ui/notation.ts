@@ -1,6 +1,8 @@
 // Draws single measures of MusicXML as SVG with Verovio (its wasm
 // build, loaded once, the first time it's needed).
 
+import { drawSlides, takeSlides } from "./slides.js";
+
 /// A measure to draw: MusicXML, and which of its measures it is (from 1).
 /// Any others are there for the ties across its barlines.
 export interface Snippet {
@@ -58,7 +60,7 @@ async function load(options: Record<string, unknown>): Promise<Toolkit> {
 
 /// The measure as SVG; a tie from or to another is left open, as at a
 /// line break.
-export async function renderSnippet({ musicxml, measure }: Snippet): Promise<string> {
+export async function renderSnippet(snippet: Snippet): Promise<string> {
   toolkit ??= load({
     adjustPageWidth: true,
     breaks: "none",
@@ -69,10 +71,18 @@ export async function renderSnippet({ musicxml, measure }: Snippet): Promise<str
     pageMarginRight: 5,
   });
   const tk = await toolkit;
-  tk.select({ measureRange: String(measure) });
+  const { musicxml, slides } = takeSlides(snippet.musicxml);
+  tk.select({ measureRange: String(snippet.measure) });
   if (!tk.loadData(musicxml)) throw new Error("Verovio couldn't read it");
-  return tk.renderToSVG(1);
+  const drawn = tk.renderToSVG(1);
+  if (!slides.length) return drawn;
+  const svg = parse(drawn);
+  drawSlides(svg, slides);
+  return new XMLSerializer().serializeToString(svg);
 }
+
+const parse = (svg: string) =>
+  new DOMParser().parseFromString(svg, "image/svg+xml").documentElement as unknown as SVGSVGElement;
 
 /// Half the distance between two staff lines, in Verovio's units, and
 /// the height of a staff.
@@ -122,7 +132,7 @@ async function renderInto(snippet: PlacedSnippet, box: Omit<PlacedBox, "head">):
     pageHeight: 60000,
   });
   const tk = await placing;
-  let { musicxml } = snippet;
+  let { musicxml, slides } = takeSlides(snippet.musicxml);
   for (const sign of ["clef", "key", "time"] as const) {
     if (!snippet[sign]) musicxml = musicxml.replace(new RegExp(`<${sign}(?=[ >])`, "g"), `<${sign} print-object="no"`);
   }
@@ -141,7 +151,8 @@ async function renderInto(snippet: PlacedSnippet, box: Omit<PlacedBox, "head">):
     tk.select({});
     read(mei);
   }
-  const svg = new DOMParser().parseFromString(tk.renderToSVG(1), "image/svg+xml").documentElement as unknown as SVGSVGElement;
+  const svg = parse(tk.renderToSVG(1));
+  drawSlides(svg, slides);
   // Its number is the snippet's, not the page's.
   svg.querySelectorAll(".mNum").forEach((g) => g.remove());
   // Texts may run on past the bar.

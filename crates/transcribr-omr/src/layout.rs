@@ -11,7 +11,7 @@ use transcribr_sanitize::{
 
 use crate::accidentals::attach_accidentals;
 use crate::digits::DigitTemplates;
-use crate::events::staff_events_at;
+use crate::events::{staff_events_at, PrintedMark};
 use crate::form;
 use crate::learned::{self, Found};
 use crate::markings;
@@ -77,6 +77,9 @@ pub struct MeasureBox {
     /// Where a tuplet number is printed in this measure (x and y center)
     /// and which, one list per staff of the system.
     pub tuplet_marks: Vec<Vec<(f64, f64, u8)>>,
+    /// Articulations, ornaments, slides and the like, one list per staff
+    /// of the system.
+    pub note_marks: Vec<Vec<PrintedMark>>,
     /// Per staff, how many measures before this one a repeat sign
     /// (simile) here says to play again; 0 for none.
     pub repeats: Vec<u8>,
@@ -102,6 +105,7 @@ impl MeasureBox {
             heads: Vec::new(),
             rests: Vec::new(),
             tuplet_marks: Vec::new(),
+            note_marks: Vec::new(),
             repeats: Vec::new(),
             chords: Vec::new(),
             structure: RawStructure::default(),
@@ -205,6 +209,7 @@ impl PageLayout {
                                             heads,
                                             rests,
                                             marks,
+                                            m.note_marks.get(k).map_or(&[][..], |v| v.as_slice()),
                                             staff.staff_space,
                                             staff.line_ys[2],
                                         )
@@ -365,6 +370,7 @@ fn in_parts(staves: Vec<RawStaff>, parts: &[usize], count: usize) -> Vec<RawStaf
                     .map(|m| RawMeasure {
                         multi_rest: m.multi_rest,
                         events: vec![transcribr_sanitize::RawEvent {
+                            marks: Vec::new(),
                             kind: transcribr_sanitize::RawEventKind::MeasureRest,
                             durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
                             voice: None,
@@ -848,6 +854,11 @@ fn read_music_learned(
                 let read = tuplet_marks(clean, staff, from, measure.x1, &templates);
                 learned::with_tuplet_marks(read, staff, found, from, measure.x1)
             })
+            .collect();
+        measure.note_marks = ranges
+            .iter()
+            .zip(&per_staff)
+            .map(|(&(_, from), found)| learned::note_marks(found, from, measure.x1))
             .collect();
         measure.repeats = vec![0; count];
     }

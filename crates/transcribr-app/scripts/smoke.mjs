@@ -90,15 +90,15 @@ const opened = {
 // bars they lead from and to.
 const ATTRIBUTES = `<attributes><divisions>1</divisions><key><fifths>1</fifths></key>
 <time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>`;
-const half = (step, tie = "", accidental = "") => `<note><pitch><step>${step}</step><octave>4</octave></pitch>
+const half = (step, tie = "", accidental = "", marks = "") => `<note><pitch><step>${step}</step><octave>4</octave></pitch>
 <duration>2</duration>${tie && `<tie type="${tie}"/>`}<voice>1</voice><type>half</type>${accidental && `<accidental>${accidental}</accidental>`}
-${tie && `<notations><tied type="${tie}"/></notations>`}</note>`;
+${tie && `<notations><tied type="${tie}"/>${marks && `<articulations>${marks}</articulations>`}</notations>`}</note>`;
 const SNIPPET = {
   measure: 2,
   musicxml: `<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="4.0"><part-list><score-part id="P1"><part-name></part-name></score-part></part-list>
 <part id="P1"><measure number="1">${ATTRIBUTES}${half("E")}${half("G", "start")}</measure>
-<measure number="2">${ATTRIBUTES}${half("G", "stop")}${half("F", "start", "natural")}</measure>
+<measure number="2">${ATTRIBUTES}${half("G", "stop")}${half("F", "start", "natural", '<falloff/><scoop line-shape="straight" line-type="wavy"/>')}</measure>
 <measure number="3">${half("F", "stop")}${half("G")}</measure></part></score-partwise>`,
 };
 
@@ -550,6 +550,12 @@ const mouse = (target, type, x, y) =>
         ].map(Math.abs));
       });
       check(drawn.length === 7 && Math.max(...off) < 1.5, 'rendered: bars on the scanned ones, off by ' + off.map((o) => o.toFixed(1)));
+      // Verovio leaves out falls and scoops: they are drawn at their note.
+      const place = (el) => el.getBoundingClientRect();
+      const slid = drawn.map((g) => ['.slide.scoop', '.accid use', '.notehead use', '.slide.falloff']
+        .map((sel) => g.querySelector('.note:has(.slide) ' + sel))).filter((els) => els.every(Boolean));
+      check(slid.length === 6 && slid.every(([scoop, sharp, head, fall]) => place(scoop).right <= place(sharp).left + 1
+        && place(fall).left >= place(head).right - 1), 'rendered: a scoop before the accidental, a fall after the note: ' + slid.length);
       check(drawn.filter((g) => g.querySelector('.clef use')).length === 2, 'rendered: a clef at the start of each line only');
       // The page's staff goes on to the left of bar 5, as before an
       // opening repeat: its clef is there.
@@ -857,6 +863,36 @@ const mouse = (target, type, x, y) =>
     await until(() => text('#fit').includes('rests will fill'));
     check(text('#fit').includes('short of the bar: rests will fill it') && !$('#edit-use').disabled,
       'notes: too short is filled up: ' + text('#fit'));
+    // Marks: MuseScore's keys and buttons; one instead of another; none a
+    // rest can't have.
+    const marksOf = (i) => $$('#chips .chip')[i].title.split(', ').slice(1).join(', ');
+    $$('#chips .chip')[1].click();
+    key('S', { shiftKey: true });
+    key('V', { shiftKey: true });
+    key('O', { shiftKey: true });
+    await wait(100);
+    check(marksOf(1) === 'staccato, marcato' && $$('#chips .chip')[1].querySelectorAll('svg.note-mark').length === 2,
+      'notes: a marcato replaces the accent: ' + marksOf(1));
+    const over = $$('#usual-marks button').every((b) => {
+      const [icon, box] = [b.querySelector('svg').getBoundingClientRect(), b.getBoundingClientRect()];
+      return icon.width > 0 && icon.left >= box.left && icon.right <= box.right && icon.top >= box.top && icon.bottom <= box.bottom;
+    });
+    check(over, 'notes: the marks are drawn on their buttons');
+    check($('#mark-row').hidden, 'notes: the unusual marks are out of the way');
+    $('#t-marks').click();
+    $('#tools [data-mark=scoop_wavy]').click();
+    $('#tools [data-mark=fall]').click();
+    await wait(100);
+    check(marksOf(1) === 'staccato, marcato, wavy scoop, fall', 'notes: buttons give marks too: ' + marksOf(1));
+    check($('#tools [data-mark=fall]').classList.contains('on'), 'notes: the marks it has are lit');
+    key('0');
+    await wait(100);
+    check(marksOf(1) === '' && $('#tools [data-mark=fall]').disabled && !$('#tools [data-mark=fermata]').disabled,
+      'notes: a rest keeps none but a fermata: ' + marksOf(1));
+    key('0');
+    $$('#chips .chip')[0].click();
+    key('S', { shiftKey: true });
+    $('#tools [data-mark=fall]').click();
     // W and Q, and tuplets of any number.
     $$('#chips .chip')[1].click();
     key('W', { shiftKey: true });
@@ -871,6 +907,8 @@ const mouse = (target, type, x, y) =>
       .map(({ kind, duration: d }) => (kind === 'rest' ? 'r' : '') + d.num + '/' + d.den).join(' ');
     check(lengths === '1/20 1/20 1/20 1/20 1/20 3/16 r1/16 r1/2' && $('#editor').hidden,
       'notes: used, with rests to the end of the bar: ' + lengths);
+    const marked = (window.__edited?.voices[0].events ?? []).slice(0, 5).map((e) => e.marks.join('+')).join(' ');
+    check(marked === 'staccato    fall', 'notes: a tuplet has its marks at its first and last notes: ' + marked);
     $('.box[data-key="0/2"]').click();
     await wait(200);
     check($$('#readings li').length === 3 && $('#readings .reading').classList.contains('chosen'),

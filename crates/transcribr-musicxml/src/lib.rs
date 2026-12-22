@@ -1,6 +1,7 @@
 mod beams;
 mod checker;
 mod divisions;
+mod glissandos;
 mod guarantee;
 mod merge;
 mod mxl;

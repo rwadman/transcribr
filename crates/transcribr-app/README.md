@@ -60,7 +60,9 @@ bar itself moves.
 Writing a bar takes MuseScore's keys: 2–7 for note values, W and Q to
 double and halve (with ⇧, to the next value, dotted ones among them),
 ⌘2–⌘9 for tuplets ("Tuplet…" takes other ratios), A–G for pitches,
-arrows to move them. A bar that comes out short is filled up with rests.
+arrows to move them, ⇧S, ⇧N, ⇧V and ⇧O for staccato, tenuto, accent and
+marcato. Buttons give a note its other marks: trills and other ornaments,
+falls, doits, scoops and plops, glissandos, fermatas, breaths. A bar that comes out short is filled up with rests.
 In the Bars step, "+ Missed line" and a click adds a line like the ones
 around it; a dragged box adds one where it is drawn. The line's bars are then found on
 the page, with their clefs, key and time signatures, barlines and multi-bar

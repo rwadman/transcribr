@@ -282,6 +282,7 @@ mod tests {
             uncertain: true,
             events: (0..4)
                 .map(|n| RawEvent {
+                    marks: Vec::new(),
                     kind: RawEventKind::Notes(vec![RawHead::plain(n + i as i32)]),
                     durations: vec![
                         (transcribr_ir::Rational::new(1, 4), 0.1 + 0.2 / 3.0),

@@ -840,6 +840,7 @@ mod tests {
 
     fn quarter(x: u32) -> RawEvent {
         RawEvent {
+            marks: Vec::new(),
             kind: RawEventKind::Notes(vec![RawHead::plain(4)]),
             durations: vec![(Rational::QUARTER, 0.0)],
             tuplet: None,

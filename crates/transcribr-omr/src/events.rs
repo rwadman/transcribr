@@ -2,7 +2,7 @@
 //! sanitizer's events: chords (heads sharing a stem), rests, and the
 //! durations each could have, cheapest first.
 
-use transcribr_ir::{Rational, Tuplet};
+use transcribr_ir::{Mark, Rational, Tuplet};
 use transcribr_sanitize::{RawEvent, RawEventKind, RawHead};
 
 use crate::notes::{Head, HeadKind};
@@ -27,6 +27,16 @@ const DISPLACED: f64 = 2.0;
 /// together: the staff has two voices.
 const TOGETHER: f64 = 0.75;
 
+/// A mark printed at a note or rest (an articulation, an ornament, a
+/// slide): `x` and `y` are its middle, or for one drawn from or to a note
+/// (a fall, a glissando), that note's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrintedMark {
+    pub mark: Mark,
+    pub x: f64,
+    pub y: f64,
+}
+
 /// Events in left-to-right order.
 ///
 /// A tuplet number `n` printed at `tuplet_marks` makes the `n` events
@@ -41,18 +51,19 @@ pub fn staff_events(
     sp: f64,
     middle_y: f64,
 ) -> Vec<RawEvent> {
-    staff_events_at(heads, rests, tuplet_marks, sp, middle_y)
+    staff_events_at(heads, rests, tuplet_marks, &[], sp, middle_y)
         .into_iter()
         .map(|(_, e)| e)
         .collect()
 }
 
 /// [`staff_events`], each with its x (its leftmost head's, or its rest's,
-/// centre).
+/// centre), and with the `marks` printed at them.
 pub fn staff_events_at(
     heads: &[Head],
     rests: &[Rest],
     tuplet_marks: &[(f64, f64, u8)],
+    marks: &[PrintedMark],
     sp: f64,
     middle_y: f64,
 ) -> Vec<(f64, RawEvent)> {
@@ -196,6 +207,7 @@ pub fn staff_events_at(
                     voice: note_voice(first.stem.map(|s| s.up), first.small),
                     tuplet: None,
                     x: pixel(x),
+                    marks: Vec::new(),
                 },
             )
         })
@@ -223,6 +235,7 @@ pub fn staff_events_at(
                 voice,
                 tuplet: None,
                 x: pixel(rest.x),
+                marks: Vec::new(),
             },
         ));
     }
@@ -289,7 +302,40 @@ pub fn staff_events_at(
                 .collect();
         }
     }
+    for mark in marks {
+        if let Some(i) = event_of(mark, &events, sp) {
+            let at = &mut events[i].2.marks;
+            if !at.contains(&mark.mark) {
+                at.push(mark.mark);
+            }
+        }
+    }
     events.into_iter().map(|(x, _, e)| (x, e)).collect()
+}
+
+/// Which of `events` (x, how far up and down it reaches, event) `mark` is
+/// printed at.
+fn event_of(mark: &PrintedMark, events: &[(f64, (f64, f64), RawEvent)], sp: f64) -> Option<usize> {
+    let can_have = |e: &RawEvent| {
+        mark.mark.at_rest() || !matches!(e.kind, RawEventKind::Rest | RawEventKind::MeasureRest)
+    };
+    if matches!(mark.mark, Mark::Breath | Mark::Caesura) {
+        // After the note it follows.
+        return events.iter().rposition(|e| e.0 < mark.x);
+    }
+    // Over or under its note, or at its stem's end, at most a head's width
+    // to the side. Of two voices' notes, the one whose own end it is at.
+    let reach = if mark.mark == Mark::Fermata { 1.6 } else { 1.2 };
+    events
+        .iter()
+        .enumerate()
+        .filter(|(_, (x, _, e))| can_have(e) && (x - mark.x).abs() < reach * sp)
+        .map(|(i, &(x, (top, bottom), _))| {
+            let beyond = (top - mark.y).max(mark.y - bottom).max(0.0);
+            (i, (x - mark.x).abs() + 0.5 * beyond)
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
 }
 
 /// A column on the page.
@@ -394,6 +440,51 @@ mod tests {
         let events = staff_events(&[head(10.0, 6, 18, 0), down], &[lowered], &[], 12.0, 0.0);
         let voices: Vec<_> = events.iter().map(|e| e.voice).collect();
         assert_eq!(voices, [Some(1), Some(2), Some(2)]);
+    }
+
+    #[test]
+    fn marks_go_to_the_notes_they_are_printed_at() {
+        // Two voices' notes together, then a rest and a note.
+        let stemmed = |x, y, up: bool| {
+            let mut h = head(x, 0, if up { x as u32 + 8 } else { x as u32 - 8 }, 0);
+            h.y = y;
+            h.stem.as_mut().unwrap().up = up;
+            h.stem.as_mut().unwrap().end_y = if up { y as u32 - 40 } else { y as u32 + 40 };
+            h
+        };
+        let heads = [
+            stemmed(20.0, 100.0, true),
+            stemmed(20.0, 120.0, false),
+            stemmed(100.0, 100.0, true),
+        ];
+        let rest = Rest {
+            x: 60.0,
+            y: 110.0,
+            kind: RestKind::Quarter,
+            dotted: false,
+            small: false,
+        };
+        let at = |mark, x, y| PrintedMark { mark, x, y };
+        let marks = [
+            at(Mark::Accent, 21.0, 50.0),
+            at(Mark::Staccato, 19.0, 172.0),
+            at(Mark::Fermata, 61.0, 60.0),
+            // Nothing there to accent.
+            at(Mark::Accent, 61.0, 60.0),
+            at(Mark::Fall, 100.0, 100.0),
+            at(Mark::Breath, 125.0, 60.0),
+        ];
+        let events = staff_events_at(&heads, &[rest], &[], &marks, 12.0, 110.0);
+        let read: Vec<&[Mark]> = events.iter().map(|(_, e)| e.marks.as_slice()).collect();
+        assert_eq!(
+            read,
+            [
+                &[Mark::Accent][..],
+                &[Mark::Staccato],
+                &[Mark::Fermata],
+                &[Mark::Fall, Mark::Breath]
+            ]
+        );
     }
 
     #[test]

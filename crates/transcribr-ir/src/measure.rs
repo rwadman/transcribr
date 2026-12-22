@@ -450,6 +450,7 @@ mod tests {
                 slur_stops,
                 tuplet_start,
                 tuplet_stop,
+                marks,
                 ..
             } => Event::Chord {
                 notes,
@@ -459,6 +460,7 @@ mod tests {
                 tuplet_start,
                 tuplet_stop,
                 beam_id: id,
+                marks,
             },
             _ => unreachable!(),
         };
