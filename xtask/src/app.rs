@@ -1,5 +1,6 @@
 //! `cargo xtask app`: build the desktop app, install it where this system
-//! keeps its apps, and start it.
+//! keeps its apps, and start it. The models this commit goes with are
+//! downloaded first, unless they're there, and built into the app.
 //!
 //! - macOS: the `.app` bundle goes to /Applications. An installed copy that
 //!   is running is asked to quit first: otherwise `open` would just bring
@@ -20,14 +21,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use crate::util;
+use crate::{model, util};
 
 /// The app's executable.
 const EXE: &str = "transcribr-app";
 /// Where the app goes on macOS.
 const MAC_APP: &str = "/Applications/transcribr.app";
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Default)]
 pub struct Args {
     /// Sheets to open in the app.
     files: Vec<PathBuf>,
@@ -92,8 +93,12 @@ fn build(bundle: Option<&str>) -> Result<PathBuf> {
     if !dir.join("node_modules").is_dir() {
         exec(Command::new(npm()).arg("ci").current_dir(&dir))?;
     }
+    model::fetch_all(util::workspace())?;
+    model::warn_of_own(util::workspace())?;
     let mut tauri = Command::new(cargo());
-    tauri.args(["tauri", "build"]).current_dir(&dir);
+    tauri
+        .args(["tauri", "build", "--config", "tauri.model.json"])
+        .current_dir(&dir);
     match bundle {
         Some(kind) => tauri.args(["--bundles", kind]),
         None => tauri.arg("--no-bundle"),
