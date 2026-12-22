@@ -102,6 +102,17 @@ const SNIPPET = {
 <measure number="3">${half("F", "stop")}${half("G")}</measure></part></score-partwise>`,
 };
 
+// The same the other way around, for every other bar of the score, so
+// that each bar's tie out leads into the next one.
+const SNIPPET_BACK = {
+  measure: 2,
+  musicxml: `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0"><part-list><score-part id="P1"><part-name></part-name></score-part></part-list>
+<part id="P1"><measure number="1">${ATTRIBUTES}${half("G")}${half("F", "start")}</measure>
+<measure number="2">${ATTRIBUTES}${half("F", "stop")}${half("G", "start")}</measure>
+<measure number="3">${half("G", "stop")}${half("E")}</measure></part></score-partwise>`,
+};
+
 // A bar's rest with a text over it, after an opening repeat.
 const REST = `<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="4.0"><part-list><score-part id="P1"><part-name></part-name></score-part></part-list>
@@ -157,6 +168,7 @@ addEventListener('unhandledrejection', (e) => __errors.push('rejection: ' + (e.r
 const opened = ${JSON.stringify(opened)};
 const PNG = Uint8Array.from(atob('${PAGE.toString("base64")}'), (c) => c.charCodeAt(0)).buffer;
 const SNIPPET = ${JSON.stringify(SNIPPET)};
+const SNIPPET_BACK = ${JSON.stringify(SNIPPET_BACK)};
 const REST = ${JSON.stringify(REST)};
 const measures = opened.session.parts[0].measures;
 const source = (i) => (measures[i].same_as ?? null) === null ? i : source(measures[i].same_as);
@@ -258,7 +270,7 @@ window.__TAURI__ = {
         case 'placed_musicxml': {
           // Bar 7 is a rest of four bars, and bar 8 can't be drawn.
           if (args.measure === 7) throw 'a bar that fails';
-          const bar = { ...SNIPPET, bars: 1, clef: args.measure % 4 === 0, key: args.measure % 4 === 0, time: args.measure === 0 };
+          const bar = { ...(args.measure % 2 ? SNIPPET_BACK : SNIPPET), bars: 1, clef: args.measure % 4 === 0, key: args.measure % 4 === 0, time: args.measure === 0 };
           return args.measure === 6 ? { ...bar, bars: 4, measure: 1, musicxml: REST } : bar;
         }
         case 'draft_musicxml': {
@@ -558,6 +570,17 @@ const mouse = (target, type, x, y) =>
         'rendered: a clef left of its bar');
       const rest = drawn.find((g) => g.querySelector('.multiRest'));
       check(rest?.textContent.includes('Solo') && !rest.querySelector('.mRest'), 'rendered: a multi-bar rest with its text');
+      // Bars 1 to 4 and 5 to 6 are tied together, each tie one curve over
+      // the barline. Open: into bars 1 and 5, out of 4, and out of 6, to
+      // a rest.
+      const ties = [...document.querySelectorAll('.rendering g.tie > path')].filter((t) => t.getAttribute('display') !== 'none')
+        .map((t) => t.getBoundingClientRect());
+      const crossing = ties.filter((t) => [1, 2, 3, 5].some((i) => {
+        const { x0, y0 } = measures[i].location.bounds;
+        return Math.abs(t.top - top - (y0 + 20) * px) < 40 * px && t.left < left + x0 * px - 5 * px && t.right > left + x0 * px + 5 * px;
+      }));
+      check(ties.length === 8 && crossing.length === 4,
+        'rendered: a tie over a barline is one curve: ' + crossing.length + ' over barlines, ' + ties.length + ' in all');
       $('#blend-amount').value = 50;
       $('#blend-amount').dispatchEvent(new Event('input'));
       check(over() === '1,1' && !$('#pages').classList.contains('only-rendered'), 'rendered: both in the middle: ' + over());

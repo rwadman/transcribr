@@ -2,12 +2,14 @@
 // on the page. Bars are drawn one at a time, those on the pages in view
 // first, and again only when their music changes.
 
-import { PlacedBox, PlacedSnippet, renderPlaced } from "./notation.js";
+import { joinTies, PlacedBox, PlacedSnippet, renderPlaced } from "./notation.js";
 
 export interface PlacedBar {
   /// Tells it from the others on its page.
   id: string;
   box: PlacedBox;
+  /// The bar right after it on its line, if any.
+  next: string | null;
   /// Its music as it is now.
   music: () => Promise<PlacedSnippet>;
 }
@@ -64,6 +66,8 @@ export function drawPages(now: PlacedPage[]) {
       svg.remove();
       drawn.delete(id);
     }
+    // Which bars are next to each other may have changed.
+    for (const bar of page.bars) joinAround(page, bar);
     observer.observe(page.element);
   }
   work();
@@ -82,6 +86,16 @@ function layerOf(page: PlacedPage): Layer {
     layers.set(page.element, layer);
   }
   return layer;
+}
+
+/// Joins a bar's ties with those of the bars next to it, as far as they
+/// are drawn.
+function joinAround(page: PlacedPage, bar: PlacedBar) {
+  const { drawn } = layerOf(page);
+  const before = page.bars.find((b) => b.next === bar.id);
+  const svg = drawn.get(bar.id)?.svg;
+  joinTies(before && drawn.get(before.id)?.svg, svg);
+  joinTies(svg, bar.next === null ? undefined : drawn.get(bar.next)?.svg);
 }
 
 async function work() {
@@ -111,6 +125,7 @@ async function work() {
     before?.svg.remove();
     layer.append(svg);
     drawn.set(bar.id, { from, svg });
+    joinAround(page, bar);
   }
   working = false;
 }
