@@ -1,0 +1,67 @@
+name: Retry macOS build
+
+# GitHub gives up on a job that got no macOS runner within about 15 minutes,
+# and has no setting for it. This starts the release's macOS job again when
+# that happens, on main and for version tags; the builds that passed are kept.
+# A build that fails, or that somebody cancels, is left alone.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+# The retries end in this event too: those wait here, and find nothing to do.
+concurrency:
+  group: retry-mac-${{ github.event.workflow_run.id }}
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  retry:
+    name: retry
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      # All retries in one job: GitHub limits how many times in a row
+      # workflows can start each other.
+      - name: Start the macOS job again until it gets a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: repos/${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+          ATTEMPTS: 10
+        run: |
+          while true; do
+            state=$(gh api "$REPO/actions/runs/$RUN" --jq '"\(.status) \(.run_attempt)"') || state=unknown
+            if [ "${state% *}" != completed ]; then sleep 60; continue; fi
+            attempt=${state#* }
+
+            job=$(gh api "$REPO/actions/runs/$RUN/jobs?per_page=100" --jq \
+              '[.jobs[] | select(.name == "macOS (Apple silicon)" and .conclusion == "cancelled").id][0] // empty')
+            why=
+            if [ -n "$job" ]; then
+              why=$(gh api "$REPO/check-runs/$job/annotations" --jq '.[].message')
+            fi
+            if [[ $why != *"not acquired by Runner"* ]]; then
+              echo "Attempt $attempt didn't end for want of a macOS runner."
+              exit 0
+            fi
+            if [ "$attempt" -ge "$ATTEMPTS" ]; then
+              echo "::error::no macOS runner in $attempt attempts"
+              exit 1
+            fi
+            # A newer commit has a build of its own, which this would hold up.
+            if [ "$BRANCH" = main ] && [ "$(gh api "$REPO/commits/main" --jq .sha)" != "$COMMIT" ]; then
+              echo "main has moved on from $COMMIT."
+              exit 0
+            fi
+            echo "Attempt $attempt got no macOS runner: starting the job again."
+            gh api --silent -X POST "$REPO/actions/jobs/$job/rerun"
+            sleep 60
+          done
