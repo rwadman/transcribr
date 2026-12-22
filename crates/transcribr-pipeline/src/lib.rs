@@ -64,7 +64,7 @@ fn vector_layouts(input: &Path) -> Vec<Option<PageLayout>> {
 /// classical detectors), else `detector.onnx` in transcribr's folder of
 /// the user's application data (on macOS
 /// `~/Library/Application Support/transcribr`), else the model the app
-/// brings along ([`set_bundled_models`]).
+/// or the command-line tool brings along ([`set_bundled_models`]).
 pub fn detector_path() -> Option<PathBuf> {
     model_path("TRANSCRIBR_DETECTOR", "detector.onnx")
 }
@@ -89,10 +89,11 @@ fn model_path(variable: &str, file: &str) -> Option<PathBuf> {
     user_model_path(file).or_else(bundled)
 }
 
-/// The folder where an app installs its models alongside itself.
+/// The folder with the models installed along with the app or the
+/// command-line tool.
 static BUNDLED_MODELS: OnceLock<PathBuf> = OnceLock::new();
 
-/// Tells transcribr the folder where the app installed its own copies of
+/// Tells transcribr the folder with the installed program's own copies of
 /// the models (`detector.onnx`, `text.onnx`): used for those the user hasn't
 /// put in their data folder. Set it before the first page is read; only the
 /// first call counts.
@@ -102,7 +103,7 @@ pub fn set_bundled_models(dir: PathBuf) {
 
 /// `file` in transcribr's folder of the user's application data, if it's
 /// there.
-fn user_model_path(file: &str) -> Option<PathBuf> {
+pub fn user_model_path(file: &str) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let data = if cfg!(target_os = "macos") {
         home.map(|h| h.join("Library/Application Support"))

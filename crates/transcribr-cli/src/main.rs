@@ -282,8 +282,18 @@ fn recognize(
     }
 }
 
+/// Where `cargo xtask install` puts the models: `share/transcribr`, next to
+/// the `bin` folder this program is in.
+fn installed_models() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    Some(exe.parent()?.parent()?.join("share/transcribr"))
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    if let Some(dir) = installed_models() {
+        transcribr_pipeline::set_bundled_models(dir);
+    }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

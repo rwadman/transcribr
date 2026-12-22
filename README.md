@@ -90,7 +90,8 @@ transcribr --help                        # all options
 ```
 
 To read scans and photos well, the command-line tool needs the
-[models](docs/building.md#the-models), which the app already includes.
+[models](docs/building.md#the-models). `cargo xtask install` includes them; a
+plain `cargo install` doesn't.
 
 ## Developing
 
