@@ -20,6 +20,13 @@ that key. After a new time, those it applies to have to be checked again.
 A clef set on the first bar holds for the whole part, even where the page
 was read as showing another.
 
+When the bars are confirmed, those that changed are read again on the
+page: bars whose barlines moved, lines whose height was corrected, and
+lines drawn in where recognition missed them (about a third of a second a
+line for a single staff). Bars already checked in the notes step keep what
+was chosen in them, and in a PDF read exactly only lines drawn in are read
+again.
+
 A PDF can hold several parts one after another (tenor sax on pages 1–3,
 baritone on 4–6). "New part from here", over each page but the first,
 makes that page and those after it a part of their own, keeping their bars

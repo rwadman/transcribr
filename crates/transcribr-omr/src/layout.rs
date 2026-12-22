@@ -17,7 +17,7 @@ use crate::multirest::{count_glyphs, find_bar, read_count, MultiRest};
 use crate::notes::{detect_heads, Head};
 use crate::rests::{detect_rests, Rest};
 use crate::signatures::{read_header, shapes_in, HeaderReading, SignatureTemplates, Symbol};
-use crate::staff::{detect_staves, Staff};
+use crate::staff::{detect_staves, fit_staff, Staff};
 use crate::text;
 use crate::ties::attach_ties;
 
@@ -80,6 +80,27 @@ pub struct MeasureBox {
     /// Per staff: dynamics, hairpin ends, rehearsal and tempo marks, text,
     /// with their left edge and whether they're under the staff.
     pub markings: Vec<Vec<(f64, RawMarkingKind, bool)>>,
+}
+
+impl MeasureBox {
+    /// A measure nothing has been read in yet.
+    fn empty(x0: u32, x1: u32, uncertain: bool) -> MeasureBox {
+        MeasureBox {
+            x0,
+            x1,
+            uncertain,
+            count_uncertain: false,
+            multi_rest: None,
+            signatures: Vec::new(),
+            heads: Vec::new(),
+            rests: Vec::new(),
+            tuplet_marks: Vec::new(),
+            repeats: Vec::new(),
+            chords: Vec::new(),
+            structure: RawStructure::default(),
+            markings: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -332,25 +353,7 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
     let signature_templates = SignatureTemplates::builtin();
     // Over the whole page at once: what is under one system's last staff
     // isn't also over the next one's first.
-    let markings: Option<Vec<_>> = found.map(|found| {
-        let dynamics = markings::markings(&without_lines, &staves, found);
-        let text = text::scan_text(&staves, found, without_lines.height() as f64);
-        dynamics
-            .into_iter()
-            .zip(text)
-            .map(|(dynamics, (chords, marks))| {
-                let chords = chords
-                    .into_iter()
-                    .map(|(x, root, text)| Placed::Chord(x, root, text));
-                dynamics
-                    .into_iter()
-                    .chain(marks)
-                    .map(Placed::Marking)
-                    .chain(chords)
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    });
+    let markings = found.map(|found| markings_around(&without_lines, &staves, found));
     let systems = group_systems(binary, &staves)
         .into_iter()
         .map(|members| {
@@ -373,6 +376,119 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
         systems,
         part_count: None,
     }
+}
+
+/// A bar whose place is given rather than found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GivenBar {
+    pub x0: u32,
+    pub x1: u32,
+    /// It is a multi-bar rest: there is nothing to read in it.
+    pub rest: bool,
+}
+
+/// The staff someone says goes from line `top` to line `bottom` between
+/// columns `x0` and `x1`: fitted to the ink there ([`fit_staff`]), or
+/// spaced evenly between the two if no staff lines are seen.
+pub fn given_staff(binary: &GrayImage, (top, bottom): (u32, u32), x0: u32, x1: u32) -> StaffLayout {
+    let (top, bottom) = (top as f64, bottom as f64);
+    let fitted = fit_staff(binary, top, bottom, x0, x1);
+    let (left, right) = match &fitted {
+        Some(staff) => staff_extent(binary, staff),
+        None => (x0, x1),
+    };
+    let staff = fitted.unwrap_or_else(|| {
+        let space = ((bottom - top) / 4.0).max(1.0);
+        Staff {
+            line_ys: [0.0, 1.0, 2.0, 3.0, 4.0].map(|i| top + i * space),
+            staff_space: space,
+            line_thickness: (0.12 * space).max(1.0),
+        }
+    });
+    StaffLayout {
+        staff,
+        left,
+        right,
+        barlines: Vec::new(),
+    }
+}
+
+/// Reads one system whose bars are given, left to right: the first
+/// `count` of `staves`, the rest being the other staves of the page, whose
+/// symbols aren't this system's. `binary` and `found` are as for
+/// [`analyze_page_with`]; only the ink around the system matters.
+pub fn read_given(
+    binary: &GrayImage,
+    staves: Vec<StaffLayout>,
+    count: usize,
+    bars: &[GivenBar],
+    found: Option<&[Found]>,
+) -> RawSystem {
+    let mut staves = staves;
+    let count = count.min(staves.len());
+    if let Some(first) = bars.first() {
+        // Its header is read from the staff's edge into the first bar.
+        for staff in &mut staves[..count] {
+            staff.left = staff.left.min(first.x1);
+        }
+    }
+    let lines: Vec<Staff> = staves.iter().map(|s| s.staff.clone()).collect();
+    let clean = remove_staff_lines(binary, &lines);
+    let templates = SignatureTemplates::builtin();
+    let mut system = SystemLayout {
+        staves: (0..count).collect(),
+        measures: bars
+            .iter()
+            .map(|bar| MeasureBox {
+                multi_rest: bar.rest.then(|| MultiRest {
+                    count: None,
+                    confident: false,
+                    digits: Vec::new(),
+                }),
+                ..MeasureBox::empty(bar.x0, bar.x1, false)
+            })
+            .collect(),
+        parts: Vec::new(),
+    };
+    read_signatures(&clean, &staves, &mut system, &templates);
+    match found {
+        Some(found) => {
+            place_markings(&mut system, &markings_around(&clean, &staves, found));
+            // What is nearer to another line is that line's.
+            let nearest = learned::by_staff(found, &lines.iter().collect::<Vec<_>>());
+            let own: Vec<Found> = nearest.into_iter().take(count).flatten().cloned().collect();
+            read_music_learned(&clean, &staves, &mut system, &own);
+        }
+        None => read_music(&clean, &staves, &mut system, &templates),
+    }
+    let page = PageLayout {
+        staves,
+        systems: vec![system],
+        part_count: None,
+    };
+    page.to_raw_page().systems.remove(0)
+}
+
+/// The dynamics, hairpins and text among `found` around each of `staves`,
+/// which are all those of the page.
+fn markings_around(clean: &GrayImage, staves: &[StaffLayout], found: &[Found]) -> Vec<Vec<Placed>> {
+    let dynamics = markings::markings(clean, staves, found);
+    let text = text::scan_text(staves, found, clean.height() as f64);
+    dynamics
+        .into_iter()
+        .zip(text)
+        .map(|(dynamics, (chords, marks))| {
+            let chords = chords
+                .into_iter()
+                .map(|(x, root, text)| Placed::Chord(x, root, text));
+            dynamics
+                .into_iter()
+                .chain(marks)
+                .map(Placed::Marking)
+                .chain(chords)
+                .collect()
+        })
+        .collect()
 }
 
 /// Reads clef, key and time at the start of each measure on each staff:
@@ -1033,21 +1149,11 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
     }
     for (bar, uncertain) in boundaries {
         if bar.x0 as f64 - start as f64 >= sp {
-            measures.push(MeasureBox {
-                x0: start,
-                x1: bar.x0,
-                uncertain: start_uncertain || *uncertain,
-                count_uncertain: false,
-                multi_rest: None,
-                signatures: Vec::new(),
-                heads: Vec::new(),
-                rests: Vec::new(),
-                tuplet_marks: Vec::new(),
-                repeats: Vec::new(),
-                chords: Vec::new(),
-                structure: RawStructure::default(),
-                markings: Vec::new(),
-            });
+            measures.push(MeasureBox::empty(
+                start,
+                bar.x0,
+                start_uncertain || *uncertain,
+            ));
         }
         start = bar.x1;
         start_uncertain = *uncertain;
@@ -1057,21 +1163,7 @@ fn build_system(staves: &[StaffLayout], members: Vec<usize>) -> SystemLayout {
     // left without a closing barline would be much wider than that.
     let tail = right as f64 - start as f64;
     if tail >= 10.0 * sp || (measures.is_empty() && tail >= sp) {
-        measures.push(MeasureBox {
-            x0: start,
-            x1: right,
-            uncertain: true,
-            count_uncertain: false,
-            multi_rest: None,
-            signatures: Vec::new(),
-            heads: Vec::new(),
-            rests: Vec::new(),
-            tuplet_marks: Vec::new(),
-            repeats: Vec::new(),
-            chords: Vec::new(),
-            structure: RawStructure::default(),
-            markings: Vec::new(),
-        });
+        measures.push(MeasureBox::empty(start, right, true));
     }
 
     SystemLayout {
@@ -1232,6 +1324,85 @@ mod tests {
         let measures = &analyze_page(&page.image).systems[0].measures;
         assert_eq!(measures.len(), 2);
         assert!(measures.iter().all(|m| !m.uncertain));
+    }
+
+    fn head(x: f64, y: f64) -> Found {
+        Found {
+            class: "noteheadBlack".into(),
+            score: 0.9,
+            x0: x - 7.0,
+            y0: y - 6.0,
+            x1: x + 7.0,
+            y1: y + 6.0,
+            text: None,
+        }
+    }
+
+    #[test]
+    fn a_given_line_is_read_in_its_bars() {
+        let mut page = Page::new(440, 300);
+        page.staff(40);
+        page.staff(180);
+        // The first line's box drawn half a space low.
+        let staves = vec![
+            given_staff(&page.image, (46, 95), 20, 420),
+            given_staff(&page.image, (180, 229), 20, 420),
+        ];
+        assert_eq!((staves[0].left, staves[0].right), (20, 420));
+        let found = [
+            // On the middle line, then on the third ledger line under the
+            // staff, and one of the next line's.
+            head(100.0, 64.5),
+            head(200.0, 124.5),
+            head(300.0, 145.0),
+            // In a multi-bar rest.
+            head(380.0, 64.5),
+        ];
+        let bar = |x0, x1, rest| GivenBar { x0, x1, rest };
+        let bars = [
+            bar(20, 150, false),
+            bar(150, 350, false),
+            bar(350, 420, true),
+        ];
+        let system = read_given(&page.image, staves, 1, &bars, Some(&found));
+        assert_eq!(system.staves.len(), 1);
+        let positions: Vec<Vec<i32>> = system.staves[0]
+            .measures
+            .iter()
+            .map(|m| {
+                let heads = m.events.iter().flat_map(|e| match &e.kind {
+                    transcribr_sanitize::RawEventKind::Notes(heads) => heads.clone(),
+                    _ => Vec::new(),
+                });
+                heads.map(|h| h.position).collect()
+            })
+            .collect();
+        assert_eq!(positions, [vec![4], vec![-6], vec![]]);
+    }
+
+    #[test]
+    fn any_given_line_can_be_read() {
+        let mut page = Page::new(440, 100);
+        page.staff(20);
+        let bar = |x0, x1| GivenBar {
+            x0,
+            x1,
+            rest: false,
+        };
+        for staff in [(20, 69), (0, 0), (50, 40), (90, 200), (500, 600)] {
+            for bars in [
+                vec![],
+                vec![bar(0, 0)],
+                vec![bar(300, 200), bar(5, 9000)],
+                vec![bar(900, 1000)],
+            ] {
+                for found in [None, Some(&[head(100.0, 45.0)][..])] {
+                    let staves = vec![given_staff(&page.image, staff, 0, 9000)];
+                    let system = read_given(&page.image, staves, 1, &bars, found);
+                    assert_eq!(system.staves[0].measures.len(), bars.len());
+                }
+            }
+        }
     }
 
     #[test]

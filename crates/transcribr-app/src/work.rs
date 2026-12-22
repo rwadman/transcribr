@@ -11,11 +11,11 @@ use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use transcribr_sanitize::{RawPage, Session, Structure};
+use transcribr_sanitize::{RawPage, Reread, Session, Structure};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::doc::{Doc, PageSize};
+use crate::doc::{next_id, Doc, PageSize};
 use crate::project::Project;
 
 pub const EXTENSION: &str = "transcribr";
@@ -47,6 +47,13 @@ struct Part {
     inputs: Vec<PathBuf>,
     pages: Vec<PageSize>,
     raw: Vec<RawPage>,
+    /// Which pages were read exactly. Older versions of the app don't say:
+    /// they are taken to be, so that good notes aren't read again worse.
+    #[serde(default)]
+    exact: Vec<bool>,
+    /// The bars read again, so that they needn't be once more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reread: Vec<Reread>,
     structure: Structure,
     bars_checked: bool,
     session: Session,
@@ -196,6 +203,8 @@ impl Part {
             inputs: doc.inputs.clone(),
             pages: doc.sizes.clone(),
             raw: doc.raw.clone(),
+            exact: doc.exact.clone(),
+            reread: doc.reread.clone(),
             structure: doc.structure.clone(),
             bars_checked: doc.bars_checked,
             session: doc.session.clone(),
@@ -221,9 +230,14 @@ impl Part {
         let in_bars = self.place.is_some_and(|p| p.step == Step::Bars);
         let mut structure = self.structure;
         structure.read_clefs(&self.raw);
+        let mut exact = self.exact;
+        exact.resize(count, true);
         Ok(Doc {
+            id: next_id(),
             inputs: self.inputs,
             raw: self.raw,
+            exact,
+            reread: self.reread,
             structure,
             bars_checked: self.bars_checked,
             session: self.session,
@@ -288,7 +302,10 @@ mod tests {
             }],
         }];
         Doc {
+            id: next_id(),
             inputs: vec![PathBuf::from("/x/All of Me - Tenor Saxophone.pdf")],
+            exact: vec![false],
+            reread: Vec::new(),
             structure: Structure::of(&raw),
             bars_checked: false,
             session: Session::from_pages(&raw),
@@ -419,6 +436,46 @@ mod tests {
         // The score has the bars as they were left.
         let score = after.write().unwrap().musicxml;
         assert_eq!(score.matches("<measure ").count(), 1);
+    }
+
+    #[test]
+    fn bars_read_again_are_saved_and_older_files_open_without_them() {
+        let mut before = doc();
+        let mut structure = before.structure.clone();
+        structure.systems[0].bars[1].x1 -= 5;
+        let bar = &structure.systems[0].bars[1];
+        let mut measure = before.raw[0].systems[0].staves[0].measures[1].clone();
+        measure.events.pop();
+        before.reread.push(Reread {
+            page: 0,
+            staff: (20, 60),
+            x0: bar.x0,
+            x1: bar.x1,
+            measure,
+        });
+        before.set_structure(structure.clone());
+        let file = saved(&one(before));
+        let mut work = json(&file);
+        let mut after = read(Cursor::new(file)).unwrap();
+        let after = after.current();
+        assert_eq!((after.reread.len(), &after.exact[..]), (1, &[false][..]));
+        assert!(after.to_reread(&structure).is_empty());
+        let session = after.session.clone();
+        after.set_structure(structure.clone());
+        assert_eq!(after.session, session);
+
+        // As saved before bars were read again: it isn't known how its
+        // pages were read, so only a line drawn in is.
+        for key in ["exact", "reread"] {
+            work.as_object_mut().unwrap().remove(key).unwrap();
+        }
+        let mut old = read(with_json(&work.to_string())).unwrap();
+        let old = old.current();
+        assert_eq!(old.session, session);
+        assert_eq!(old.exact, [true]);
+        assert!(old.to_reread(&structure).is_empty());
+        structure.systems[0].added = true;
+        assert_eq!(old.to_reread(&structure).len(), 1);
     }
 
     #[test]

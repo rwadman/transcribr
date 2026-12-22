@@ -28,7 +28,7 @@ pub use session::{
     ReadingEvent, ReadingVoice, Session, SessionClef, SessionMeasure, SessionPart, SessionPitch,
     SignName, StepName, TupletSpan, READINGS,
 };
-pub use structure::{Bar, Structure, SystemBars};
+pub use structure::{Bar, Reread, RereadLine, Structure, SystemBars};
 
 use transcribr_ir::{Clef, ClefSign, Measure, Pitch, Score, SpanRegistry, Time};
 

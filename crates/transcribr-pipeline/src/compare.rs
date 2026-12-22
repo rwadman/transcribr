@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
-use transcribr_sanitize::{RawClef, RawMarkingKind, RawPage, Structure};
+use transcribr_sanitize::{RawClef, RawMarkingKind, RawPage, Reread, Structure};
 
 use crate::Instrument;
 
@@ -84,12 +84,17 @@ pub enum About {
 
 impl Outline {
     /// The outline of a part whose recognized `pages` have the bars of
-    /// `structure`, played on `instrument`.
-    pub fn of(pages: &[RawPage], structure: &Structure, instrument: Option<Instrument>) -> Outline {
+    /// `structure`, some read again as in `reread`, played on `instrument`.
+    pub fn of(
+        pages: &[RawPage],
+        structure: &Structure,
+        reread: &[Reread],
+        instrument: Option<Instrument>,
+    ) -> Outline {
         let shift = instrument
             .and_then(|i| i.transpose)
             .map_or(0, |t| t.chromatic as i32 * 7);
-        let applied = structure.apply(pages);
+        let applied = structure.apply_with(pages, reread);
         let measures = || {
             applied
                 .iter()
@@ -404,7 +409,7 @@ mod tests {
     }
 
     fn outline(s: &Structure, instrument: Option<&str>) -> Outline {
-        Outline::of(&[], s, instrument.and_then(crate::instrument::parse))
+        Outline::of(&[], s, &[], instrument.and_then(crate::instrument::parse))
     }
 
     fn check(parts: &[(&Structure, Option<&str>)], own: usize) -> Vec<Disagreement> {
