@@ -130,10 +130,12 @@ and the pull requests since the last version.
 
 Every push to `main` is built the same way, and replaces the files of the
 pre-release
-[main-build](https://github.com/rwadman/transcribr/releases/tag/main-build),
-whose notes name the commit. If more are pushed during a build, only the newest
-of them is built next. Older builds of `main` are the workflow runs' artifacts,
-which GitHub keeps for 90 days.
+[main-build](https://github.com/rwadman/transcribr/releases/tag/main-build).
+The Linux and Windows files are published without waiting for macOS, whose
+runners can take long to get, so the macOS file can be of an earlier commit for
+a while: the notes name the commit of each. If more are pushed during a macOS
+build, only the newest of them is built for macOS next. Older builds of `main`
+are the workflow runs' artifacts, which GitHub keeps for 90 days.
 
 To build a branch without publishing (the artifacts' names end in the branch
 and commit):

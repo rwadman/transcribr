@@ -13,6 +13,8 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
+# Only main saves the Rust caches (`save-if`): pull requests use main's, and
+# their own would push those out of the space GitHub gives a repository.
 env:
   CARGO_TERM_COLOR: always
 
@@ -24,6 +26,7 @@ jobs:
     outputs:
       test: ${{ steps.jobs.outputs.test }}
       app: ${{ steps.jobs.outputs.app }}
+      smoke: ${{ steps.jobs.outputs.smoke }}
       output-gates: ${{ steps.jobs.outputs.output-gates }}
       installers: ${{ steps.jobs.outputs.installers }}
       linux: ${{ steps.jobs.outputs.linux }}
@@ -42,7 +45,7 @@ jobs:
             scripts/ci-jobs.sh < "$RUNNER_TEMP/files" | tee -a "$GITHUB_OUTPUT"
           else
             # release.yml builds the installers on main.
-            printf '%s\n' test=true app=true output-gates=true installers=false \
+            printf '%s\n' test=true app=true smoke=true output-gates=true installers=false \
               | tee -a "$GITHUB_OUTPUT"
           fi
 
@@ -60,6 +63,8 @@ jobs:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
@@ -88,13 +93,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: crates/transcribr-app -> ../../target
 
       - name: Install the webview's libraries
-        working-directory: .
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            libwebkit2gtk-4.1-dev libgtk-3-dev
             libayatana-appindicator3-dev librsvg2-dev
 
       - uses: actions/setup-node@v7
@@ -106,11 +112,6 @@ jobs:
       - name: Build the frontend
         run: npm ci && npm run build
 
-      # The built window in headless Chrome (preinstalled on the runner),
-      # with the backend stood in for: both review steps render and respond.
-      - name: Smoke test of the window
-        run: npm run smoke
-
       - name: cargo fmt --check
         run: cargo fmt -- --check
 
@@ -119,6 +120,31 @@ jobs:
 
       - name: cargo test
         run: cargo test
+
+  # The built window in headless Chrome (preinstalled on the runner), with the
+  # backend stood in for: both review steps render and respond.
+  smoke:
+    name: smoke test of the window
+    needs: changes
+    if: needs.changes.outputs.smoke == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/transcribr-app
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: crates/transcribr-app/package-lock.json
+
+      - name: Build the frontend
+        run: npm ci && npm run build
+
+      - name: Smoke test
+        run: npm run smoke
 
   output-gates:
     name: MusicXML XSD + MuseScore 4 round trip
@@ -135,6 +161,8 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install xmllint and MuseScore's runtime libraries
         run: |
@@ -191,8 +219,8 @@ jobs:
     with:
       linux: ${{ needs.changes.outputs.linux == 'true' }}
       windows: ${{ needs.changes.outputs.windows == 'true' }}
-    # GitHub refuses the call without what release.yml's `publish` job asks
-    # for. That job is skipped here, and the others only get to read.
+    # GitHub refuses the call without what release.yml's publishing jobs ask
+    # for. Those are skipped here, and the others only get to read.
     permissions:
       contents: write
 
@@ -202,7 +230,7 @@ jobs:
   gate:
     name: CI gate
     if: always()
-    needs: [changes, test, app, output-gates, installers]
+    needs: [changes, test, app, smoke, output-gates, installers]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
