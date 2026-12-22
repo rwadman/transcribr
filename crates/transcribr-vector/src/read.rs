@@ -6,7 +6,7 @@
 
 use transcribr_omr::{
     metronome_note, text_markings, Barline, Dynamic, Hairpin, HeadKind, HeaderReading, MeasureBox,
-    MultiRest, PageLayout, Rest, RestKind, Staff, StaffLayout, Stem, SystemLayout,
+    MultiRest, PageLayout, Rest, RestKind, Staff, StaffLayout, Stem, SystemLayout, OVER_BARLINE,
 };
 use transcribr_sanitize::RawClef;
 
@@ -284,14 +284,13 @@ pub fn read_page_looks(page: &VectorPage) -> Option<(PageLayout, Vec<Vec<StaffLo
                 .collect()
         })
         .collect();
-    Some((
-        PageLayout {
-            staves: layouts,
-            systems,
-            part_count: None,
-        },
-        looks,
-    ))
+    let mut layout = PageLayout {
+        staves: layouts,
+        systems,
+        part_count: None,
+    };
+    layout.carry_marks_to_next_line();
+    Some((layout, looks))
 }
 
 fn commonest(values: impl Iterator<Item = f64>) -> Option<f64> {
@@ -526,6 +525,10 @@ fn measures(
             )
         })
         .collect();
+    // A rehearsal mark is for the start of one measure: placed below.
+    let is_rehearsal = |kind: &transcribr_sanitize::RawMarkingKind| {
+        matches!(kind, transcribr_sanitize::RawMarkingKind::Rehearsal(_))
+    };
     let mut measures: Vec<MeasureBox> = bounds
         .into_iter()
         .map(|(x0, x1, uncertain)| {
@@ -549,7 +552,9 @@ fn measures(
                 .map(|staff| {
                     staff
                         .iter()
-                        .filter(|(x, _, _)| *x >= x0 as f64 - 1.0 && *x < x1 as f64 + 1.0)
+                        .filter(|(x, kind, _)| {
+                            !is_rehearsal(kind) && *x >= x0 as f64 - 1.0 && *x < x1 as f64 + 1.0
+                        })
                         .cloned()
                         .collect()
                 })
@@ -600,6 +605,20 @@ fn measures(
             m
         })
         .collect();
+    // A rehearsal mark printed over a barline marks the measure after it;
+    // over the line's last one, it is left there for the next line
+    // ([`PageLayout::carry_marks_to_next_line`]).
+    for (k, staff) in markings.iter().enumerate() {
+        for (x, kind, under) in staff.iter().filter(|(_, kind, _)| is_rehearsal(kind)) {
+            let marked = measures
+                .iter()
+                .position(|m| !m.is_before_mark(*x, sp))
+                .unwrap_or(measures.len().saturating_sub(1));
+            if let Some(m) = measures.get_mut(marked) {
+                m.markings[k].push((x.max(m.x0 as f64), kind.clone(), *under));
+            }
+        }
+    }
     read_structure(&mut measures, &first.staff, glyphs, page, sp);
 
     // A sign repeating n > 1 bars sits on the middle barline of the n
@@ -1381,11 +1400,13 @@ fn staff_markings(
     // ending labels and bare numbers are read elsewhere or are nothing.
     // (Over the first system's indent too: a tempo mark is printed over
     // the clef.)
+    // A box centred over the staff's last barline sticks out past it.
+    let past_right = right + 4.0 * sp;
     let mut glyphs: Vec<&Glyph> = page
         .glyphs
         .iter()
         .filter(|g| !is_music(g.ch) || metronome_note(g.ch).is_some() || g.ch as u32 == 0xECB7)
-        .filter(|g| g.x >= left - 8.0 * sp && g.x < right)
+        .filter(|g| g.x >= left - 8.0 * sp && g.x < past_right)
         .filter(|g| {
             (g.y >= above && g.y < top - 0.5 * sp) || (g.y > bottom + sp && g.y < text_below)
         })
@@ -1401,7 +1422,7 @@ fn staff_markings(
             l.is_vertical() && l.bottom() - l.top() > 0.8 * sp && l.bottom() - l.top() < 4.0 * sp
         })
         .filter(|l| {
-            l.bottom() < top && l.bottom() > above && l.x0 >= left - 8.0 * sp && l.x0 < right
+            l.bottom() < top && l.bottom() > above && l.x0 >= left - 8.0 * sp && l.x0 < past_right
         })
         .collect();
     let mut boxes: Vec<(f64, f64, f64, f64)> = Vec::new();
@@ -1410,6 +1431,7 @@ fn staff_markings(
             let width = b.x0 - a.x0;
             if width > 0.8 * sp
                 && width < 8.0 * sp
+                && (a.x0 + b.x0) / 2.0 < right + OVER_BARLINE * sp
                 && (a.top() - b.top()).abs() < 1.0
                 && (a.bottom() - b.bottom()).abs() < 1.0
                 && !boxes
@@ -1452,7 +1474,7 @@ fn staff_markings(
     let glyphs: Vec<&Glyph> = glyphs
         .into_iter()
         .zip(in_box)
-        .filter(|(_, boxed)| !boxed)
+        .filter(|(g, boxed)| !boxed && g.x < right)
         .map(|(g, _)| g)
         .collect();
     let mut lines: Vec<(f64, f64, f64, f64, String)> = Vec::new(); // x0, x1, y, size, text
@@ -1850,5 +1872,88 @@ mod tests {
             "{:?}",
             kinds(1)
         );
+    }
+
+    /// A boxed "A" over the staff with its top line at `top`, its middle
+    /// at column `x`.
+    fn boxed_a(page: &mut VectorPage, x: f64, top: f64) {
+        let (y0, y1) = (top - 3.0 * SP, top - 1.5 * SP);
+        page.lines.push(line(x - 15.0, y0, x - 15.0, y1, 1.0));
+        page.lines.push(line(x + 15.0, y0, x + 15.0, y1, 1.0));
+        page.glyphs.push(Glyph {
+            ch: 'A',
+            x: x - 0.4 * SP,
+            y: y1 - 2.0,
+            size: 1.6 * SP,
+            width: Some(0.8 * SP),
+            bounds: None,
+        });
+    }
+
+    /// Each measure's rehearsal marks and how far across it they are.
+    fn rehearsals(page: &VectorPage) -> Vec<Vec<(String, f64)>> {
+        let raw = read_page(page).unwrap().to_raw_page();
+        raw.systems
+            .iter()
+            .flat_map(|s| &s.staves[0].measures)
+            .map(|m| {
+                m.markings
+                    .iter()
+                    .filter_map(|m| match &m.kind {
+                        transcribr_sanitize::RawMarkingKind::Rehearsal(t) => {
+                            Some((t.clone(), m.at))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_rehearsal_mark_over_a_barline_marks_the_measure_after_it() {
+        // The barline is at x 400; a box isn't always centred quite on it.
+        for x in [390.0, 399.0, 400.0, 401.0, 410.0] {
+            let mut page = page();
+            boxed_a(&mut page, x, 100.0);
+            let marks = rehearsals(&page);
+            assert!(marks[0].is_empty(), "{x}: {marks:?}");
+            assert_eq!(marks[1].len(), 1, "{x}: {marks:?}");
+            assert!(marks[1][0].1 < 0.1, "{x}: {marks:?}");
+        }
+        // Well inside a measure, it's that one's.
+        let mut page = page();
+        boxed_a(&mut page, 340.0, 100.0);
+        assert_eq!(rehearsals(&page)[0].len(), 1);
+    }
+
+    #[test]
+    fn a_rehearsal_mark_over_a_line_s_last_barline_marks_the_next_line() {
+        let one = page();
+        let right = read_page(&one).unwrap().systems[0].measures[1].x1 as f64;
+        let mut two = page();
+        for l in &one.lines {
+            two.lines
+                .push(line(l.x0, l.y0 + 300.0, l.x1, l.y1 + 300.0, l.width));
+        }
+        for g in &one.glyphs {
+            two.glyphs.push(Glyph {
+                y: g.y + 300.0,
+                ..g.clone()
+            });
+        }
+        boxed_a(&mut two, right - 5.0, 100.0);
+        let marks = rehearsals(&two);
+        assert_eq!(marks.len(), 4);
+        assert_eq!(marks[2], [("A".to_string(), 0.0)], "{marks:?}");
+        assert!(marks[1].is_empty());
+        // Printed at the start of the next line too, it is one mark.
+        boxed_a(&mut two, 60.0, 400.0);
+        let marks = rehearsals(&two);
+        assert_eq!(marks[2].len(), 1, "{marks:?}");
+        // With no line after it, it stays in the last measure.
+        let mut last = page();
+        boxed_a(&mut last, right - 5.0, 100.0);
+        assert_eq!(rehearsals(&last)[1].len(), 1);
     }
 }

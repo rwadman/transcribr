@@ -123,12 +123,13 @@ pub fn sanitize(pages: &[RawPage]) -> Score {
                         voices,
                         ties,
                         uncertain,
+                        inferred_tuplets,
                         ..
                     })) => {
                         measure_ties = ties;
-                        // Triplets are inferred from the rhythm alone, so
-                        // a measure that needed them is worth a look.
-                        flag |= uncertain || voices.iter().any(|v| !v.tuplets().is_empty());
+                        // A measure that needed tuplets nobody printed a
+                        // number at is worth a look.
+                        flag |= uncertain || inferred_tuplets;
                         Measure::new(attributes.clone(), voices)
                             .unwrap_or_else(|_| Measure::rest(length, attributes))
                     }
