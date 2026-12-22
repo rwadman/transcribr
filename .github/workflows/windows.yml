@@ -3,12 +3,12 @@ name: Windows build
 # Builds the desktop app's Windows installer (x64), installs it on the
 # runner and starts it. The installer is the run's
 # `transcribr-windows-x64` artifact. Start a build with
-# `gh workflow run windows.yml --ref <branch>`; pull requests run it only
-# when they change how the app is packaged.
+# `gh workflow run windows.yml --ref <branch>`; pull requests run it, through
+# ci.yml and release.yml, only when they change how the app is packaged.
 
 on:
   workflow_dispatch:
-  # From release.yml, for every push to main and every version.
+  # From release.yml.
   workflow_call:
     inputs:
       version:
@@ -17,13 +17,6 @@ on:
       suffix:
         description: Goes after the installer artifact's name
         type: string
-  pull_request:
-    paths:
-      - .github/workflows/windows.yml
-      - crates/transcribr-app/tauri.conf.json
-      - crates/transcribr-app/build.rs
-      - crates/transcribr-app/tauri.model.json
-      - crates/transcribr-app/models/detector.toml
 
 permissions:
   contents: read
@@ -38,7 +31,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -55,7 +48,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -65,9 +58,9 @@ jobs:
           workspaces: crates/transcribr-app -> ../../target
           cache-on-failure: true
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: crates/transcribr-app/package-lock.json
 
@@ -103,7 +96,7 @@ jobs:
           }
           npx --yes "@tauri-apps/cli@$env:TAURI_CLI_VERSION" build --bundles nsis @config
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: transcribr-windows-x64${{ inputs.suffix }}
           path: target/release/bundle/nsis/*-setup.exe
@@ -146,7 +139,7 @@ jobs:
           $shot.Save("$pwd\window.png")
           Stop-Process $app
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: window-screenshot-windows
           path: window.png
