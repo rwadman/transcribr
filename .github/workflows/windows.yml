@@ -10,6 +10,13 @@ on:
   workflow_dispatch:
   # From release.yml, for every push to main and every version.
   workflow_call:
+    inputs:
+      version:
+        description: The installer's version, if not the code's
+        type: string
+      suffix:
+        description: Goes after the installer artifact's name
+        type: string
   pull_request:
     paths:
       - .github/workflows/windows.yml
@@ -84,14 +91,22 @@ jobs:
 
       - name: Build the installer
         working-directory: crates/transcribr-app
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           npm ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npx --yes "@tauri-apps/cli@$env:TAURI_CLI_VERSION" build --bundles nsis --config tauri.model.json
+          $config = @('--config', 'tauri.model.json')
+          if ($env:VERSION) {
+            $file = "$env:RUNNER_TEMP\version.json"
+            @{ version = $env:VERSION } | ConvertTo-Json | Set-Content $file
+            $config += '--config', $file
+          }
+          npx --yes "@tauri-apps/cli@$env:TAURI_CLI_VERSION" build --bundles nsis @config
 
       - uses: actions/upload-artifact@v4
         with:
-          name: transcribr-windows-x64
+          name: transcribr-windows-x64${{ inputs.suffix }}
           path: target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
 

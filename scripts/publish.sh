@@ -9,7 +9,8 @@
 #
 # Usage: scripts/publish.sh <folder>
 # Needs the GitHub CLI and GITHUB_REF_TYPE, GITHUB_REF_NAME, GITHUB_SHA,
-# GITHUB_REPOSITORY and GH_TOKEN, as in a workflow.
+# GITHUB_REPOSITORY and GH_TOKEN, as in a workflow, and for main VERSION, the
+# build's version.
 
 set -euo pipefail
 installers=$(cd "$1" && pwd)
@@ -49,12 +50,9 @@ elif [ "$GITHUB_REF_NAME" = main ]; then
     title="Latest build from main"
     main_notes=$(mktemp)
     {
-        echo "The newest code, built from commit $GITHUB_SHA. It may be unfinished:"
-        echo "for a released version, see the"
+        echo "Version $VERSION, the newest code, built from commit $GITHUB_SHA."
+        echo "It may be unfinished: for a released version, see the"
         echo "[latest release](https://github.com/$GITHUB_REPOSITORY/releases/latest)."
-        echo
-        echo "Its version number is the last release's. To put it over an installed"
-        echo "transcribr on Linux, use \`apt install --reinstall\` or \`dnf reinstall\`."
         echo
         cat "$notes"
     } >"$main_notes"

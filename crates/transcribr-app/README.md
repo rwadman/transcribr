@@ -91,8 +91,13 @@ MuseScore the way `scripts/mscore-smoke-test.sh` does: `MSCORE_BIN`,
 ## Releasing
 
 The version is in the main `Cargo.toml` and in the app's; `scripts/version.sh`
-prints it and sets both. To release a new one, get the bump into `main`, then
-tag that commit:
+prints it and sets both. Choose the first two numbers by hand. Only releases
+have the version written there: in every other build the third number is the
+number of commits, so `0.1.58` is the build of `main`'s 58th commit. The release
+after `0.1.0` is therefore `0.2.0`. `0.1.1` would do for an urgent fix, but
+is older than the builds of `main` before it.
+
+To release a version, get the bump into `main`, then tag that commit:
 
 ```bash
 scripts/version.sh 0.2.0            # then commit, and merge into main
@@ -112,11 +117,12 @@ whose notes name the commit. If more are pushed during a build, only the newest
 of them is built next. Older builds of `main` are the workflow runs' artifacts,
 which GitHub keeps for 90 days.
 
-To build without publishing:
+To build a branch without publishing (the artifacts' names end in the branch
+and commit):
 
 ```bash
 gh workflow run release.yml --ref <branch>
-gh run download <run-id> -n transcribr-macos-arm64   # or -linux-x64, -windows-x64
+gh run download <run-id> -p 'transcribr-macos-*'   # or -linux-, -windows-
 ```
 
 Windows is built by a workflow of its own (`.github/workflows/windows.yml`),

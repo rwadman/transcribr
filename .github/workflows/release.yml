@@ -32,9 +32,11 @@ permissions:
   contents: read
 
 # One build of main at a time. Of the pushes that come meanwhile only the
-# newest waits, and none is stopped halfway through publishing.
+# newest waits, and none is stopped halfway through publishing. A pull
+# request's older build is stopped when it gets new commits.
 concurrency:
-  group: release-${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'main' || github.run_id }}
+  group: release-${{ github.event_name == 'pull_request' && github.head_ref || github.ref == 'refs/heads/main' && github.event_name == 'push' && 'main' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -44,16 +46,37 @@ jobs:
   version:
     name: version
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      suffix: ${{ steps.version.outputs.suffix }}
     steps:
       - uses: actions/checkout@v4
-      - name: Check that the versions agree, with the tag too if there is one
+        with:
+          fetch-depth: 0  # --build counts the commits
+
+      # A version tag has to match the code. Other builds are numbered, and
+      # those of branches have the branch and commit in the artifacts' names.
+      - name: Work out the version
+        id: version
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          version=$(scripts/version.sh)
-          echo "version $version"
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::the tag is $GITHUB_REF_NAME, but the code is version $version"
-            exit 1
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=$(scripts/version.sh)
+            if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+              echo "::error::the tag is $GITHUB_REF_NAME, but the code is version $version"
+              exit 1
+            fi
+          else
+            version=$(scripts/version.sh --build)
           fi
+          suffix=
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            suffix="-$(tr -c 'A-Za-z0-9._\n' - <<<"$BRANCH")-${COMMIT:0:7}"
+          fi
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+          echo "suffix=$suffix" | tee -a "$GITHUB_OUTPUT"
 
   macos:
     name: macOS (Apple silicon)
@@ -86,11 +109,13 @@ jobs:
         working-directory: crates/transcribr-app
         run: |
           npm ci
-          npx --yes "@tauri-apps/cli@$TAURI_CLI_VERSION" build --bundles dmg --config tauri.model.json
+          echo '{"version": "${{ needs.version.outputs.version }}"}' > "$RUNNER_TEMP/version.json"
+          npx --yes "@tauri-apps/cli@$TAURI_CLI_VERSION" build --bundles dmg \
+            --config tauri.model.json --config "$RUNNER_TEMP/version.json"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: transcribr-macos-arm64
+          name: transcribr-macos-arm64${{ needs.version.outputs.suffix }}
           path: target/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
@@ -100,6 +125,8 @@ jobs:
           ditto /tmp/dmg/transcribr.app /Applications/transcribr.app
           hdiutil detach /tmp/dmg
           app=/Applications/transcribr.app
+          installed=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+          test "$installed" = '${{ needs.version.outputs.version }}'
           codesign --verify --deep --strict --verbose=2 "$app"
           test -s "$app/Contents/Resources/detector.onnx"
           test -s "$app/Contents/Resources/text.onnx"
@@ -169,11 +196,13 @@ jobs:
         working-directory: crates/transcribr-app
         run: |
           npm ci
-          npx --yes "@tauri-apps/cli@$TAURI_CLI_VERSION" build --bundles deb,rpm --config tauri.model.json
+          echo '{"version": "${{ needs.version.outputs.version }}"}' > "$RUNNER_TEMP/version.json"
+          npx --yes "@tauri-apps/cli@$TAURI_CLI_VERSION" build --bundles deb,rpm \
+            --config tauri.model.json --config "$RUNNER_TEMP/version.json"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: transcribr-linux-x64
+          name: transcribr-linux-x64${{ needs.version.outputs.suffix }}
           path: |
             target/release/bundle/deb/*.deb
             target/release/bundle/rpm/*.rpm
@@ -230,10 +259,13 @@ jobs:
     needs: version
     if: github.event_name != 'pull_request'
     uses: ./.github/workflows/windows.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      suffix: ${{ needs.version.outputs.suffix }}
 
   publish:
     name: publish
-    needs: [macos, linux, windows]
+    needs: [version, macos, linux, windows]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
@@ -241,6 +273,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
