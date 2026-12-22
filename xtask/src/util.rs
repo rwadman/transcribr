@@ -64,9 +64,23 @@ pub fn norm(s: &str) -> String {
     ascii_words(s).split_whitespace().collect()
 }
 
+/// The repository's root.
+pub fn workspace() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask is in the repository")
+}
+
+/// Where Cargo builds, for both workspaces.
+pub fn target_dir() -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace().join("target"))
+}
+
 pub fn expand_tilde(p: &str) -> PathBuf {
     match p.strip_prefix("~/") {
-        Some(rest) => PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest),
+        Some(rest) => std::env::home_dir().unwrap_or_default().join(rest),
         None => PathBuf::from(p),
     }
 }
@@ -91,7 +105,7 @@ pub fn read_with_retry(path: &Path) -> std::io::Result<Vec<u8>> {
     for attempt in 0..3 {
         match std::fs::read(path) {
             Ok(b) => return Ok(b),
-            Err(e) if e.raw_os_error() == Some(60) => {
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
                 last = Some(e);
                 std::thread::sleep(Duration::from_secs(1 + attempt));
             }

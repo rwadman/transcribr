@@ -34,7 +34,7 @@ env:
 
 jobs:
   test:
-    name: library tests (x64)
+    name: tests (x64)
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -47,9 +47,8 @@ jobs:
         with:
           cache-on-failure: true
 
-      # xtask is a development tool that needs Unix.
-      - name: Test the library crates
-        run: cargo test --workspace --exclude xtask
+      - name: cargo test
+        run: cargo test --workspace
 
   installer:
     name: installer (x64)
@@ -73,7 +72,7 @@ jobs:
           cache-dependency-path: crates/transcribr-app/package-lock.json
 
       # The releases and hashes models/detector.toml and text.toml name, as
-      # `cargo xtask model fetch` does (xtask needs Unix).
+      # `cargo xtask model fetch` does, without building xtask for it.
       - name: Fetch the detector's and the text reader's models
         working-directory: crates/transcribr-app
         env:

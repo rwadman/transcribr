@@ -37,17 +37,17 @@ pub enum Outcome {
 
 impl MuseScore {
     pub fn locate(configured: Option<&str>) -> Result<Self> {
-        let candidates: Vec<PathBuf> = match configured {
-            Some(p) => vec![crate::util::expand_tilde(p)],
-            None => vec![
-                "/Applications/MuseScore 4.app/Contents/MacOS/mscore".into(),
-                "/usr/bin/mscore4portable".into(),
-                "/usr/bin/musescore".into(),
-            ],
+        let found = match configured {
+            Some(p) => Some(crate::util::expand_tilde(p)).filter(|p| p.exists()),
+            None => transcribr_pipeline::musescore::find()
+                .or_else(|| Some("/usr/bin/musescore".into()).filter(|p: &PathBuf| p.exists())),
         };
-        match candidates.into_iter().find(|p| p.exists()) {
+        match found {
             Some(bin) => Ok(MuseScore { bin }),
-            None => bail!("MuseScore not found. Set `musescore = \"/path/to/mscore\"` in corpus/sources.toml."),
+            None => bail!(
+                "MuseScore not found. Set MSCORE_BIN to its program file, or for the corpus \
+                 `musescore = \"/path/to/mscore\"` in corpus/sources.toml."
+            ),
         }
     }
 
@@ -72,10 +72,9 @@ impl MuseScore {
         let start = Instant::now();
         loop {
             if let Some(status) = child.try_wait()? {
-                use std::os::unix::process::ExitStatusExt;
                 return Ok(match status.code() {
                     Some(c) => Outcome::Exited(c),
-                    None => Outcome::Signal(status.signal().unwrap_or(0)),
+                    None => Outcome::Signal(signal(status)),
                 });
             }
             if start.elapsed() > timeout {
@@ -189,6 +188,18 @@ impl MuseScore {
             .map(|(name, data)| Ok((name, b64.decode(data.trim())?)))
             .collect()
     }
+}
+
+/// The signal that ended a process which has no exit code.
+#[cfg(unix)]
+fn signal(status: std::process::ExitStatus) -> i32 {
+    std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0)
+}
+
+/// On Windows every process has an exit code.
+#[cfg(not(unix))]
+fn signal(_: std::process::ExitStatus) -> i32 {
+    0
 }
 
 fn describe(outcome: &Result<Outcome>) -> String {

@@ -3399,6 +3399,7 @@ dependencies = [
  "transcribr-ir",
  "transcribr-musicxml",
  "transcribr-omr",
+ "transcribr-pipeline",
  "transcribr-sanitize",
  "transcribr-vector",
  "walkdir",

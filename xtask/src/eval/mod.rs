@@ -433,10 +433,9 @@ fn build_transcribr(workspace: &Path) -> Result<PathBuf> {
     if !status.success() {
         bail!("building transcribr failed");
     }
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| workspace.join("target"));
-    Ok(target.join("release").join("transcribr"))
+    Ok(crate::util::target_dir()
+        .join("release")
+        .join(format!("transcribr{}", std::env::consts::EXE_SUFFIX)))
 }
 
 fn run_job(job: &Job, binary: Option<&Path>, pred_dir: &Path, timeout: Duration) -> RunResult {
