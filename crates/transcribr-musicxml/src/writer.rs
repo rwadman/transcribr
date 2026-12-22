@@ -7,6 +7,7 @@ use transcribr_ir::{
     Clef, ClefSign, Key, Measure, MeasureAttributes, Score, Time, TimeSymbol, Transpose, Tuplet,
 };
 
+use crate::beams::{beams, Beams};
 use crate::divisions::{divisions_for, duration_ticks, event_ticks};
 use crate::note_type::type_and_dots;
 
@@ -32,6 +33,16 @@ pub enum WriteError {
 /// the order the XSD requires; this is the only place that order is
 /// decided.
 pub fn write_musicxml(score: &Score) -> Result<String, WriteError> {
+    write(score, false)
+}
+
+/// The same with its notes beamed, for drawing it as it is: score
+/// editors beam by the time signature themselves.
+pub(crate) fn write_beamed_musicxml(score: &Score) -> Result<String, WriteError> {
+    write(score, true)
+}
+
+fn write(score: &Score, beamed: bool) -> Result<String, WriteError> {
     let divisions = divisions_for(score);
     let mut w = XmlWriter::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
 
@@ -54,8 +65,10 @@ pub fn write_musicxml(score: &Score) -> Result<String, WriteError> {
         w.write_event(Event::Start(part_start))?;
 
         let mut key = Key::c_major();
+        let mut time = Time::common();
         for (measure_index, measure) in part.measures().iter().enumerate() {
             key = measure.attributes().key.unwrap_or(key);
+            time = measure.attributes().time.unwrap_or(time);
             write_measure(
                 &mut w,
                 measure,
@@ -63,6 +76,7 @@ pub fn write_musicxml(score: &Score) -> Result<String, WriteError> {
                 divisions,
                 part.transpose(),
                 key,
+                beamed.then_some(time),
             )?;
         }
 
@@ -100,6 +114,7 @@ fn write_measure(
     divisions: i64,
     transpose: Option<Transpose>,
     key: Key,
+    beamed_by: Option<Time>,
 ) -> Result<(), WriteError> {
     let mut measure_start = BytesStart::new("measure");
     measure_start.push_attribute(("number", (measure_index + 1).to_string().as_str()));
@@ -194,6 +209,7 @@ fn write_measure(
             }
             write_full_measure_rest(w, &voice_number, divisions, voice_length)?;
         } else {
+            let beams = beamed_by.map(|time| beams(voice, time));
             let mut onset = transcribr_ir::Rational::ZERO;
             for (event_index, event) in voice.events().iter().enumerate() {
                 let end = onset + event.duration();
@@ -217,7 +233,10 @@ fn write_measure(
                     voice.tuplet_of(event_index),
                     &voice_number,
                     divisions,
-                    &accidentals[voice_index][event_index],
+                    Engraving {
+                        accidentals: &accidentals[voice_index][event_index],
+                        beams: beams.as_ref().map(|b| &b[event_index]),
+                    },
                     EventIndex {
                         measure: measure_index,
                         voice: voice_index,
@@ -711,13 +730,20 @@ struct EventIndex {
     event: usize,
 }
 
+/// How an event looks beyond its value and pitches.
+struct Engraving<'a> {
+    /// By head.
+    accidentals: &'a [Option<&'static str>],
+    beams: Option<&'a Beams>,
+}
+
 fn write_event(
     w: &mut XmlWriter<Cursor<Vec<u8>>>,
     event: &transcribr_ir::Event,
     tuplet: Option<Tuplet>,
     voice_number: &str,
     divisions: i64,
-    accidentals: &[Option<&'static str>],
+    engraving: Engraving,
     at: EventIndex,
 ) -> Result<(), WriteError> {
     let duration = event.duration();
@@ -777,7 +803,7 @@ fn write_event(
                 for _ in 0..dots {
                     w.write_event(Event::Empty(BytesStart::new("dot")))?;
                 }
-                if let Some(accidental) = accidentals[note_index] {
+                if let Some(accidental) = engraving.accidentals[note_index] {
                     write_text_element(w, "accidental", accidental)?;
                 }
                 write_time_modification(w, tuplet)?;
@@ -785,6 +811,19 @@ fn write_event(
                     write_text_element(w, "notehead", "slash")?;
                 } else if note_head.cross {
                     write_text_element(w, "notehead", "x")?;
+                }
+                // A chord's beams are its first note's.
+                for (level, kind) in engraving
+                    .beams
+                    .filter(|_| note_index == 0)
+                    .into_iter()
+                    .flatten()
+                {
+                    let mut beam = BytesStart::new("beam");
+                    beam.push_attribute(("number", level.to_string().as_str()));
+                    w.write_event(Event::Start(beam))?;
+                    w.write_event(Event::Text(BytesText::new(kind)))?;
+                    w.write_event(Event::End(quick_xml::events::BytesEnd::new("beam")))?;
                 }
                 // The bracket is marked once per chord, on its first note.
                 let marks = bracket.filter(|(a, b)| note_index == 0 && (*a || *b));

@@ -10,6 +10,7 @@ mod project;
 mod quit;
 mod work;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -35,6 +36,9 @@ struct AppState {
     /// Files given on the command line (`transcribr --review`).
     initial: Vec<PathBuf>,
     project: Mutex<Option<Project>>,
+    /// Held while bars are read again, so that corrections are taken in
+    /// the order they were made.
+    correcting: tauri::async_runtime::Mutex<()>,
     /// The window has work that isn't saved: ask before closing it.
     unsaved: AtomicBool,
 }
@@ -453,11 +457,50 @@ fn set_markings(
     })
 }
 
-/// Takes the bars as checked: the session is rebuilt from them. Returns
-/// the document as newly opened.
+/// Takes the bars as checked: those that changed are read again on the
+/// page, and the session is rebuilt from them all. Returns the document as
+/// newly opened.
 #[tauri::command]
-fn set_structure(state: State<'_, AppState>, structure: Structure) -> Result<Opened, String> {
+async fn set_structure(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    structure: Structure,
+) -> Result<Opened, String> {
+    let _turn = state.correcting.lock().await;
+    let (id, lines, pages) = state.with_doc::<_, String>(|doc| {
+        let lines = doc.to_reread(&structure);
+        let pages: BTreeMap<usize, Vec<u8>> = lines
+            .iter()
+            .map(|l| structure.systems[l.line].page)
+            .filter_map(|page| Some((page, doc.pages.get(page)?.clone())))
+            .collect();
+        Ok((doc.id, lines, pages))
+    })?;
+    // Not while holding the project: this can take seconds.
+    let (structure, found) = if lines.is_empty() {
+        (structure, Vec::new())
+    } else {
+        tauri::async_runtime::spawn_blocking(move || {
+            let count = lines.len();
+            let found = doc::reread(&structure, &lines, &pages, |line| {
+                let message = match count {
+                    1 => "reading the changed bars".to_string(),
+                    _ => format!("reading the changed bars, line {} of {count}", line + 1),
+                };
+                let _ = app.emit("progress", Progress { message });
+            });
+            (structure, found)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    };
     state.change_doc(|doc| {
+        if doc.id != id {
+            return Err(
+                "the part changed while its bars were being read: check them again".to_string(),
+            );
+        }
+        doc.reread.extend(found);
         doc.set_structure(structure);
         Ok(doc.opened())
     })

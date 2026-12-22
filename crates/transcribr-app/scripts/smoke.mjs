@@ -102,8 +102,8 @@ const SNIPPET = {
 <measure number="3">${half("F", "stop")}${half("G")}</measure></part></score-partwise>`,
 };
 
-/// A blank grayscale PNG.
-function png(width, height) {
+/// A grayscale PNG, white but for the rows `dark`.
+function png(width, height, dark = []) {
   const crcTable = Array.from({ length: 256 }, (_, n) => {
     let c = n;
     for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
@@ -128,6 +128,7 @@ function png(width, height) {
   header[8] = 8;
   const rows = Buffer.alloc((width + 1) * height, 0xff);
   for (let y = 0; y < height; y++) rows[y * (width + 1)] = 0;
+  for (const y of dark) rows.fill(0, y * (width + 1) + 1, (y + 1) * (width + 1));
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk("IHDR", header),
@@ -136,6 +137,9 @@ function png(width, height) {
   ]);
 }
 
+// The staff lines of the two lines there, and of one that's missed.
+const PAGE = png(1000, 1400, [200, 500, 800].flatMap((y) => [0, 10, 20, 30, 40].map((d) => y + d)));
+
 // ---- In the page: the stand-in backend, then the steps ----
 
 const stub = `
@@ -143,7 +147,7 @@ window.__errors = [];
 addEventListener('error', (e) => __errors.push('error: ' + e.message + ' (' + e.filename + ':' + e.lineno + ')'));
 addEventListener('unhandledrejection', (e) => __errors.push('rejection: ' + (e.reason && (e.reason.stack || e.reason))));
 const opened = ${JSON.stringify(opened)};
-const PNG = Uint8Array.from(atob('${png(100, 140).toString("base64")}'), (c) => c.charCodeAt(0)).buffer;
+const PNG = Uint8Array.from(atob('${PAGE.toString("base64")}'), (c) => c.charCodeAt(0)).buffer;
 const SNIPPET = ${JSON.stringify(SNIPPET)};
 const measures = opened.session.parts[0].measures;
 const source = (i) => (measures[i].same_as ?? null) === null ? i : source(measures[i].same_as);
@@ -178,6 +182,14 @@ const view = () => ({
     disagreements: i === selected ? differences().length : 0, current: i === selected,
   })),
 });
+/// How far a reading's first voice is off the bar, as the Rust side says it.
+const misfit = ({ voices: [voice] }) => {
+  const UNIT = 6720;
+  const total = voice.events.reduce((sum, { duration: d }) => sum + (UNIT * d.num) / d.den, 0);
+  const by = Math.round(Math.abs(UNIT - total));
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+  if (by) return { kind: total < UNIT ? 'short' : 'long', voice: 0, by: { num: by / gcd(by, UNIT), den: UNIT / gcd(by, UNIT) } };
+};
 window.__calls = [];
 window.__TAURI__ = {
   core: {
@@ -225,7 +237,20 @@ window.__TAURI__ = {
           Object.assign(opened, { structure: args.structure, bars_checked: true });
           return structuredClone(opened);
         case 'reading_musicxml': return SNIPPET;
-        case 'draft_musicxml': throw { kind: 'short', voice: 0, by: { num: 1, den: 4 } };
+        case 'draft_musicxml': {
+          const error = misfit(args.reading);
+          if (error) throw error;
+          return SNIPPET;
+        }
+        case 'edit': {
+          const error = misfit(args.reading);
+          if (error) throw error;
+          window.__edited = args.reading;
+          const m = measures[args.measure];
+          m.readings.push(args.reading);
+          Object.assign(m, { chosen: m.readings.length - 1, reviewed: true });
+          return { reading: m.chosen, flagged: flagged() };
+        }
         case 'lookalikes':
           return measures.map((_, i) => i).filter((i) => i !== args.measure && measures[i].readings[0].voices.length
             && shape(i) === shape(args.measure) && source(i) !== source(args.measure));
@@ -259,7 +284,7 @@ const text = (sel) => ($(sel)?.textContent || '').replace(/\\s+/g, ' ').trim();
 const failures = [];
 const check = (ok, what) => { if (!ok) failures.push(what); };
 const button = (sel, label) => $$(sel + ' button').find((b) => b.textContent.trim().startsWith(label));
-const key = (k) => document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+const key = (k, more = {}) => document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...more }));
 const mouse = (target, type, x, y) =>
   target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 }));
 
@@ -373,6 +398,32 @@ const mouse = (target, type, x, y) =>
     $('#remove-line').click();
     await wait(100);
     check(text('#status').startsWith('8 bars on 2 lines'), 'bars: after removing it, ' + text('#status'));
+
+    // Or click on it: as wide as the others, on its staff lines.
+    const click = async (y) => {
+      key('l');
+      await wait(50);
+      const now = $('.page').getBoundingClientRect();
+      const spot = [now.x + 0.3 * now.width, now.y + (y / 1400) * now.height];
+      mouse($('.page img'), 'mousedown', ...spot);
+      mouse(document, 'mouseup', ...spot);
+      await wait(100);
+    };
+    await click(812);
+    check(text('#status').startsWith('9 bars on 3 lines'), 'bars: after a click on the missed line, ' + text('#status'));
+    const placed = $('.bar-box[data-key="2/0"]').style;
+    const like = $('.bar-box[data-key="1/0"]').style;
+    check(placed.left === like.left && placed.height === like.height,
+      'bars: it is like the others: ' + [placed.left, placed.height] + ' and ' + [like.left, like.height]);
+    check(Math.abs(parseFloat(placed.top) - parseFloat(like.top) - 300 / 14) < 0.05,
+      'bars: on its staff lines: ' + placed.top + ', the one above ' + like.top);
+    $('#remove-line').click();
+    await wait(100);
+    await click(520);
+    check(text('#status').startsWith('8 bars on 2 lines') && text('#toast').includes('no room'),
+      'bars: a click on a line there adds none: ' + text('#toast'));
+    key('l');
+    await wait(50);
 
     // Saving sends the bars as they are now, checked or not.
     $('.bar-box[data-key="1/2"]').click();
@@ -515,6 +566,52 @@ const mouse = (target, type, x, y) =>
     await wait(100);
     const pitches = $$('#chips .pitch').map((p) => p.textContent).join(' ');
     check(pitches === 'C4 G♯4 B4 G4', 'notes: C, then ↑, change the pitches, not: ' + pitches);
+    // An octave keeps the spelling; at the end, arrows move the last note.
+    const names = () => $$('#chips .pitch').map((p) => p.textContent).join(' ');
+    key('ArrowLeft');
+    key('b');
+    key('ArrowLeft');
+    key('ArrowDown');
+    key('ArrowUp', { metaKey: true });
+    await wait(100);
+    check(names() === 'B♭4 G♯4 B4 G4', 'notes: an octave up keeps the flat: ' + names());
+    $('#chips .end').click();
+    key('ArrowDown');
+    await wait(100);
+    check(names() === 'B♭4 G♯4 B4 G♭4', 'notes: at the end, down moves the last note: ' + names());
+    // A typed note is altered as the last such note in the bar.
+    key('g');
+    await wait(100);
+    check(names().endsWith('G♭4 G♭4'), 'notes: G after a G flat is flat: ' + names());
+    await until(() => text('#fit').includes('longer'));
+    check(text('#fit').includes('longer') && $('#edit-use').disabled, 'notes: too long says so: ' + text('#fit'));
+    key('Backspace');
+    key('Backspace');
+    key('Backspace');
+    await until(() => text('#fit').includes('rests will fill'));
+    check(text('#fit').includes('short of the bar: rests will fill it') && !$('#edit-use').disabled,
+      'notes: too short is filled up: ' + text('#fit'));
+    // W and Q, and tuplets of any number.
+    $$('#chips .chip')[1].click();
+    key('W', { shiftKey: true });
+    key('q');
+    key('ArrowLeft');
+    key('5', { metaKey: true });
+    await wait(100);
+    check($$('#chips .chip:not(.end)').length === 6, 'notes: five of the first: ' + $$('#chips .chip').length);
+    key('Enter');
+    await wait(200);
+    const lengths = (window.__edited?.voices[0].events ?? [])
+      .map(({ kind, duration: d }) => (kind === 'rest' ? 'r' : '') + d.num + '/' + d.den).join(' ');
+    check(lengths === '1/20 1/20 1/20 1/20 1/20 3/16 r1/16 r1/2' && $('#editor').hidden,
+      'notes: used, with rests to the end of the bar: ' + lengths);
+    $('.box[data-key="0/2"]').click();
+    await wait(200);
+    check($$('#readings li').length === 3 && $('#readings .reading').classList.contains('chosen'),
+      'notes: the bar as written is listed first: ' + text('#readings'));
+
+    key('e');
+    await wait(100);
     key('Escape');
     await wait(100);
     check($('#editor').hidden, 'notes: Escape closes it');

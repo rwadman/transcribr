@@ -1,5 +1,5 @@
 // The bar editor's model: a reading as notes the person can change
-// (value, dots, triplet, pitch), and back to a reading for the Rust side
+// (value, dots, tuplet, pitch), and back to a reading for the Rust side
 // to check, draw and take. Pitches are typed as in MuseScore's note
 // input: a letter, in the key, nearest the note before.
 
@@ -62,6 +62,11 @@ function frac(num: number, den: number): Fraction {
   return { num: num / g, den: den / g };
 }
 
+const plus = (a: Fraction, b: Fraction) => frac(a.num * b.den + b.num * a.den, a.den * b.den);
+const minus = (a: Fraction, b: Fraction) => plus(a, { num: -b.num, den: b.den });
+/// Whether plain note values can add up to it: no tuplet left open.
+const isPlain = (f: Fraction) => Number.isInteger(Math.log2(frac(f.num, f.den).den));
+
 const scale = (f: Fraction, num: number, den: number) => frac(f.num * num, f.den * den);
 
 /// Value `value` with `dots` dots, as a fraction of a whole note.
@@ -94,8 +99,10 @@ function amount(by: Fraction): string {
   const plain = valueName(by);
   if (plain) return plain;
   // A triplet eighth is a third of a quarter.
-  const triplet = valueName(scale(by, 3, 2));
-  if (triplet) return `${triplet} triplet`;
+  for (const [actual, normal, name] of [[3, 2, "triplet"], [5, 4, "quintuplet"], [7, 4, "septuplet"]] as const) {
+    const member = valueName(scale(by, actual, normal));
+    if (member) return `${member} ${name}`;
+  }
   return `${by.num}/${by.den} of a whole note`;
 }
 
@@ -113,7 +120,7 @@ export function describe(error: ReadingError, voices: number): string {
     case "bad_event":
       return say(`note ${error.event + 1} has no pitch or length`);
     case "bad_tuplet":
-      return say("a triplet is out of place");
+      return say("a tuplet is out of place");
     case "unwritable":
       return "A note's length can't be written as one note";
   }
@@ -248,13 +255,65 @@ export class Draft {
     return (note.tuplet !== null && this.tuplets.get(note.tuplet)) || { actual: 1, normal: 1 };
   }
 
+  /// How long a note sounds.
+  private duration(n: Note): Fraction {
+    const { actual, normal } = this.ratio(n);
+    return scale(written(n.value, n.dots), normal, actual);
+  }
+
+  /// The draft with every voice that is too short filled up with rests:
+  /// a tuplet left open first, then the rest of the bar. As it is if none
+  /// is short; `null` if rests can't mend it.
+  padded(): Reading | null {
+    const voices: Note[][] = [];
+    for (const notes of this.voices) {
+      const total = (ns: Note[]) => ns.map((n) => this.duration(n)).reduce(plus, { num: 0, den: 1 });
+      if (minus(this.length, total(notes)).num <= 0) {
+        voices.push(notes);
+        continue;
+      }
+      const filled: Note[] = [];
+      for (let i = 0; i < notes.length; ) {
+        const { tuplet } = notes[i];
+        let end = i + 1;
+        while (tuplet !== null && notes[end]?.tuplet === tuplet) end++;
+        const run = notes.slice(i, end);
+        filled.push(...run);
+        if (tuplet !== null) filled.push(...this.restsClosing(run, total(run)));
+        i = end;
+      }
+      const at = total(filled);
+      const left = minus(this.length, at);
+      if (left.num < 0 || !isPlain(left)) return null;
+      if (left.num > 0) filled.push(...restsFrom(at, left));
+      voices.push(filled);
+    }
+    return this.reading(voices);
+  }
+
+  /// The rests missing from a tuplet's notes, which sound for `total`: as
+  /// few of its shortest value as bring it back to plain note values.
+  private restsClosing(run: Note[], total: Fraction): Note[] {
+    const { actual, normal } = this.ratio(run[0]);
+    const unit = Math.max(...run.map((n) => written(n.value, n.dots).den));
+    const value = Math.min(Math.log2(unit), VALUES.length - 1);
+    const step = scale(written(value, 0), normal, actual);
+    const rests: Note[] = [];
+    while (!isPlain(total)) {
+      if (rests.length >= actual) return [];
+      rests.push({ ...rest(value), tuplet: run[0].tuplet });
+      total = plus(total, step);
+    }
+    return rests;
+  }
+
   /// The draft as a reading, for the Rust side.
-  reading(): Reading {
+  reading(voices = this.voices): Reading {
     return {
       cost: 0,
       flags: [],
       by_hand: true,
-      voices: this.voices.map((notes) => {
+      voices: voices.map((notes) => {
         const tuplets: TupletSpan[] = [];
         notes.forEach((n, i) => {
           if (n.tuplet === null) return;
@@ -266,8 +325,7 @@ export class Draft {
           }
         });
         const events = notes.map((n): ReadingEvent => {
-          const { actual, normal } = this.ratio(n);
-          const duration = scale(written(n.value, n.dots), normal, actual);
+          const duration = this.duration(n);
           return n.rest
             ? { kind: "rest", duration }
             : { kind: "notes", duration, pitches: n.pitches, tied: n.tied, slash: n.slash };
@@ -309,6 +367,23 @@ export class Draft {
     (this.note ?? this.next).value = value;
   }
 
+  /// Twice as long (`by` -1) or half as long (1), dots kept.
+  scaleValue(by: 1 | -1) {
+    const n = this.note ?? this.next;
+    n.value = Math.max(0, Math.min(VALUES.length - 1, n.value + by));
+  }
+
+  /// To the next longer (`by` -1) or shorter (1) value, dotted ones
+  /// among them: quarter, dotted quarter, half, …
+  stepValue(by: 1 | -1) {
+    const n = this.note ?? this.next;
+    if (by < 0) {
+      if (n.dots === 0) n.dots = 1;
+      else if (n.value > 0) Object.assign(n, { value: n.value - 1, dots: 0 });
+    } else if (n.dots > 0) n.dots--;
+    else if (n.value + 1 < VALUES.length) Object.assign(n, { value: n.value + 1, dots: 1 });
+  }
+
   /// No dot → one dot → none (two dots are kept until changed).
   toggleDot() {
     const n = this.note ?? this.next;
@@ -339,34 +414,67 @@ export class Draft {
     if (n && !n.rest) n.tied = n.tied.length ? [] : [...n.pitches];
   }
 
-  /// Splits the note into a triplet of three of the next shorter value,
-  /// or, in a tuplet, joins the whole tuplet back into one note.
-  toggleTriplet() {
-    const n = this.note;
-    const notes = this.notes;
-    if (!n) return;
-    if (n.tuplet !== null) {
-      const first = notes.findIndex((m) => m.tuplet === n.tuplet);
-      let last = first;
-      while (last + 1 < notes.length && notes[last + 1].tuplet === n.tuplet) last++;
-      const members = notes.slice(first, last + 1);
-      const { actual, normal } = this.ratio(n);
-      const sum = members
-        .map((m) => scale(written(m.value, m.dots), normal, actual))
-        .reduce((a, b) => frac(a.num * b.den + b.num * a.den, a.den * b.den));
-      const v = valueOf(sum);
-      if (v) {
-        notes.splice(first, members.length, { ...members[0], ...v, tuplet: null, tied: members[members.length - 1].tied });
-      } else {
-        members.forEach((m) => (m.tuplet = null));
+  /// Splits the note into `actual` notes that take its time, in the ratio
+  /// MuseScore gives that many: a quarter into 3:2 eighths or 5:4
+  /// sixteenths, a dotted quarter into 2:3 or 4:3 eighths. Where that many
+  /// plain notes fit (a quarter in 4), they are plain notes. `normal` sets
+  /// the ratio instead. The note's own tuplet is undone first; asking for
+  /// the one it's in only undoes it. At the end, makes a tuplet of rests
+  /// to write in. Returns why it can't, or `null`.
+  makeTuplet(actual: number, normal?: number): string | null {
+    const atEnd = this.atEnd;
+    // Tried on a copy: a note that can't be split is left as it is.
+    const notes: Note[] = this.notes.map((m) => ({ ...m }));
+    let at = this.selected;
+    if (atEnd) notes.push({ ...rest(this.next.value), dots: this.next.dots });
+    if (notes[at].tuplet !== null) {
+      const { actual: was, normal: of } = this.ratio(notes[at]);
+      at = this.joinTuplet(notes, at);
+      if (was === actual && (normal === undefined || normal === of)) {
+        this.voices[this.voice] = notes;
+        this.selected = at;
+        return null;
       }
-      this.selected = first;
-      return;
     }
-    if (n.value + 1 >= VALUES.length) return;
-    const id = this.addTuplet({ actual: 3, normal: 2 });
-    const third = (tied: Pitch[]): Note => ({ ...n, value: n.value + 1, tuplet: id, pitches: [...n.pitches], tied });
-    notes.splice(this.selected, 1, third([]), third([]), third(n.tied));
+    const n = notes[at];
+    const whole = written(n.value, n.dots);
+    let ratio = normal;
+    if (ratio === undefined) {
+      ratio = whole.num;
+      while (actual >= 2 * ratio) ratio *= 2;
+    }
+    const unit = valueOf(scale(whole, 1, ratio));
+    if (!unit) return `That note can't be divided into ${actual}:${ratio}`;
+    const tuplet = actual === ratio ? null : this.addTuplet({ actual, normal: ratio });
+    const members = Array.from({ length: actual }, (_, i): Note => ({
+      ...n,
+      ...unit,
+      tuplet,
+      pitches: [...n.pitches],
+      tied: i + 1 === actual ? n.tied : [],
+    }));
+    notes.splice(at, 1, ...members);
+    this.voices[this.voice] = notes;
+    this.selected = at;
+    return null;
+  }
+
+  /// Joins the tuplet of `notes[index]` back into one note, or if its
+  /// length isn't one, makes its notes plain ones. Returns where it starts.
+  private joinTuplet(notes: Note[], index: number): number {
+    const id = notes[index].tuplet;
+    let first = index;
+    while (first > 0 && notes[first - 1].tuplet === id) first--;
+    let last = index;
+    while (last + 1 < notes.length && notes[last + 1].tuplet === id) last++;
+    const members = notes.slice(first, last + 1);
+    const v = valueOf(members.map((m) => this.duration(m)).reduce(plus));
+    if (v) {
+      notes.splice(first, members.length, { ...members[0], ...v, tuplet: null, tied: members[members.length - 1].tied });
+    } else {
+      members.forEach((m) => (m.tuplet = null));
+    }
+    return first;
   }
 
   /// A copy of the note after it, which takes over its tie. At the end,
@@ -399,12 +507,13 @@ export class Draft {
 
   // ---- Pitches ----
 
-  /// The selected note becomes `step` (A–G), in the key and nearest the
-  /// note before, and the next one is selected. At the end, adds a note.
+  /// The selected note becomes `step` (A–G), altered as the last such note
+  /// before it in the bar, else as in the key, and nearest the note
+  /// before, and the next one is selected. At the end, adds a note.
   write(step: string) {
     const n = this.note;
     const from = this.pitchedBefore(this.selected)?.pitches[0] ?? (n && !n.rest ? n.pitches[0] : undefined) ?? this.pitch;
-    const pitch = this.carried(this.typed(step, from, false), this.selected);
+    const pitch = this.typed(step, from, false, this.selected);
     if (!n) {
       this.notes.push({ rest: false, ...this.next, pitches: [pitch], tied: [], slash: false, tuplet: null });
       this.selected = this.notes.length;
@@ -424,15 +533,23 @@ export class Draft {
       return;
     }
     const top = n.pitches.reduce((a, b) => (diatonic(b) > diatonic(a) ? b : a));
-    const pitch = this.carried(this.typed(step, top, true), this.notes.indexOf(n));
+    const pitch = this.typed(step, top, true, this.notes.indexOf(n));
     if (n.pitches.some((p) => samePitch(p, pitch))) return;
     this.repitch(n, [...n.pitches, pitch].sort((a, b) => midi(a) - midi(b)));
   }
 
-  /// Moves the selected note's pitches by `semitones`: up spelled with
-  /// sharps, down with flats.
+  /// Moves the pitches of the selected note (at the end, the last one) by
+  /// `octaves`, spelled as they are.
+  moveOctave(octaves: number) {
+    const n = this.note ?? this.notes[this.notes.length - 1];
+    if (!n || n.rest) return;
+    this.repitch(n, n.pitches.map((p) => ({ ...p, octave: p.octave + octaves })));
+  }
+
+  /// Moves the pitches of the selected note (at the end, the last one) by
+  /// `semitones`: up spelled with sharps, down with flats.
   transpose(semitones: number) {
-    const n = this.note;
+    const n = this.note ?? this.notes[this.notes.length - 1];
     if (!n || n.rest) return;
     const names = semitones > 0 ? SHARPS : FLATS;
     this.repitch(
@@ -446,19 +563,23 @@ export class Draft {
     );
   }
 
-  /// `step` in the key, in the octave nearest `from`, or the nearest
-  /// above it.
-  private typed(step: string, from: Pitch, above: boolean): Pitch {
+  /// `step` for the note at `index`, in the octave nearest `from`, or the
+  /// nearest above it. Its accidental is that of the last such note
+  /// before it in the voice, in any octave; else of one tied in from the
+  /// measure before on its line, which a tie carries over the barline;
+  /// else the key's.
+  private typed(step: string, from: Pitch, above: boolean, index: number): Pitch {
     const s = STEPS.indexOf(step);
     const f = diatonic(from);
     const octave = above ? Math.floor((f - s) / 7) + 1 : Math.round((f - s) / 7);
-    return { step, alter: inKey(step, this.key), octave };
-  }
-
-  /// `pitch`, or for the voice's first note, the pitch on its line tied
-  /// in from the measure before: a tie carries its accidental over the
-  /// barline.
-  private carried(pitch: Pitch, index: number): Pitch {
+    const pitch = { step, alter: inKey(step, this.key), octave };
+    const earlier = this.notes
+      .slice(0, index)
+      .reverse()
+      .filter((n) => !n.rest && !n.slash)
+      .flatMap((n) => n.pitches)
+      .find((p) => p.step === step);
+    if (earlier) return { ...pitch, alter: earlier.alter };
     if (index !== 0) return pitch;
     const into = this.tiedFrom.filter((_, v) => (v < this.voices.length ? v : 0) === this.voice).flat();
     const tied = into.find((p) => sameLine(p, pitch));
@@ -485,20 +606,41 @@ export class Draft {
   }
 }
 
-/// Rests filling `length`: one if it's a note value, else longest first.
+const rest = (value: number): Note => ({
+  rest: true,
+  value,
+  dots: 0,
+  pitches: [],
+  tied: [],
+  slash: false,
+  tuplet: null,
+});
+
+/// Rests filling `length`: one if it's a note value, else as they are
+/// written from the start of a bar.
 function restsFilling(length: Fraction): Note[] {
   const whole = valueOf(length);
-  if (whole) return [{ rest: true, ...whole, pitches: [], tied: [], slash: false, tuplet: null }];
+  if (whole) return [{ ...rest(0), ...whole }];
+  const rests = restsFrom({ num: 0, den: 1 }, length);
+  return rests.length ? rests : [rest(0)];
+}
+
+/// Rests for `left` from `at` in a bar, both in plain note values: each
+/// the longest that starts at a multiple of itself, so that they fall on
+/// the beats (an eighth, a quarter and a half after an eighth in 4/4).
+function restsFrom(at: Fraction, left: Fraction): Note[] {
   const rests: Note[] = [];
-  let left = frac(length.num, length.den);
-  for (let value = 0; value < VALUES.length && left.num > 0; value++) {
-    const w = written(value, 0);
-    while (left.num * w.den >= w.num * left.den) {
-      rests.push({ rest: true, value, dots: 0, pitches: [], tied: [], slash: false, tuplet: null });
-      left = frac(left.num * w.den - w.num * left.den, left.den * w.den);
-    }
+  while (left.num > 0) {
+    const value = VALUES.findIndex((_, v) => {
+      const w = written(v, 0);
+      return minus(left, w).num >= 0 && Number.isInteger((at.num * w.den) / (at.den * w.num));
+    });
+    if (value < 0) break;
+    rests.push(rest(value));
+    at = plus(at, written(value, 0));
+    left = minus(left, written(value, 0));
   }
-  return rests.length ? rests : [{ rest: true, value: 0, dots: 0, pitches: [], tied: [], slash: false, tuplet: null }];
+  return rests;
 }
 
 // ---- Glyphs ----

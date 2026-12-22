@@ -20,6 +20,13 @@ that key. After a new time, those it applies to have to be checked again.
 A clef set on the first bar holds for the whole part, even where the page
 was read as showing another.
 
+When the bars are confirmed, those that changed are read again on the
+page: bars whose barlines moved, lines whose height was corrected, and
+lines drawn in where recognition missed them (about a third of a second a
+line for a single staff). Bars already checked in the notes step keep what
+was chosen in them, and in a PDF read exactly only lines drawn in are read
+again.
+
 A PDF can hold several parts one after another (tenor sax on pages 1–3,
 baritone on 4–6). "New part from here", over each page but the first,
 makes that page and those after it a part of their own, keeping their bars
@@ -38,6 +45,13 @@ change is taken at once, and shows in the readings below. A hairpin is
 listed in the bar it starts in and can end in a later one; where two would
 overlap, the later one cuts the earlier one short. What you've set stays
 when the bars are read again, unless the bar itself moves.
+
+Writing a bar takes MuseScore's keys: 2–7 for note values, W and Q to
+double and halve (with ⇧, to the next value, dotted ones among them),
+⌘2–⌘9 for tuplets ("Tuplet…" takes other ratios), A–G for pitches,
+arrows to move them. A bar that comes out short is filled up with rests.
+In the Bars step, "+ Missed line" and a click adds a line like the ones
+around it; a dragged box adds one of its own size.
 
 The app is its own Cargo workspace, so the library crates' CI doesn't
 need a webview. It builds into the main `target/` directory, where

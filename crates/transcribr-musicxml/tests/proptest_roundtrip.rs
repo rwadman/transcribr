@@ -154,6 +154,11 @@ proptest! {
         let verified = transcribr_musicxml::write_verified(&score);
         prop_assert!(transcribr_musicxml::check_musicxml(&verified.musicxml).is_ok());
         prop_assert!(!verified.fell_back_to_skeleton, "a validly constructed score should never need the fallback");
+        // And with beams, which change nothing but how it's drawn.
+        let beamed = transcribr_musicxml::write_beamed(&score);
+        prop_assert!(!beamed.fell_back_to_skeleton);
+        let without: String = beamed.musicxml.lines().filter(|l| !l.contains("<beam ")).collect();
+        prop_assert_eq!(without, verified.musicxml.lines().collect::<String>());
     }
 
     #[test]

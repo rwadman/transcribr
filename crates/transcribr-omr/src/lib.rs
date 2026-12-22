@@ -21,8 +21,8 @@ pub use debug::draw_layout_overlay;
 pub use digits::{DigitReading, DigitTemplates, Glyph, GLYPH_HEIGHT, GLYPH_WIDTH};
 pub use events::{staff_events, staff_events_at};
 pub use layout::{
-    analyze_page, analyze_page_with, remove_staff_lines, Barline, MeasureBox, PageLayout,
-    StaffLayout, SystemLayout,
+    analyze_page, analyze_page_with, given_staff, read_given, remove_staff_lines, Barline,
+    GivenBar, MeasureBox, PageLayout, StaffLayout, SystemLayout,
 };
 pub use markings::{Dynamic, Hairpin};
 pub use multirest::MultiRest;
@@ -32,5 +32,5 @@ pub use signatures::{
     read_header, shapes_in, time_halves, with_attachments, HeaderReading, Sample, Shape,
     SignatureTemplates, Symbol,
 };
-pub use staff::{detect_staves, Staff};
+pub use staff::{detect_staves, fit_staff, Staff};
 pub use text::{chord_sequence, is_music, metronome_note, text_markings, TextLine};

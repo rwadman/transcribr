@@ -6,6 +6,7 @@ pub mod compare;
 pub mod instrument;
 pub mod merge;
 pub mod musescore;
+mod reread;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -21,6 +22,7 @@ use transcribr_sanitize::{
 };
 
 pub use instrument::Instrument;
+pub use reread::reread;
 
 /// One page as recognized.
 pub struct RecognizedPage {
@@ -453,7 +455,7 @@ fn snippet(session: &Session, part: usize, measure: usize, reading: &Reading) ->
             instrument: None,
         }
         .score();
-        transcribr_musicxml::write_verified(&score)
+        transcribr_musicxml::write_beamed(&score)
     };
 
     // The measures before, as far back as ties lead on into this one.

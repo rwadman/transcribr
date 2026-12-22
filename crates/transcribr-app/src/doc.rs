@@ -2,22 +2,32 @@
 //! session, and the page images its measure boxes refer to. Nothing
 //! here knows about the window.
 
+use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use transcribr_pipeline::compare::Outline;
 use transcribr_pipeline::{Instrument, RecognizedPage};
 use transcribr_sanitize::{
-    Bar, BarMarkings, ChoiceError, Marking, RawPage, Reading, Session, Structure,
+    Bar, BarMarkings, Bounds, ChoiceError, Marking, RawPage, Reading, Reread, RereadLine, Session,
+    SessionMeasure, Structure,
 };
 
 use crate::work::{Place, Step};
 
 pub struct Doc {
+    /// Which document this is while the app runs. Another one when its
+    /// pages change.
+    pub id: u64,
     pub inputs: Vec<PathBuf>,
     /// What recognition read, which the session is built from.
     pub raw: Vec<RawPage>,
+    /// Whether each page was read exactly, from its PDF's music glyphs.
+    pub exact: Vec<bool>,
+    /// The bars read again after their place was corrected.
+    pub reread: Vec<Reread>,
     /// The bars, as recognized or as last corrected.
     pub structure: Structure,
     /// The bars have been checked: the session is built from them.
@@ -77,8 +87,11 @@ impl Doc {
             })
             .collect();
         Doc {
+            id: next_id(),
             inputs,
             raw,
+            exact: recognized.iter().map(|p| p.exact).collect(),
+            reread: Vec::new(),
             structure,
             bars_checked: false,
             session,
@@ -142,11 +155,47 @@ impl Doc {
         Ok(self.session.flagged())
     }
 
+    /// The bars of `structure` to read again before it is set. Those that
+    /// keep what a person chose or wrote in them are left alone: other
+    /// notes would undo that.
+    pub fn to_reread(&self, structure: &Structure) -> Vec<RereadLine> {
+        let mut lines = structure.to_reread(&self.raw, &self.exact, &self.reread);
+        if lines.is_empty() {
+            return lines;
+        }
+        let session = self.session_of(structure);
+        for wanted in &mut lines {
+            let line = &structure.systems[wanted.line];
+            wanted.bars.retain(|&(staff, bar)| {
+                let (y0, y1) = line.staves[staff];
+                let (x0, x1) = (line.bars[bar].x0, line.bars[bar].x1);
+                let place = Bounds { x0, y0, x1, y1 };
+                let here = |m: &SessionMeasure| {
+                    m.location
+                        .is_some_and(|l| l.page == line.page && l.bounds == place)
+                };
+                !session
+                    .parts
+                    .get(staff)
+                    .is_some_and(|p| p.measures.iter().any(|m| m.reviewed && here(m)))
+            });
+        }
+        lines.retain(|l| !l.bars.is_empty());
+        lines
+    }
+
+    /// The session for the bars of `structure`, with the choices made in
+    /// measures that haven't changed.
+    fn session_of(&self, structure: &Structure) -> Session {
+        let mut session = Session::from_pages(&structure.apply_with(&self.raw, &self.reread));
+        session.keep_choices(&self.session);
+        session
+    }
+
     /// Rebuilds the session from the bars as checked, keeping the
     /// choices made in measures that haven't changed.
     pub fn set_structure(&mut self, structure: Structure) {
-        let mut session = Session::from_pages(&structure.apply(&self.raw));
-        session.keep_choices(&self.session);
+        let mut session = self.session_of(&structure);
         session.link_lookalikes();
         session.instrument = self.session.instrument.take();
         self.session = session;
@@ -190,7 +239,7 @@ impl Doc {
             .instrument
             .as_deref()
             .and_then(transcribr_pipeline::instrument::parse);
-        Outline::of(&self.raw, &self.structure, instrument)
+        Outline::of(&self.raw, &self.structure, &self.reread, instrument)
     }
 
     /// Adds the pages of `next` after this document's own: the same part
@@ -229,6 +278,12 @@ impl Doc {
         }
         self.inputs.extend(next.inputs);
         self.raw.extend(next.raw);
+        self.exact.extend(next.exact);
+        self.reread.extend(next.reread.into_iter().map(|r| Reread {
+            page: r.page + first,
+            ..r
+        }));
+        self.id = next_id();
         self.pages.extend(next.pages);
         self.sizes.extend(next.sizes);
         for system in &mut added.systems {
@@ -246,6 +301,15 @@ impl Doc {
             return Err("a part has to keep at least one page".into());
         }
         let raw = self.raw.split_off(page);
+        let exact = self.exact.split_off(page);
+        let (mut reread, own): (Vec<_>, Vec<_>) = std::mem::take(&mut self.reread)
+            .into_iter()
+            .partition(|r| r.page >= page);
+        self.reread = own;
+        for bar in &mut reread {
+            bar.page -= page;
+        }
+        self.id = next_id();
         let pages = self.pages.split_off(page);
         let sizes = self.sizes.split_off(page);
         let (mut systems, own): (Vec<_>, Vec<_>) = std::mem::take(&mut self.structure.systems)
@@ -305,8 +369,11 @@ impl Doc {
             });
         }
         let mut rest = Doc {
+            id: next_id(),
             inputs: self.inputs.clone(),
             raw,
+            exact,
+            reread,
             structure,
             bars_checked: self.bars_checked,
             session: before,
@@ -385,6 +452,30 @@ impl Doc {
     }
 }
 
+/// An id no other document has had.
+pub fn next_id() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Reads `lines` of `structure` again on `pages`, of which it needs those
+/// the lines are on, as PNG. `on_line` is called before each line with its
+/// index.
+/// This takes a while.
+pub fn reread(
+    structure: &Structure,
+    lines: &[RereadLine],
+    pages: &BTreeMap<usize, Vec<u8>>,
+    on_line: impl FnMut(usize),
+) -> Vec<Reread> {
+    let page = |index: usize| {
+        let png = pages.get(&index)?;
+        let image = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
+        Some(image.into_luma8())
+    };
+    transcribr_pipeline::reread(structure, lines, page, on_line)
+}
+
 fn first_bar(structure: &mut Structure) -> Option<&mut Bar> {
     structure
         .systems
@@ -403,7 +494,7 @@ fn png(image: &image::GrayImage) -> Vec<u8> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use transcribr_sanitize::{Bounds, RawMeasure, RawStaff, RawSystem};
+    use transcribr_sanitize::{RawMeasure, RawStaff, RawSystem, SystemBars};
 
     pub(crate) fn blank_page() -> RecognizedPage {
         let image = image::GrayImage::from_pixel(200, 100, image::Luma([255]));
@@ -528,5 +619,143 @@ pub(crate) mod tests {
         let keys: Vec<_> = bars.iter().map(|b| b.keys[0]).collect();
         assert_eq!(keys, [Some(2), None, Some(-1)]);
         assert_eq!(doc.session.parts[0].measures.len(), 3);
+    }
+
+    /// A page with two lines of two bars, each bar with four quarters of
+    /// their own staff position, as a scan.
+    fn sheet() -> Doc {
+        // Read by the pixel tests, whatever models are installed here.
+        std::env::set_var("TRANSCRIBR_DETECTOR", "");
+        let mut image = image::GrayImage::from_pixel(700, 400, image::Luma([255]));
+        let mut fill = |x: std::ops::Range<u32>, y: std::ops::Range<u32>| {
+            for y in y {
+                for x in x.clone() {
+                    image.put_pixel(x, y, image::Luma([0]));
+                }
+            }
+        };
+        for top in [80, 260] {
+            for line in 0..5 {
+                fill(40..660, top + 16 * line..top + 16 * line + 2);
+            }
+            for x in [350, 658] {
+                fill(x..x + 2, top..top + 66);
+            }
+            for i in 0..8 {
+                // Heads on the middle line, stems up.
+                let x = 100 + 65 * i + 20 * (i / 4);
+                fill(x..x + 19, top + 26..top + 41);
+                fill(x + 17..x + 19, top - 16..top + 33);
+            }
+        }
+        let page = RecognizedPage {
+            layout: transcribr_omr::analyze_page(&image),
+            display: image.clone(),
+            image,
+            dpi: 300.0,
+            angle: 0.0,
+            exact: false,
+        };
+        Doc::new(vec![PathBuf::from("/x/a.png")], &[page])
+    }
+
+    /// Reads what `structure` needs read, then sets it, as the window has
+    /// it done. Returns how many bars were read.
+    fn confirm(doc: &mut Doc, structure: &Structure) -> usize {
+        let lines = doc.to_reread(structure);
+        let pages = doc.pages.iter().cloned().enumerate().collect();
+        let found = reread(structure, &lines, &pages, |_| {});
+        let count = found.len();
+        doc.reread.extend(found);
+        doc.set_structure(structure.clone());
+        count
+    }
+
+    fn json(value: &impl Serialize) -> String {
+        serde_json::to_string(value).unwrap()
+    }
+
+    #[test]
+    fn a_line_deleted_and_drawn_in_again_reads_the_same() {
+        let mut doc = sheet();
+        let as_read = doc.structure.clone();
+        assert_eq!(as_read.systems.len(), 2);
+        assert_eq!(as_read.systems[1].bars.len(), 2);
+        let raw = doc.raw.clone();
+        let events = |doc: &Doc| -> Vec<String> {
+            let applied = doc.structure.apply_with(&doc.raw, &doc.reread);
+            let staff = &applied[0].systems[1].staves[0];
+            staff.measures.iter().map(|m| json(&m.events)).collect()
+        };
+        assert_eq!(confirm(&mut doc, &as_read), 0, "nothing has changed");
+        let before = events(&doc);
+        assert_eq!(raw[0].systems[1].staves[0].measures[1].events.len(), 4);
+
+        // Drawn a third of a space too high.
+        let mut structure = as_read.clone();
+        let line = &mut structure.systems[1];
+        line.added = true;
+        line.staves[0] = (line.staves[0].0 - 5, line.staves[0].1 - 5);
+        assert_eq!(confirm(&mut doc, &structure), 2);
+        assert_eq!(events(&doc), before);
+        let session = json(&doc.session);
+        // Not again, and what someone says about a bar needs no reading.
+        structure.systems[1].bars[1].keys = vec![Some(2)];
+        assert_eq!(confirm(&mut doc, &structure), 0);
+
+        // The recognized line back: all as it was.
+        assert_eq!(confirm(&mut doc, &as_read), 0);
+        assert_ne!(json(&doc.session), session);
+        assert_eq!(json(&doc.raw), json(&raw));
+        let mut fresh = Session::from_pages(&as_read.apply(&raw));
+        fresh.link_lookalikes();
+        assert_eq!(json(&doc.session.parts), json(&fresh.parts));
+    }
+
+    #[test]
+    fn bars_someone_has_checked_are_not_read_again() {
+        let mut doc = sheet();
+        let mut structure = doc.structure.clone();
+        confirm(&mut doc, &structure);
+        doc.choose(0, 2, 0).unwrap();
+        // The second line's height is corrected: its first bar is checked.
+        structure.systems[1].staves[0].1 += 3;
+        let lines = doc.to_reread(&structure);
+        assert_eq!(lines.len(), 1);
+        assert_eq!((lines[0].line, &lines[0].bars[..]), (1, &[(0, 1)][..]));
+        assert_eq!(confirm(&mut doc, &structure), 1);
+        assert!(doc.session.parts[0].measures[2].reviewed);
+
+        // Its bars joined, that choice is gone, and it is read again; one
+        // on the other line stays.
+        doc.choose(0, 0, 0).unwrap();
+        let line: &mut SystemBars = &mut structure.systems[1];
+        line.bars[0].x1 = line.bars[1].x1;
+        line.bars.pop();
+        assert_eq!(confirm(&mut doc, &structure), 1);
+        let measures = &doc.session.parts[0].measures;
+        assert_eq!(measures.len(), 3);
+        assert!(measures[0].reviewed && !measures[2].reviewed);
+    }
+
+    #[test]
+    fn bars_read_again_go_with_their_page() {
+        let mut doc = sheet();
+        let mut structure = doc.structure.clone();
+        structure.systems[1].added = true;
+        assert_eq!(confirm(&mut doc, &structure), 2);
+        let id = doc.id;
+        let mut first = sheet();
+        first.append(doc);
+        assert_eq!((first.raw.len(), first.exact.len()), (2, 2));
+        assert!(first.reread.iter().all(|r| r.page == 1));
+        let joined = first.structure.clone();
+        assert_eq!(confirm(&mut first, &joined), 0);
+        let second = first.split_off(1).unwrap();
+        assert!(first.reread.is_empty());
+        assert_eq!((second.reread.len(), second.exact.len()), (2, 1));
+        assert!(second.reread.iter().all(|r| r.page == 0));
+        assert!(second.to_reread(&second.structure).is_empty());
+        assert!(second.id != id && second.id != first.id);
     }
 }

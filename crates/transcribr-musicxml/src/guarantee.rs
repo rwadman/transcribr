@@ -1,7 +1,7 @@
 use transcribr_ir::{Key, Score, Time};
 
 use crate::checker::check_musicxml;
-use crate::writer::write_musicxml;
+use crate::writer::{write_beamed_musicxml, write_musicxml, WriteError};
 
 /// A score is never written to disk unless the exact bytes we are about
 /// to write pass the independent checker. If writing or checking fails —
@@ -17,7 +17,17 @@ pub struct Verified {
 }
 
 pub fn write_verified(score: &Score) -> Verified {
-    if let Ok(xml) = write_musicxml(score) {
+    verified(score, write_musicxml)
+}
+
+/// The same with its notes beamed, for drawing it as it is: score editors
+/// beam by the time signature themselves, so exported scores don't.
+pub fn write_beamed(score: &Score) -> Verified {
+    verified(score, write_beamed_musicxml)
+}
+
+fn verified(score: &Score, write: fn(&Score) -> Result<String, WriteError>) -> Verified {
+    if let Ok(xml) = write(score) {
         if check_musicxml(&xml).is_ok() {
             return Verified {
                 musicxml: xml,
