@@ -1,19 +1,58 @@
 name: CI
 
+# On main every job runs. A pull request runs those that its files can
+# affect, which scripts/ci-jobs.sh decides.
+
 on:
   push:
     branches: [main]
   pull_request:
 
+# New commits stop a pull request's older run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: what changed
+    runs-on: ubuntu-latest
+    # Named like the jobs: the gate looks them up.
+    outputs:
+      test: ${{ steps.jobs.outputs.test }}
+      app: ${{ steps.jobs.outputs.app }}
+      output-gates: ${{ steps.jobs.outputs.output-gates }}
+      installers: ${{ steps.jobs.outputs.installers }}
+      linux: ${{ steps.jobs.outputs.linux }}
+      windows: ${{ steps.jobs.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2  # a pull request's merge commit and its parents
+
+      - name: Which jobs are needed
+        id: jobs
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/files"
+            cat "$RUNNER_TEMP/files"
+            scripts/ci-jobs.sh < "$RUNNER_TEMP/files" | tee -a "$GITHUB_OUTPUT"
+          else
+            # release.yml builds the installers on main.
+            printf '%s\n' test=true app=true output-gates=true installers=false \
+              | tee -a "$GITHUB_OUTPUT"
+          fi
+
   test:
     name: fmt, clippy, test
+    needs: changes
+    if: needs.changes.outputs.test == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -33,12 +72,14 @@ jobs:
 
   app:
     name: app (Tauri) build, clippy, test
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: crates/transcribr-app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -56,9 +97,9 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
             libayatana-appindicator3-dev librsvg2-dev
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: crates/transcribr-app/package-lock.json
 
@@ -81,12 +122,14 @@ jobs:
 
   output-gates:
     name: MusicXML XSD + MuseScore 4 round trip
+    needs: changes
+    if: needs.changes.outputs.output-gates == 'true'
     runs-on: ubuntu-latest
     env:
       MUSESCORE_VERSION: 4.7.5
       MUSESCORE_APPIMAGE: MuseScore-Studio-4.7.5.260831071-x86_64.AppImage
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -115,7 +158,7 @@ jobs:
       - name: Validate against the MusicXML 4.0 XSD
         run: cargo run -q -p xtask -- xsd samples/*.musicxml
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/musescore
           key: musescore-${{ env.MUSESCORE_VERSION }}
@@ -138,3 +181,39 @@ jobs:
         run: |
           xvfb-run -a cargo run -q -p xtask -- round-trip samples/skeleton.musicxml \
             samples/merged-*.musicxml $(ls samples/sample-*.musicxml | head -20)
+
+  # Only for pull requests: release.yml runs by itself on main, and publishes.
+  installers:
+    name: installers
+    needs: changes
+    if: needs.changes.outputs.installers == 'true'
+    uses: ./.github/workflows/release.yml
+    with:
+      linux: ${{ needs.changes.outputs.linux == 'true' }}
+      windows: ${{ needs.changes.outputs.windows == 'true' }}
+    # GitHub refuses the call without what release.yml's `publish` job asks
+    # for. That job is skipped here, and the others only get to read.
+    permissions:
+      contents: write
+
+  # The one check main's ruleset requires. A new job in this file must be
+  # added to `needs` to count. `always()` matters: without it a failed job
+  # would skip the gate, and GitHub takes a skipped check as passed.
+  gate:
+    name: CI gate
+    if: always()
+    needs: [changes, test, app, output-gates, installers]
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Every job passed, or wasn't needed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS"
+          jq -e '
+            .changes.outputs as $needed
+            | all(to_entries[];
+                .value.result == "success"
+                or (.value.result == "skipped" and $needed[.key] == "false"))
+          ' <<< "$RESULTS"

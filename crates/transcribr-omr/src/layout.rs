@@ -131,7 +131,58 @@ pub struct PageLayout {
     pub part_count: Option<usize>,
 }
 
+/// How close to the end of a bar the middle of a rehearsal mark is, in
+/// staff spaces, when it is printed over the barline there.
+pub const OVER_BARLINE: f64 = 1.5;
+
+impl MeasureBox {
+    /// Whether a rehearsal mark with its middle at column `x` is past this
+    /// measure: beyond its end, or over its closing barline. Such a mark
+    /// marks the start of the next measure.
+    pub fn is_before_mark(&self, x: f64, sp: f64) -> bool {
+        let (x0, x1) = (self.x0 as f64, self.x1 as f64);
+        x > x1 - (OVER_BARLINE * sp).min((x1 - x0) / 2.0)
+    }
+}
+
 impl PageLayout {
+    /// Moves the rehearsal marks printed over the last barline of a line
+    /// to the start of the next one, unless they're printed there too. On
+    /// the page's last line they stay where they are.
+    pub fn carry_marks_to_next_line(&mut self) {
+        for i in 1..self.systems.len() {
+            let (before, rest) = self.systems.split_at_mut(i);
+            let (Some(system), Some(next)) = (before.last_mut(), rest.first_mut()) else {
+                continue;
+            };
+            let count = next.staves.len();
+            let (Some(last), Some(first)) = (system.measures.last_mut(), next.measures.first_mut())
+            else {
+                continue;
+            };
+            if count == 0 {
+                continue;
+            }
+            first.markings.resize(count, Vec::new());
+            let end = MeasureBox::empty(last.x0, last.x1, false);
+            for (k, (markings, &staff)) in last.markings.iter_mut().zip(&system.staves).enumerate()
+            {
+                let sp = self.staves[staff].staff.staff_space;
+                let (over, stay): (Vec<_>, Vec<_>) =
+                    std::mem::take(markings).into_iter().partition(|(x, m, _)| {
+                        matches!(m, RawMarkingKind::Rehearsal(_)) && end.is_before_mark(*x, sp)
+                    });
+                *markings = stay;
+                let to = &mut first.markings[k.min(count - 1)];
+                for (_, mark, below) in over {
+                    if !to.iter().any(|(_, m, _)| *m == mark) {
+                        to.push((first.x0 as f64, mark, below));
+                    }
+                }
+            }
+        }
+    }
+
     /// What the sanitizer needs: per system, per staff, the measures.
     pub fn to_raw_page(&self) -> RawPage {
         let systems = self
@@ -371,7 +422,7 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
             detect_multi_rests(binary, &without_lines, &staves, &mut system, &templates);
             read_signatures(&without_lines, &staves, &mut system, &signature_templates);
             if let Some(markings) = &markings {
-                place_markings(&mut system, markings);
+                place_markings(&mut system, &staves, markings);
             }
             match found {
                 Some(found) => read_music_learned(&without_lines, &staves, &mut system, found),
@@ -384,11 +435,13 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
         form::place(&without_lines, &staves, &mut systems, found);
     }
 
-    PageLayout {
+    let mut page = PageLayout {
         staves,
         systems,
         part_count: None,
-    }
+    };
+    page.carry_marks_to_next_line();
+    page
 }
 
 /// A bar whose place is given rather than found.
@@ -477,7 +530,8 @@ pub fn read_given(
     read_signatures(&clean, &staves, &mut system, &templates);
     match found {
         Some(found) => {
-            place_markings(&mut system, &markings_around(&clean, &staves, found));
+            let markings = markings_around(&clean, &staves, found);
+            place_markings(&mut system, &staves, &markings);
             // What is nearer to another line is that line's.
             let nearest = learned::by_staff(found, &lines.iter().collect::<Vec<_>>());
             let own: Vec<Found> = nearest.into_iter().take(count).flatten().cloned().collect();
@@ -540,7 +594,8 @@ pub fn find_bars(
     let mut systems = vec![system];
     match (found, &own) {
         (Some(found), Some(own)) => {
-            place_markings(&mut systems[0], &markings_around(&clean, &staves, found));
+            let markings = markings_around(&clean, &staves, found);
+            place_markings(&mut systems[0], &staves, &markings);
             read_music_learned(&clean, &staves, &mut systems[0], own);
             // Endings and signs stand high over the staff, but under the
             // line above.
@@ -663,12 +718,22 @@ fn read_music(
 
 /// The `markings` of each of the page's staves, in the measures of this
 /// system they stand in.
-fn place_markings(system: &mut SystemLayout, markings: &[Vec<Placed>]) {
+fn place_markings(system: &mut SystemLayout, staves: &[StaffLayout], markings: &[Vec<Placed>]) {
     let last = system.measures.len().saturating_sub(1);
     // A rehearsal mark marks the start of a measure, and is often printed
-    // a little before its barline: it goes with the nearest start.
+    // a little before its barline: it goes with the nearest start. One
+    // over the line's last barline is left there
+    // ([`PageLayout::carry_marks_to_next_line`]).
     let starts: Vec<f64> = system.measures.iter().map(|m| m.x0 as f64).collect();
+    let sp = system
+        .staves
+        .first()
+        .map_or(0.0, |&i| staves[i].staff.staff_space);
+    let end = system.measures.last().cloned();
     let at = |m: &(f64, RawMarkingKind, bool)| match m.1 {
+        RawMarkingKind::Rehearsal(_) if end.as_ref().is_some_and(|e| e.is_before_mark(m.0, sp)) => {
+            m.0
+        }
         RawMarkingKind::Rehearsal(_) => starts
             .iter()
             .copied()
@@ -1717,6 +1782,50 @@ mod tests {
             y1: y + 6.0,
             text: None,
         }
+    }
+
+    #[test]
+    fn a_rehearsal_mark_goes_to_the_measure_after_its_barline() {
+        // Two lines of two measures; marks over the barline in the middle
+        // of the first, over the one at its end, and over the page's last.
+        let mut page = Page::new(440, 400);
+        for top in [100, 250] {
+            let bottom = page.staff(top);
+            for x in [20, 220, 419] {
+                page.barline(x, top, bottom);
+            }
+        }
+        let mark = |x: f64, y: f64, text: &str| Found {
+            class: "rehearsalText".into(),
+            score: 0.9,
+            x0: x - 12.0,
+            y0: y - 9.0,
+            x1: x + 12.0,
+            y1: y + 9.0,
+            text: Some(text.into()),
+        };
+        let found = [
+            mark(214.0, 70.0, "A"),
+            mark(414.0, 70.0, "B"),
+            mark(414.0, 220.0, "C"),
+        ];
+        let raw = analyze_page_with(&page.image, Some(&found)).to_raw_page();
+        let marks: Vec<Vec<&RawMarkingKind>> = raw
+            .systems
+            .iter()
+            .flat_map(|s| &s.staves[0].measures)
+            .map(|m| m.markings.iter().map(|m| &m.kind).collect())
+            .collect();
+        let rehearsal = |t: &str| RawMarkingKind::Rehearsal(t.into());
+        assert_eq!(
+            marks,
+            [
+                vec![],
+                vec![&rehearsal("A")],
+                vec![&rehearsal("B")],
+                vec![&rehearsal("C")]
+            ]
+        );
     }
 
     #[test]

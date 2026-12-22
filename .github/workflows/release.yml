@@ -7,8 +7,9 @@ name: Release
 # only build, run `gh workflow run release.yml --ref <branch>`: the installers
 # are the run's artifacts.
 #
-# Pull requests that change the packaging build macOS and Linux here, and
-# Windows in windows.yml.
+# ci.yml calls this for pull requests that change the packaging, with the
+# systems to build for (see scripts/ci-jobs.sh). They never build for macOS,
+# and nothing is published then.
 
 on:
   workflow_dispatch:
@@ -16,17 +17,12 @@ on:
     tags: ["v[0-9]*"]
     # Also fills the build cache: tags and pull requests can only reuse main's.
     branches: [main]
-  pull_request:
-    paths:
-      - .github/workflows/release.yml
-      - .github/release-notes.md
-      - scripts/fetch-models.sh
-      - scripts/publish.sh
-      - scripts/version.sh
-      - crates/transcribr-app/tauri.conf.json
-      - crates/transcribr-app/build.rs
-      - crates/transcribr-app/tauri.model.json
-      - crates/transcribr-app/models/*.toml
+  workflow_call:
+    inputs:
+      linux:
+        type: boolean
+      windows:
+        type: boolean
 
 permissions:
   contents: read
@@ -50,7 +46,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       suffix: ${{ steps.version.outputs.suffix }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0  # --build counts the commits
 
@@ -81,10 +77,11 @@ jobs:
   macos:
     name: macOS (Apple silicon)
     needs: version
+    if: github.event_name != 'pull_request'
     runs-on: macos-15
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -94,9 +91,9 @@ jobs:
           workspaces: crates/transcribr-app -> ../../target
           cache-on-failure: true
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: crates/transcribr-app/package-lock.json
 
@@ -113,7 +110,7 @@ jobs:
           npx --yes "@tauri-apps/cli@$TAURI_CLI_VERSION" build --bundles dmg \
             --config tauri.model.json --config "$RUNNER_TEMP/version.json"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: transcribr-macos-arm64${{ needs.version.outputs.suffix }}
           path: target/release/bundle/dmg/*.dmg
@@ -153,7 +150,7 @@ jobs:
           pgrep -x transcribr-app
           screencapture -x window.png || true
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: window-screenshot-macos
@@ -163,11 +160,12 @@ jobs:
   linux:
     name: Linux (x64)
     needs: version
+    if: github.event_name != 'pull_request' || inputs.linux
     # The oldest Ubuntu that ONNX Runtime's prebuilt library links on.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -183,9 +181,9 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
             libayatana-appindicator3-dev librsvg2-dev
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: crates/transcribr-app/package-lock.json
 
@@ -202,7 +200,7 @@ jobs:
           npx --yes "@tauri-apps/cli@$TAURI_CLI_VERSION" build --bundles deb,rpm \
             --config tauri.model.json --config "$RUNNER_TEMP/version.json"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: transcribr-linux-x64${{ needs.version.outputs.suffix }}
           path: |
@@ -249,7 +247,7 @@ jobs:
           tail -n 40 ubuntu.log debian.log fedora.log
           if [ -n "$failed" ]; then echo "::error::failed on:$failed"; exit 1; fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: window-screenshot-linux
@@ -259,7 +257,7 @@ jobs:
   windows:
     name: Windows
     needs: version
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || inputs.windows
     uses: ./.github/workflows/windows.yml
     with:
       version: ${{ needs.version.outputs.version }}
@@ -277,9 +275,9 @@ jobs:
       GH_REPO: ${{ github.repository }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: transcribr-*
           path: installers
