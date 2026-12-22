@@ -928,7 +928,10 @@ fn read_music_learned(
         measure.note_marks = ranges
             .iter()
             .zip(&per_staff)
-            .map(|(&(_, from), found)| learned::note_marks(found, from, measure.x1))
+            .zip(&measure.heads)
+            .map(|((&(staff, from), found), heads)| {
+                learned::note_marks(staff, found, heads, from, measure.x1)
+            })
             .collect();
         measure.repeats = vec![0; count];
     }

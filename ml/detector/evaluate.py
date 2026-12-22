@@ -1,12 +1,15 @@
 """Decoding the detector's output into boxes, and scoring them against the
 truth."""
 
+import random
+
 import numpy as np
 import torch
 import torch.nn.functional as F
 
-from .data import STRIDE, Page, scaled
+from .data import STAFF_SPACE, STRIDE, Page, scaled
 from .model import Detector
+from .synth import add_marks
 
 
 def decode(heat: torch.Tensor, reg: torch.Tensor, threshold: float = 0.3) -> np.ndarray:
@@ -60,11 +63,16 @@ def match(pred: np.ndarray, truth: np.ndarray, classes: int) -> np.ndarray:
     return counts
 
 
-def evaluate(model: Detector, pages: list[Page], classes: int, device) -> np.ndarray:
+def evaluate(model: Detector, pages: list[Page], names: list[str], device, drawn: bool = False) -> np.ndarray:
+    """The counts of [match] over `pages`; with `drawn`, with the marks
+    `synth.py` draws on them, the same ones each time."""
+    classes = len(names)
     model.eval()
     counts = np.zeros((classes, 3), np.int64)
-    for page in pages:
+    for i, page in enumerate(pages):
         img, boxes = scaled(page)
+        if drawn:
+            img, boxes = add_marks(img, boxes, names, STAFF_SPACE, random.Random(i), 20)
         pred = predict(model, np.asarray(img), device)
         counts += match(pred, boxes, classes)
     model.train()

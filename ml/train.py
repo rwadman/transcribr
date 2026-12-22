@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from detector.data import Crops, collate, load
+from detector.data import RARE, Crops, collate, load
 from detector.evaluate import evaluate, report
 from detector.model import Detector, focal_loss, reg_loss
 
@@ -51,9 +51,16 @@ def main() -> None:
     val = load(dataset / "val.jsonl", args.corpus)
     random.Random(0).shuffle(val)
     # Half clean and half degraded, as the eval's images are.
-    val = [p for p in val if p.degraded][: args.eval_pages // 2] + [
-        p for p in val if not p.degraded
-    ][: args.eval_pages // 2]
+    half = args.eval_pages // 2
+    kinds = [[p for p in val if p.degraded], [p for p in val if not p.degraded]]
+    val = [p for kind in kinds for p in kind[:half]]
+    # Some more with the marks there are few of.
+    rare = [i for i, n in enumerate(names) if n in RARE]
+    val += [
+        p
+        for kind in kinds
+        for p in [p for p in kind[half:] if np.isin(p.boxes[:, 0], rare).any()][: half // 2]
+    ]
     print(f"{len(train)} training pages, {len(val)} validation pages, {len(names)} classes")
 
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
@@ -70,7 +77,7 @@ def main() -> None:
         step, best = ck["step"], ck.get("best", -1.0)
 
     loader = torch.utils.data.DataLoader(
-        Crops(train, len(names), args.size, args.crops),
+        Crops(train, names, args.size, args.crops),
         batch_size=args.pages,
         shuffle=True,
         num_workers=args.workers,
@@ -105,8 +112,12 @@ def main() -> None:
                     flush=True,
                 )
             if step % args.eval_every == 0 or step == args.steps:
-                counts = evaluate(model, val, len(names), device)
-                table, mean = report(counts, names)
+                table, mean = report(evaluate(model, val, names, device), names)
+                # Most of the rare marks aren't in the validation pages at
+                # all; how those drawn on them do is only a hint.
+                counts = evaluate(model, val[: args.eval_pages // 3], names, device, drawn=True)
+                counts[[i for i in range(len(names)) if i not in rare]] = 0
+                table += f"\ndrawn on them:\n{report(counts, names)[0]}"
                 print(f"\nstep {step}: mean F1 {100 * mean:.1f}\n{table}\n", flush=True)
                 ck = {"model": model.state_dict(), "opt": opt.state_dict(), "step": step,
                       "best": max(best, mean), "classes": names}

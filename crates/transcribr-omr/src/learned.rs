@@ -376,10 +376,17 @@ pub fn with_tuplet_marks(
     marks
 }
 
-/// The articulations and fermatas among `found` (one staff's symbols)
-/// between columns `x0` and `x1`.
-pub fn note_marks(found: &[&Found], x0: u32, x1: u32) -> Vec<PrintedMark> {
-    found
+/// The marks among `found` (one staff's symbols) at the notes and rests
+/// between columns `x0` and `x1`, whose noteheads are `heads`.
+pub fn note_marks(
+    staff: &Staff,
+    found: &[&Found],
+    heads: &[Head],
+    x0: u32,
+    x1: u32,
+) -> Vec<PrintedMark> {
+    let sp = staff.staff_space;
+    let mut marks: Vec<PrintedMark> = found
         .iter()
         .filter(|f| f.x() >= x0 as f64 && f.x() <= x1 as f64)
         .filter_map(|f| {
@@ -389,6 +396,16 @@ pub fn note_marks(found: &[&Found], x0: u32, x1: u32) -> Vec<PrintedMark> {
                 "accent" => Mark::Accent,
                 "marcato" => Mark::Marcato,
                 "fermata" => Mark::Fermata,
+                "trill" if has_line(f, found, sp) => Mark::TrillLine,
+                "trill" => Mark::Trill,
+                "shortTrill" => Mark::ShortTrill,
+                "mordent" => Mark::Mordent,
+                "turn" => Mark::Turn,
+                "invertedTurn" => Mark::InvertedTurn,
+                "stopped" => Mark::Stopped,
+                "open" => Mark::Open,
+                "breath" => Mark::Breath,
+                "caesura" => Mark::Caesura,
                 _ => return None,
             };
             Some(PrintedMark {
@@ -397,7 +414,131 @@ pub fn note_marks(found: &[&Found], x0: u32, x1: u32) -> Vec<PrintedMark> {
                 y: f.y(),
             })
         })
-        .collect()
+        .collect();
+    marks.extend(slides(found, heads, sp));
+    marks
+}
+
+/// Whether a wavy line runs on from `trill`.
+fn has_line(trill: &Found, found: &[&Found], sp: f64) -> bool {
+    found.iter().filter(|f| f.class == "trillLine").any(|line| {
+        // The ends of a long line are found less exactly.
+        let loose = sp + 0.1 * (line.x1 - line.x0);
+        (line.x0 - trill.x1).abs() < loose
+            && line.y1 > trill.y0 - 0.5 * sp
+            && line.y0 < trill.y1 + 0.5 * sp
+    })
+}
+
+/// The side of a note a slide is drawn at, or on to the next note.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Before,
+    After,
+    On,
+}
+
+/// The falls, doits, scoops, plops and glissandos among `found`, each at
+/// the one of `heads` it is drawn from or to. Those of notes in another
+/// measure are left for it.
+fn slides(found: &[&Found], heads: &[Head], sp: f64) -> Vec<PrintedMark> {
+    let half = 0.6 * sp;
+    // Where a head starts, its accidental included.
+    let start = |h: &Head| {
+        found
+            .iter()
+            .filter(|f| f.class.starts_with("accidental") && f.y0 < h.y && h.y < f.y1)
+            .filter(|f| (-0.3 * sp..1.0 * sp).contains(&(h.x - half - f.x1)))
+            .map(|f| f.x0)
+            .fold(h.x - half, f64::min)
+    };
+    // The head closest to an end of the line: `gap` is how far the line
+    // is beside it, `end` the height of that end.
+    let nearest = |f: &Found, end: Option<f64>, gap: &dyn Fn(&Head) -> f64| {
+        heads
+            .iter()
+            .enumerate()
+            .filter_map(|(i, h)| {
+                let beside = gap(h);
+                // A glyph's end at the note can be anywhere along it.
+                let beyond = (f.y0 - h.y).max(h.y - f.y1).max(0.0);
+                let off = end.map_or(beyond, |end| (h.y - end).abs());
+                ((-0.6 * sp..2.0 * sp).contains(&beside) && beyond < 1.3 * sp)
+                    .then_some((i, beside.abs() + 0.5 * off))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    };
+    let mut lines: Vec<&&Found> = found
+        .iter()
+        .filter(|f| f.class.starts_with("slide") || f.class.starts_with("glissando"))
+        .collect();
+    lines.sort_by(|a, b| b.score.total_cmp(&a.score));
+    // One at each side of a head: the surest, should the detector see two
+    // kinds of line in one.
+    let mut taken: Vec<(usize, Side)> = Vec::new();
+    let mut out = Vec::new();
+    for f in lines {
+        let after = |end| nearest(f, end, &|h: &Head| f.x0 - (h.x + half));
+        let before = |end| nearest(f, end, &|h: &Head| start(h) - f.x1);
+        let (up, wavy) = match f.class.as_str() {
+            "glissando" | "glissandoWavy" => {
+                let mark = match f.class.as_str() {
+                    "glissando" => Mark::Glissando,
+                    _ => Mark::GlissandoWavy,
+                };
+                if let Some((i, _)) = after(None) {
+                    push_slide(&mut out, &mut taken, heads, i, Side::On, mark);
+                }
+                continue;
+            }
+            "slideUp" => (true, false),
+            "slideUpWavy" => (true, true),
+            "slideDown" => (false, false),
+            "slideDownWavy" => (false, true),
+            _ => continue,
+        };
+        let (left, right) = if up { (f.y1, f.y0) } else { (f.y0, f.y1) };
+        let (i, side) = match (after(Some(left)), before(Some(right))) {
+            (Some((_, a)), Some((i, b))) if b < a => (i, Side::Before),
+            (Some((i, _)), _) => (i, Side::After),
+            (None, Some((i, _))) => (i, Side::Before),
+            (None, None) => continue,
+        };
+        let mark = match (side == Side::Before, up, wavy) {
+            (false, false, false) => Mark::Fall,
+            (false, false, true) => Mark::FallWavy,
+            (false, true, false) => Mark::Doit,
+            (false, true, true) => Mark::DoitWavy,
+            (true, true, false) => Mark::Scoop,
+            (true, true, true) => Mark::ScoopWavy,
+            (true, false, false) => Mark::Plop,
+            (true, false, true) => Mark::PlopWavy,
+        };
+        push_slide(&mut out, &mut taken, heads, i, side, mark);
+    }
+    out
+}
+
+/// Adds `mark` at head `i`, unless something surer is drawn at that side
+/// of it: a line on to the next note is also one after it.
+fn push_slide(
+    out: &mut Vec<PrintedMark>,
+    taken: &mut Vec<(usize, Side)>,
+    heads: &[Head],
+    i: usize,
+    side: Side,
+    mark: Mark,
+) {
+    let same = |s: Side| s == side || (s != Side::Before && side != Side::Before);
+    if taken.iter().any(|&(j, s)| j == i && same(s)) {
+        return;
+    }
+    taken.push((i, side));
+    out.push(PrintedMark {
+        mark,
+        x: heads[i].x,
+        y: heads[i].y,
+    });
 }
 
 /// The rests among `found` (one staff's symbols) between columns `x0`
@@ -562,6 +703,80 @@ mod tests {
         let refs: Vec<&Found> = all.iter().collect();
         let marks = with_tuplet_marks(vec![(201.0, 81.0, 3)], &staff, &refs, 0, 300);
         assert_eq!(marks, [(100.0, 80.0, 5), (201.0, 81.0, 3)]);
+    }
+
+    /// The marks read among `more`, at black heads at 100 and 200 on the
+    /// middle line, as mark and place.
+    fn marks_with(more: &[Found]) -> Vec<(Mark, f64)> {
+        let page = GrayImage::from_pixel(400, 300, image::Luma([255]));
+        let staff = staff();
+        let mut all = vec![
+            found("noteheadBlack", 100.0, 120.0, 12.0, 10.0),
+            found("noteheadBlack", 200.0, 120.0, 12.0, 10.0),
+        ];
+        all.extend_from_slice(more);
+        let refs: Vec<&Found> = all.iter().collect();
+        let heads = heads(&page, &staff, &refs, 50, 300);
+        note_marks(&staff, &refs, &heads, 50, 300)
+            .iter()
+            .map(|m| (m.mark, m.x))
+            .collect()
+    }
+
+    #[test]
+    fn a_trill_has_a_line_if_one_runs_on_from_it() {
+        assert_eq!(
+            marks_with(&[
+                found("trill", 100.0, 80.0, 16.0, 12.0),
+                found("trillLine", 140.0, 82.0, 60.0, 5.0),
+                found("trill", 200.0, 80.0, 16.0, 12.0),
+                found("breath", 230.0, 95.0, 5.0, 8.0),
+            ]),
+            [
+                (Mark::TrillLine, 100.0),
+                (Mark::Trill, 200.0),
+                (Mark::Breath, 230.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_slide_is_named_by_its_direction_and_side() {
+        for (class, x, y, mark, at) in [
+            ("slideDown", 115.0, 126.0, Mark::Fall, 100.0),
+            ("slideUp", 115.0, 114.0, Mark::Doit, 100.0),
+            ("slideUpWavy", 185.0, 126.0, Mark::ScoopWavy, 200.0),
+            ("slideDown", 185.0, 114.0, Mark::Plop, 200.0),
+        ] {
+            let slide = found(class, x, y, 14.0, 12.0);
+            assert_eq!(marks_with(&[slide]), [(mark, at)]);
+        }
+        // Nothing beside it.
+        assert_eq!(
+            marks_with(&[found("slideUp", 150.0, 120.0, 14.0, 12.0)]),
+            []
+        );
+    }
+
+    #[test]
+    fn a_scoop_can_be_before_the_accidental() {
+        assert_eq!(
+            marks_with(&[
+                found("accidentalSharp", 186.0, 120.0, 10.0, 28.0),
+                found("slideUp", 171.0, 126.0, 14.0, 12.0),
+            ]),
+            [(Mark::Scoop, 200.0)]
+        );
+    }
+
+    #[test]
+    fn of_two_lines_after_a_note_the_surer_counts() {
+        let mut wavy = found("glissandoWavy", 150.0, 122.0, 80.0, 10.0);
+        wavy.score = 0.5;
+        assert_eq!(
+            marks_with(&[wavy, found("glissando", 150.0, 122.0, 80.0, 8.0)]),
+            [(Mark::Glissando, 100.0)]
+        );
     }
 
     #[test]
