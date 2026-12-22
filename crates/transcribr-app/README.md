@@ -38,6 +38,14 @@ checked) and its blue outline what it has to do with the selected bar:
 solid if it plays the same, dashed if it looks similar. The legend over
 the page names the ones there are.
 
+When checking the notes, the score as read can be shown over the scan
+(`ui/rendering.ts`): the slider over the page goes from one to the other, with
+both in the middle, where what doesn't match shows as red or black on its own;
+R switches between them. Each bar is drawn by itself, by Verovio, exactly as
+wide and high as on the scan, so barlines and staff lines coincide, and the
+notes nearly do: within the bar they are spaced as Verovio does it. Changes
+show at once.
+
 A bar's chord symbols, dynamics, hairpins, tempo and rehearsal marks and
 other text are under its readings when checking the notes, drawn at their
 beats. Click a beat, then what goes there; click its button again (or press

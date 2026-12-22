@@ -54,7 +54,15 @@
           <ol id="part-list"></ol>
         </aside>
         <div class="sheet">
-          <div class="legend" id="legend" aria-label="What the highlights mean"></div>
+          <div class="sheet-bar">
+            <div class="legend" id="legend" aria-label="What the highlights mean"></div>
+            <div class="blend" id="blend" title="Compare the scan with the score as read: slide between them, or press R to switch">
+              <button id="blend-scan" class="link">Scan</button>
+              <input type="range" id="blend-amount" min="0" max="100" value="0" aria-label="From the scan to the rendered score" />
+              <button id="blend-rendered" class="link">Rendered</button>
+              <kbd>R</kbd>
+            </div>
+          </div>
           <div class="pages" id="pages"></div>
         </div>
         <aside class="panel" id="panel">

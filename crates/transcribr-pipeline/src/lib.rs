@@ -364,6 +364,35 @@ pub fn reading_musicxml(
     Some(snippet(session, part, measure, reading).0)
 }
 
+/// A measure to draw where it is on its page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacedSnippet {
+    pub snippet: Snippet,
+    /// How many bars its rest is, if more than one: the snippet has it as
+    /// a single bar.
+    pub bars: u32,
+    /// Whether its clef, key and time belong at its start on the page:
+    /// the snippet always states them.
+    pub clef: bool,
+    pub key: bool,
+    pub time: bool,
+}
+
+/// One measure of `part` as the score has it now, for drawing it over
+/// its place on the page. `None` if there is no such measure.
+pub fn placed_musicxml(session: &Session, part: usize, measure: usize) -> Option<PlacedSnippet> {
+    let source = session.parts.get(part)?;
+    let m = source.measures.get(measure)?;
+    let line_start = measure == 0 || m.new_system;
+    Some(PlacedSnippet {
+        snippet: snippet(session, part, measure, source.reading(measure)).0,
+        bars: m.count.max(1),
+        clef: line_start || m.attributes.clef.is_some(),
+        key: line_start || m.attributes.key.is_some(),
+        time: m.attributes.time.is_some(),
+    })
+}
+
 /// [`reading_musicxml`] for a reading written by hand, which isn't in
 /// the session yet: an error if it doesn't fit the measure or can't be
 /// written.
@@ -831,6 +860,37 @@ mod tests {
         let xml = reading_musicxml(&session, 0, 3, 0).unwrap().musicxml;
         assert!(xml.contains("<beats>3</beats>"), "{xml}");
         assert!(xml.contains("<fifths>-2</fifths>"), "{xml}");
+    }
+
+    #[test]
+    fn a_placed_measure_shows_what_the_page_does() {
+        let mut session = Session::from_pages(&[page()]);
+        let shown = |session: &Session, m| {
+            let p = placed_musicxml(session, 0, m).unwrap();
+            (p.clef, p.key, p.time)
+        };
+        assert_eq!(shown(&session, 0), (true, true, true));
+        assert_eq!(shown(&session, 1), (false, false, false));
+        // The second line, in a new time.
+        assert_eq!(shown(&session, 2), (true, true, true));
+        assert_eq!(shown(&session, 3), (false, false, false));
+        assert!(placed_musicxml(&session, 0, 9).is_none());
+
+        // It is the reading chosen, or that of the measure it follows.
+        let last = session.parts[0].measures[1].readings.len() - 1;
+        session.choose(0, 1, last).unwrap();
+        let placed = placed_musicxml(&session, 0, 1).unwrap();
+        assert_eq!(Some(placed.snippet), reading_musicxml(&session, 0, 1, last));
+        session.link(0, 1, 0).unwrap();
+        let placed = placed_musicxml(&session, 0, 1).unwrap().snippet;
+        assert!(placed.musicxml.contains("<pitch>"));
+        session.unlink(0, 1).unwrap();
+
+        // A multi-bar rest is one bar, with its count.
+        session.parts[0].measures[3].count = 5;
+        let placed = placed_musicxml(&session, 0, 3).unwrap();
+        assert_eq!((placed.bars, placed.snippet.measure), (5, 1));
+        assert_eq!(placed.snippet.musicxml.matches("<measure ").count(), 1);
     }
 
     #[test]

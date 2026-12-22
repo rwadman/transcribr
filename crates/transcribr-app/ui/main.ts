@@ -15,7 +15,8 @@ import {
   placeValue, chordParts, CHORDS, chordText } from "./markings.js";
 import { el } from "./dom.js";
 import { closeMenu, Menu, openMenu } from "./menu.js";
-import { renderSnippet, Snippet } from "./notation.js";
+import { PlacedBox, PlacedSnippet, renderSnippet, Snippet } from "./notation.js";
+import { drawPages } from "./rendering.js";
 import { face, hairpin, movable, strip, chordFace } from "./strip.js";
 import {
   Clef,
@@ -97,6 +98,8 @@ interface Measure {
   location: { page: number; bounds: Bounds } | null;
   attributes: { clef: Clef | null; key?: number | null };
   length: Fraction;
+  /// The first of a line.
+  new_system: boolean;
   count: number;
   flags: string[];
   readings: Reading[];
@@ -229,6 +232,9 @@ let lookalikesOfCurrent: number[] = [];
 /// ("followers").
 let picking: "source" | "followers" | null = null;
 
+/// How far the page is from the scan (0) to the score as read (1).
+let blend = 0;
+
 /// Changes made to the open score, and how many of them are saved.
 let changes = 0;
 let savedChanges = 0;
@@ -284,6 +290,7 @@ function markChanged() {
   // A tie into a bar is drawn with it, so one bar's music shows in the
   // next one's choices too.
   notation.clear();
+  renderScore();
   tellUnsaved();
 }
 
@@ -352,6 +359,7 @@ async function load(opened: Opened) {
   closeEditor();
   instrumentPicked = opened.instrument_picked;
   pageImages.forEach((img) => URL.revokeObjectURL(img.src));
+  staffStarts.clear();
   pageImages = await Promise.all(opened.pages.map((_, i) => loadPage(i)));
   await refreshParts();
   takeOpened(opened);
@@ -645,6 +653,8 @@ const pageElement = (page: number) => $("pages").querySelector<HTMLElement>(`[da
 /// readings for in the notes step.
 function renderOverlay() {
   document.querySelectorAll(".box, .split-guide, .barline-handle, .line-handle").forEach((box) => box.remove());
+  showBlend();
+  renderScore();
   if (step === "bars") {
     renderBarBoxes();
     return;
@@ -669,6 +679,101 @@ function renderOverlay() {
     }),
   );
   updateBoxes();
+}
+
+/// Shows the scan, the score drawn over it, or both. The score is there
+/// once the notes have been read into the bars.
+function showBlend() {
+  $("blend").hidden = step !== "notes";
+  const amount = step === "notes" ? blend : 0;
+  const pages = $("pages");
+  pages.style.setProperty("--scan", String(Math.min(1, 2 * (1 - amount))));
+  pages.style.setProperty("--rendered", String(Math.min(1, 2 * amount)));
+  pages.classList.toggle("only-rendered", amount === 1);
+  $<HTMLInputElement>("blend-amount").value = String(Math.round(100 * blend));
+  $("blend-scan").ariaPressed = String(blend === 0);
+  $("blend-rendered").ariaPressed = String(blend === 1);
+}
+
+function setBlend(amount: number) {
+  const showed = blend > 0;
+  blend = amount;
+  showBlend();
+  // While it shows, changes to the score are what has it drawn again.
+  if (showed !== amount > 0) renderScore();
+}
+
+/// Where a measure's music goes on its page. Its box ends where the next
+/// one on its line starts: with a wide barline, there are some columns
+/// between the two.
+function placeOfMeasure(measures: Measure[], i: number): PlacedBox {
+  const { page, bounds } = measures[i].location!;
+  const box: PlacedBox = { ...bounds, head: null };
+  const staff = box.y1 - box.y0;
+  const next = measures[i + 1];
+  if (next?.location && !next.new_system && next.location.page === page) {
+    const gap = next.location.bounds.x0 - box.x1;
+    if (gap > 0 && gap < staff) box.x1 += gap - 1;
+  }
+  if (i === 0 || measures[i].new_system) {
+    // Room for a clef at least.
+    const start = staffStart(page, bounds);
+    if (box.x0 - start > staff) box.head = start;
+  }
+  return box;
+}
+
+/// Where the staff with a line's first bar starts on the page, by its
+/// staff lines going on to the left of the bar's box.
+function staffStart(page: number, { x0, y0, y1 }: Bounds): number {
+  const id = [page, x0, y0, y1].join();
+  let start = staffStarts.get(id);
+  if (start === undefined) {
+    const space = (y1 - y0) / 4;
+    const { data, width } = pixels(page, 0, x0, y0 - 2, y1 + 3);
+    const dark = (x: number, line: number) =>
+      [0, 1, 2, 3, 4].some((d) => data[4 * ((Math.round(line * space) + d) * width + x)] < 128);
+    start = x0;
+    // Over gaps in the lines narrower than a space.
+    for (let x = x0 - 1; x >= 0 && start - x <= space; x--) {
+      if ([0, 1, 2, 3, 4].filter((line) => dark(x, line)).length >= 4) start = x;
+    }
+    staffStarts.set(id, start);
+  }
+  return start;
+}
+const staffStarts = new Map<string, number>();
+
+let scoreTimer = 0;
+/// Draws the score over the scan, if it shows, or what has changed in it:
+/// once, after all the changes being made.
+function renderScore() {
+  clearTimeout(scoreTimer);
+  scoreTimer = window.setTimeout(() => {
+    if (!doc || step !== "notes" || blend === 0) {
+      drawPages([]);
+      return;
+    }
+    const placed = doc.pages.map(({ width, height }, i) => ({
+      element: pageElement(i),
+      width,
+      height,
+      bars: doc!.session.parts.flatMap((part, p) =>
+        part.measures.flatMap((m, measure) =>
+          m.location?.page === i
+            ? [
+                {
+                  id: `${p}/${measure}`,
+                  box: placeOfMeasure(part.measures, measure),
+                  music: () => invoke<PlacedSnippet>("placed_musicxml", { part: p, measure }),
+                },
+              ]
+            : [],
+        ),
+      ),
+    }));
+    drawPages(placed);
+  });
 }
 
 /// The bars playing the same music as the current one, itself among
@@ -1542,6 +1647,17 @@ function setDrawing(on: boolean) {
 /// How dark a page is on average along each row from `y0` to `y1`,
 /// between columns `x0` and `x1`: 0 to 1.
 function darkness(page: number, x0: number, x1: number, y0: number, y1: number): number[] {
+  const { data, width, height } = pixels(page, x0, x1, y0, y1);
+  return Array.from({ length: height }, (_, y) => {
+    let light = 0;
+    for (let x = 0; x < width; x++) light += data[4 * (y * width + x)];
+    return 1 - light / width / 255;
+  });
+}
+
+/// Part of a page: columns `x0` to `x1` and rows `y0` to `y1`, the ends
+/// left out.
+function pixels(page: number, x0: number, x1: number, y0: number, y1: number): ImageData {
   const [width, height] = [Math.max(1, x1 - x0), Math.max(1, y1 - y0)];
   const canvas = el("canvas", { width, height });
   const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
@@ -1549,12 +1665,7 @@ function darkness(page: number, x0: number, x1: number, y0: number, y1: number):
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, width, height);
   ctx.drawImage(pageImages[page], -x0, -y0);
-  const { data } = ctx.getImageData(0, 0, width, height);
-  return Array.from({ length: height }, (_, y) => {
-    let light = 0;
-    for (let x = 0; x < width; x++) light += data[4 * (y * width + x)];
-    return 1 - light / width / 255;
-  });
+  return ctx.getImageData(0, 0, width, height);
 }
 
 /// `staves` moved up or down, by a staff's height at most, to where the
@@ -2870,6 +2981,9 @@ $("bar-join-prev").addEventListener("click", () => {
   if (currentBar && currentBar[1] > 0) joinBars([currentBar[0], currentBar[1] - 1]);
 });
 $("to-export").addEventListener("click", showExport);
+$("blend-amount").addEventListener("input", () => setBlend(Number($<HTMLInputElement>("blend-amount").value) / 100));
+$("blend-scan").addEventListener("click", () => setBlend(0));
+$("blend-rendered").addEventListener("click", () => setBlend(1));
 $("save").addEventListener("click", save);
 $("save-work").addEventListener("click", saveWork);
 $("instrument").addEventListener("change", setInstrument);
@@ -2971,8 +3085,11 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     return;
   }
-  // Typing in a field isn't a shortcut.
-  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+  // Typing in a field isn't a shortcut. The slider takes only the keys
+  // that move it.
+  const slider = e.target === $("blend-amount");
+  if (slider && /^(Arrow|Page|Home|End)/.test(e.key)) return;
+  if ((e.target instanceof HTMLInputElement && !slider) || e.target instanceof HTMLSelectElement) return;
   if (step === "bars") {
     if (barKey(e)) e.preventDefault();
     return;
@@ -2981,7 +3098,10 @@ document.addEventListener("keydown", (e) => {
     if (editorKey(e)) e.preventDefault();
     return;
   }
-  if (picking && e.key === "Escape") {
+  if (e.key.toLowerCase() === "r") {
+    setBlend(blend === 1 ? 0 : 1);
+    e.preventDefault();
+  } else if (picking && e.key === "Escape") {
     setPicking(null);
     e.preventDefault();
   } else if (/^[sa]$/i.test(e.key) && document.querySelector(`[data-pick="${pickMode(e.key)}"]`)) {

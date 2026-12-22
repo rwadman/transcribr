@@ -325,6 +325,38 @@ fn reading_musicxml(
     })
 }
 
+/// A measure to draw over its place on the page, and which of its clef,
+/// key and time are to be seen there.
+#[derive(Serialize)]
+struct PlacedSnippet {
+    #[serde(flatten)]
+    snippet: Snippet,
+    bars: u32,
+    clef: bool,
+    key: bool,
+    time: bool,
+}
+
+/// One measure as the score has it now, for drawing it over the scan.
+#[tauri::command]
+fn placed_musicxml(
+    state: State<'_, AppState>,
+    part: usize,
+    measure: usize,
+) -> Result<PlacedSnippet, String> {
+    state.with_doc(|doc| {
+        let placed = transcribr_pipeline::placed_musicxml(&doc.session, part, measure)
+            .ok_or_else(|| "no such measure".to_string())?;
+        Ok(PlacedSnippet {
+            snippet: placed.snippet.into(),
+            bars: placed.bars,
+            clef: placed.clef,
+            key: placed.key,
+            time: placed.time,
+        })
+    })
+}
+
 /// Why a reading written by hand can't be taken: what doesn't fit, for
 /// the window to explain, or another error as text.
 #[derive(Serialize)]
@@ -782,6 +814,7 @@ fn main() {
             page_image,
             choose,
             reading_musicxml,
+            placed_musicxml,
             draft_musicxml,
             edit,
             set_structure,

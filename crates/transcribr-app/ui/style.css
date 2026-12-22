@@ -292,15 +292,44 @@ main {
 
 /* What the highlights on the page mean. */
 .legend {
+  flex: 1;
   display: flex;
   flex-wrap: wrap;
   gap: 2px 18px;
-  padding: 7px 24px;
+}
+
+.sheet-bar {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 4px 24px;
   min-height: 32px;
   font-size: 12px;
   color: var(--muted);
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
+}
+
+/* Between the scan and the score drawn over it. */
+.blend {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.blend button {
+  padding: 1px 6px;
+  color: var(--muted);
+}
+
+.blend button[aria-pressed="true"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.blend input {
+  width: 130px;
+  accent-color: var(--accent);
 }
 
 .legend-item {
@@ -342,6 +371,32 @@ main {
   display: block;
   width: 100%;
   height: 100%;
+}
+
+/* The score over the scan: each fades as the slider goes to the other,
+   and in the middle both are there in full. Red over the black of the
+   scan, what doesn't match shows; on its own it's black. */
+.page img {
+  opacity: var(--scan, 1);
+}
+
+.rendering {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: var(--rendered, 0);
+  color: #d0103a;
+  fill: currentColor;
+}
+
+.rendering .definition-scale {
+  color: inherit;
+}
+
+.pages.only-rendered .rendering {
+  color: #000;
 }
 
 .page-number {

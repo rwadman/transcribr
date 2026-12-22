@@ -102,6 +102,14 @@ const SNIPPET = {
 <measure number="3">${half("F", "stop")}${half("G")}</measure></part></score-partwise>`,
 };
 
+// A bar's rest with a text over it, after an opening repeat.
+const REST = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0"><part-list><score-part id="P1"><part-name></part-name></score-part></part-list>
+<part id="P1"><measure number="1">${ATTRIBUTES}
+<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>
+<direction placement="above"><direction-type><words>Solo</words></direction-type></direction>
+<note><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure></part></score-partwise>`;
+
 /// A grayscale PNG, white but for the rows `dark`.
 function png(width, height, dark = []) {
   const crcTable = Array.from({ length: 256 }, (_, n) => {
@@ -149,6 +157,7 @@ addEventListener('unhandledrejection', (e) => __errors.push('rejection: ' + (e.r
 const opened = ${JSON.stringify(opened)};
 const PNG = Uint8Array.from(atob('${PAGE.toString("base64")}'), (c) => c.charCodeAt(0)).buffer;
 const SNIPPET = ${JSON.stringify(SNIPPET)};
+const REST = ${JSON.stringify(REST)};
 const measures = opened.session.parts[0].measures;
 const source = (i) => (measures[i].same_as ?? null) === null ? i : source(measures[i].same_as);
 const shape = (i) => JSON.stringify(measures[i].readings[0].voices.map((v) => v.events.map((e) => e.pitches)));
@@ -246,6 +255,12 @@ window.__TAURI__ = {
           return structure;
         }
         case 'reading_musicxml': return SNIPPET;
+        case 'placed_musicxml': {
+          // Bar 7 is a rest of four bars, and bar 8 can't be drawn.
+          if (args.measure === 7) throw 'a bar that fails';
+          const bar = { ...SNIPPET, bars: 1, clef: args.measure % 4 === 0, key: args.measure % 4 === 0, time: args.measure === 0 };
+          return args.measure === 6 ? { ...bar, bars: 4, measure: 1, musicxml: REST } : bar;
+        }
         case 'draft_musicxml': {
           const error = misfit(args.reading);
           if (error) throw error;
@@ -506,6 +521,50 @@ const mouse = (target, type, x, y) =>
     check(text('#same-body').includes('Looks similar'), 'notes: lookalikes offered: ' + text('#same-body'));
     // Bars 1, 3 and 6, and 5, which follows 1.
     check($$('.box.lookalike').length === 4, 'notes: 4 lookalikes highlighted, not ' + $$('.box.lookalike').length);
+
+    // The score over the scan.
+    {
+      const over = () => ['--scan', '--rendered'].map((v) => $('#pages').style.getPropertyValue(v)).join();
+      const bars = () => $$('.rendering > *');
+      check(!$('#blend').hidden && over() === '1,0' && bars().length === 0, 'rendered: the scan alone at first: ' + over());
+      key('r');
+      check(over() === '0,1' && $('#pages').classList.contains('only-rendered'), 'rendered: R shows the score alone: ' + over());
+      await until(() => bars().length === 8, 10000);
+      check(bars().length === 8, 'rendered: 8 bars drawn, not ' + bars().length);
+      check(bars().filter((g) => g.textContent === "Couldn't draw this bar").length === 1, 'rendered: a bar that fails says so');
+      // Each on its bar: the staff's lines from edge to edge, top and bottom.
+      const drawn = bars().filter((g) => g.querySelector('.staff'));
+      const { left, top, width } = $('.page').getBoundingClientRect();
+      const px = width / 1000;
+      const off = drawn.map((g) => {
+        const lines = [...g.lastElementChild.querySelectorAll('.staff > path')].slice(0, 5).map((l) => l.getBoundingClientRect());
+        const [first, last] = [lines[0], lines[4]];
+        const far = (b) => Math.hypot(left + b.x0 * px - first.left, top + b.y0 * px - first.top);
+        const { x0, x1, y0, y1 } = measures.map((m) => m.location.bounds).sort((a, b) => far(a) - far(b))[0];
+        const middle = (r) => (r.top + r.bottom) / 2;
+        return Math.max(...[
+          first.left - left - x0 * px,
+          first.right - left - (x1 + 1) * px,
+          middle(first) - top - y0 * px,
+          middle(last) - top - y1 * px,
+        ].map(Math.abs));
+      });
+      check(drawn.length === 7 && Math.max(...off) < 1.5, 'rendered: bars on the scanned ones, off by ' + off.map((o) => o.toFixed(1)));
+      check(drawn.filter((g) => g.querySelector('.clef use')).length === 2, 'rendered: a clef at the start of each line only');
+      // The page's staff goes on to the left of bar 5, as before an
+      // opening repeat: its clef is there.
+      const [head, bar] = drawn.find((g) => g.childElementCount === 2)?.children ?? [];
+      check(head?.querySelector('.clef use') && !head.querySelector('.note') && bar.querySelector('.note') && !bar.querySelector('.clef use'),
+        'rendered: a clef left of its bar');
+      const rest = drawn.find((g) => g.querySelector('.multiRest'));
+      check(rest?.textContent.includes('Solo') && !rest.querySelector('.mRest'), 'rendered: a multi-bar rest with its text');
+      $('#blend-amount').value = 50;
+      $('#blend-amount').dispatchEvent(new Event('input'));
+      check(over() === '1,1' && !$('#pages').classList.contains('only-rendered'), 'rendered: both in the middle: ' + over());
+      $('#blend-scan').click();
+      check(over() === '1,0', 'rendered: back to the scan');
+    }
+
     const chip = button('#same-body .same-row', '3');
     chip.dispatchEvent(new MouseEvent('mouseenter'));
     check($('.box[data-key="0/2"]').classList.contains('hovered'), 'notes: hovering a chip highlights its bar');
@@ -614,7 +673,7 @@ const mouse = (target, type, x, y) =>
     check(saved() === '[["dynamic","mf","1/4",true]]', 'notes: mf on beat 2, not ' + saved());
     // It stays picked, and another changes it. Nothing moves or goes blank
     // meanwhile, and the button clicked stays.
-    await until(() => $$('#readings .notation svg').length === $$('#readings .notation').length, 60000);
+    await until(() => $$('#readings .notation > svg').length === $$('#readings .notation').length, 60000);
     const ffTool = $('.mark-tool[data-tool="ff"]');
     const spot = ffTool.getBoundingClientRect().y;
     let steady = true;
