@@ -1,7 +1,7 @@
 name: Release
 
 # Builds the desktop app for macOS, Linux and Windows, and installs and
-# starts each build. A tag like v0.2.0 also publishes them as a GitHub
+# starts each build. A tag like v0.1.59 also publishes them as a GitHub
 # release, and a push to main replaces those of the pre-release
 # `main-build`; see "Releasing" in crates/transcribr-app/README.md. To
 # only build, run `gh workflow run release.yml --ref <branch>`: the installers
@@ -48,24 +48,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0  # --build counts the commits
+          fetch-depth: 0  # version.sh counts the commits
 
-      # A version tag has to match the code. Other builds are numbered, and
-      # those of branches have the branch and commit in the artifacts' names.
+      # A version tag has to be the commit's own version. Builds of branches
+      # have the branch and commit in the artifacts' names.
       - name: Work out the version
         id: version
         env:
           BRANCH: ${{ github.head_ref || github.ref_name }}
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            version=$(scripts/version.sh)
-            if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-              echo "::error::the tag is $GITHUB_REF_NAME, but the code is version $version"
-              exit 1
-            fi
-          else
-            version=$(scripts/version.sh --build)
+          version=$(scripts/version.sh)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, but this commit is version $version"
+            exit 1
           fi
           suffix=
           if [ "$GITHUB_EVENT_NAME" != push ]; then

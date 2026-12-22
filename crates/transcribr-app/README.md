@@ -97,22 +97,22 @@ default MuseScore 4 install location.
 
 ## Releasing
 
-The version is in the main `Cargo.toml` and in the app's; `scripts/version.sh`
-prints it and sets both. Choose the first two numbers by hand. Only releases
-have the version written there: in every other build the third number is the
-number of commits, so `0.1.58` is the build of `main`'s 58th commit. The release
-after `0.1.0` is therefore `0.2.0`. `0.1.1` would do for an urgent fix, but
-is older than the builds of `main` before it.
+Every commit on `main` has a version of its own, which `scripts/version.sh`
+prints. The third number is the number of commits, so `0.1.59` is `main`'s 59th
+commit. A release has the same number as the build of `main` it's made from.
 
-To release a version, get the bump into `main`, then tag that commit:
+To release the newest `main`, tag it with its version:
 
 ```bash
-scripts/version.sh 0.2.0            # then commit, and merge into main
-git tag v0.2.0 origin/main && git push origin v0.2.0
+git fetch && git switch --detach origin/main
+git tag "v$(scripts/version.sh)" && git push origin "v$(scripts/version.sh)"
 ```
 
-The "Release" workflow (`.github/workflows/release.yml`) stops if the tag and
-the version differ. It builds the app for macOS, Linux and Windows, installs
+The first two numbers are chosen by hand. To go on to `0.2`, run
+`scripts/version.sh 0.2`, and commit and merge that before releasing.
+
+The "Release" workflow (`.github/workflows/release.yml`) stops if the tag
+isn't the commit's version. It builds the app for macOS, Linux and Windows, installs
 each build and checks that the window opens, and only if all of them pass
 publishes them as a GitHub release. Its notes are `.github/release-notes.md`
 and the pull requests since the last version.
