@@ -6,7 +6,8 @@
 use image::GrayImage;
 use transcribr_input::preprocess::{binarize_sauvola, denoise};
 use transcribr_omr::{
-    detect_staves, fit_staff, given_staff, on_staff, read_given, GivenBar, Staff, StaffLayout,
+    detect_staves, fit_staff, given_staff, middle, on_staff, read_given, GivenBar, Staff,
+    StaffLayout,
 };
 use transcribr_sanitize::{RawSystem, Reread, RereadLine, Structure, SystemBars};
 
@@ -101,7 +102,18 @@ pub fn find_bars(structure: &Structure, line: usize, page: &GrayImage) -> Option
         drawn.staves.iter().map(fit).collect::<Option<_>>()?
     };
     let beside = own.iter().any(overlaps);
-    let mut staves: Vec<StaffLayout> = own.into_iter().map(|s| on_staff(&ink, s)).collect();
+    // As long as it was drawn, or as the lines on the page mostly are.
+    let (mut starts, mut ends): (Vec<u32>, Vec<u32>) = others
+        .iter()
+        .filter(|l| !l.bars.is_empty())
+        .map(|l| columns(l, page.width()))
+        .unzip();
+    let usual = (
+        middle(&mut starts).map_or(x0, |x| x.min(x0)),
+        middle(&mut ends).map_or(x1, |x| x.max(x1)),
+    );
+    let on_staff = |s| on_staff(&ink, s, usual);
+    let mut staves: Vec<StaffLayout> = own.into_iter().map(on_staff).collect();
     if beside {
         // Another line is beside it (a coda set apart): the staff found
         // may be that one's, or run on into it.
