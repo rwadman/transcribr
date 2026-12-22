@@ -1,0 +1,268 @@
+name: Release
+
+# Builds the desktop app for macOS, Linux and Windows, and installs and
+# starts each build. A tag like v0.2.0 also publishes them as a GitHub
+# release; see "Releasing" in crates/transcribr-app/README.md. To only
+# build, run `gh workflow run release.yml --ref <branch>`: the installers
+# are the run's artifacts.
+#
+# Pull requests that change the packaging build macOS and Linux here, and
+# Windows in windows.yml.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v[0-9]*"]
+    # On main, for the build cache: tags and pull requests can only reuse main's.
+    branches: [main]
+    paths:
+      - .github/workflows/release.yml
+      - Cargo.lock
+      - crates/transcribr-app/Cargo.lock
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - scripts/version.sh
+      - crates/transcribr-app/tauri.conf.json
+      - crates/transcribr-app/build.rs
+      - crates/transcribr-app/tauri.model.json
+      - crates/transcribr-app/models/*.toml
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TAURI_CLI_VERSION: 2.12.3
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the versions agree, with the tag too if there is one
+        run: |
+          version=$(scripts/version.sh)
+          echo "version $version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, but the code is version $version"
+            exit 1
+          fi
+
+  macos:
+    name: macOS (Apple silicon)
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/transcribr-app -> ../../target
+          cache-on-failure: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: crates/transcribr-app/package-lock.json
+
+      - name: Fetch the models
+        run: scripts/fetch-models.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Build the disk image
+        working-directory: crates/transcribr-app
+        run: |
+          npm ci
+          npx --yes "@tauri-apps/cli@$TAURI_CLI_VERSION" build --bundles dmg --config tauri.model.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transcribr-macos-arm64
+          path: target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+      - name: Install the app and start it
+        run: |
+          hdiutil attach target/release/bundle/dmg/*.dmg -nobrowse -mountpoint /tmp/dmg
+          ditto /tmp/dmg/transcribr.app /Applications/transcribr.app
+          hdiutil detach /tmp/dmg
+          app=/Applications/transcribr.app
+          codesign --verify --deep --strict --verbose=2 "$app"
+          test -s "$app/Contents/Resources/detector.onnx"
+          test -s "$app/Contents/Resources/text.onnx"
+          if otool -L "$app/Contents/MacOS/transcribr-app" | tail -n +2 | grep -vE '^\s+(/System/|/usr/lib/)'; then
+            echo "::error::the app uses libraries macOS doesn't have"; exit 1
+          fi
+          open "$app"
+          cat > window.swift <<'SWIFT'
+          import CoreGraphics
+          import Foundation
+          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
+          let ours = windows.filter {
+              $0["kCGWindowOwnerName"] as? String == "transcribr" && $0["kCGWindowLayer"] as? Int == 0
+          }
+          print(ours)
+          exit(ours.isEmpty ? 1 : 0)
+          SWIFT
+          swiftc window.swift -o window
+          for _ in $(seq 30); do ./window && break; sleep 1; done
+          ./window
+          sleep 5  # time for the page to load
+          pgrep -x transcribr-app
+          screencapture -x window.png || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-screenshot-macos
+          path: window.png
+          if-no-files-found: ignore
+
+  linux:
+    name: Linux (x64)
+    needs: version
+    # The oldest Ubuntu that ONNX Runtime's prebuilt library links on.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/transcribr-app -> ../../target
+          cache-on-failure: true
+
+      - name: Install the webview's libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: crates/transcribr-app/package-lock.json
+
+      - name: Fetch the models
+        run: scripts/fetch-models.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Build the packages
+        working-directory: crates/transcribr-app
+        run: |
+          npm ci
+          npx --yes "@tauri-apps/cli@$TAURI_CLI_VERSION" build --bundles deb,rpm --config tauri.model.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transcribr-linux-x64
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/rpm/*.rpm
+          if-no-files-found: error
+
+      # In clean containers: the runner has the libraries it was built with.
+      - name: Install the packages and start the app
+        run: |
+          mkdir packages
+          cp target/release/bundle/deb/*.deb target/release/bundle/rpm/*.rpm packages/
+          cat > packages/check.sh <<'EOS'
+          set -eu
+          folder=$(dirname "$(find /usr/lib -name detector.onnx)")
+          test -s "$folder/detector.onnx"
+          test -s "$folder/text.onnx"
+          if ldd /usr/bin/transcribr-app | grep 'not found'; then exit 1; fi
+          export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1  # containers have no user namespaces
+          export DISPLAY=:9
+          Xvfb :9 -screen 0 1440x920x24 &
+          sleep 2
+          transcribr-app & app=$!
+          timeout 60 sh -c 'until xdotool search --onlyvisible --name "^transcribr$"; do sleep 1; done'
+          sleep 10  # time for the page to load
+          kill -0 $app
+          import -window root "/packages/window-$1.png"
+          EOS
+          docker run --rm -v "$PWD/packages:/packages" ubuntu:24.04 sh -euc '
+            apt-get update -qq
+            apt-get install -y -qq /packages/*.deb xvfb xdotool imagemagick > /dev/null
+            sh /packages/check.sh ubuntu' > ubuntu.log 2>&1 & ubuntu=$!
+          docker run --rm -v "$PWD/packages:/packages" debian:13 sh -euc '
+            apt-get update -qq
+            apt-get install -y -qq /packages/*.deb xvfb xdotool imagemagick > /dev/null
+            sh /packages/check.sh debian' > debian.log 2>&1 & debian=$!
+          docker run --rm -v "$PWD/packages:/packages" fedora:latest sh -euc '
+            dnf install -y -q /packages/*.rpm xorg-x11-server-Xvfb xdotool ImageMagick > /dev/null
+            sh /packages/check.sh fedora' > fedora.log 2>&1 & fedora=$!
+          failed=
+          wait $ubuntu || failed="$failed ubuntu"
+          wait $debian || failed="$failed debian"
+          wait $fedora || failed="$failed fedora"
+          tail -n 40 ubuntu.log debian.log fedora.log
+          if [ -n "$failed" ]; then echo "::error::failed on:$failed"; exit 1; fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-screenshot-linux
+          path: packages/window-*.png
+          if-no-files-found: ignore
+
+  windows:
+    name: Windows
+    needs: version
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/windows.yml
+
+  publish:
+    name: publish
+    needs: [macos, linux, windows]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: transcribr-*
+          path: installers
+          merge-multiple: true
+
+      # The files are named without the version, so that
+      # releases/latest/download/<name> always gets the newest.
+      - name: Publish the release
+        run: |
+          cd installers
+          find . -type f
+          one() { test "$(find . -name "$1" | wc -l)" = 1; find . -name "$1" -exec mv {} "$2" \; ; }
+          mkdir ../assets
+          one '*.dmg' ../assets/transcribr-macos-arm64.dmg
+          one '*.deb' ../assets/transcribr-linux-x64.deb
+          one '*.rpm' ../assets/transcribr-linux-x64.rpm
+          one '*-setup.exe' ../assets/transcribr-windows-x64-setup.exe
+          cd ..
+          # What changed since the last version (the models have releases too).
+          previous=$(gh release list --exclude-drafts --limit 100 --json tagName \
+            -q '[.[].tagName | select(test("^v[0-9]"))][0] // ""')
+          changes=()
+          if [ -n "$previous" ]; then changes=(--generate-notes --notes-start-tag "$previous"); fi
+          gh release create "$GITHUB_REF_NAME" assets/* --verify-tag --latest \
+            --title "transcribr ${GITHUB_REF_NAME#v}" \
+            --notes-file .github/release-notes.md ${changes[@]+"${changes[@]}"}

@@ -88,20 +88,33 @@ the app in `TRANSCRIBR_APP`, next to the `transcribr` binary, on the
 MuseScore the way `scripts/mscore-smoke-test.sh` does: `MSCORE_BIN`,
 `mscore` on the `PATH`, then the default MuseScore 4 install location.
 
-## Windows
+## Releasing
 
-The "Windows build" workflow (`.github/workflows/windows.yml`) builds an
-installer for 64-bit Windows, installs it on the runner and checks that
-the window opens:
+The version is in the main `Cargo.toml` and in the app's; `scripts/version.sh`
+prints it and sets both. To release a new one, get the bump into `main`, then
+tag that commit:
 
 ```bash
-gh workflow run windows.yml --ref main
-gh run download <run-id> -n transcribr-windows-x64
+scripts/version.sh 0.2.0            # then commit, and merge into main
+git tag v0.2.0 origin/main && git push origin v0.2.0
 ```
 
-The installer isn't signed, so SmartScreen warns when it's started: "More
-info", then "Run anyway". It installs for the current user, and fetches
-WebView2 if Windows lacks it.
+The "Release" workflow (`.github/workflows/release.yml`) stops if the tag and
+the version differ. It builds the app for macOS, Linux and Windows, installs
+each build and checks that the window opens, and only if all of them pass
+publishes them as a GitHub release. Its notes are `.github/release-notes.md`
+and the pull requests since the last version. To build without publishing:
+
+```bash
+gh workflow run release.yml --ref <branch>
+gh run download <run-id> -n transcribr-macos-arm64   # or -linux-x64, -windows-x64
+```
+
+Windows is built by a workflow of its own (`.github/workflows/windows.yml`),
+which the release calls.
+
+The macOS app has only an ad-hoc signature, and the Windows installer none, so
+both systems warn when they're first opened.
 
 ## The models
 
@@ -120,7 +133,7 @@ cargo tauri build --bundles app --config tauri.model.json
 ```
 
 `tauri.model.json` adds `models/detector.onnx` and `models/text.onnx` to the
-bundle; the Windows workflow fetches the models the same way. For the
+bundle; the workflows fetch the models the same way. For the
 command-line tool, point `TRANSCRIBR_DETECTOR` at `models/detector.onnx` and
 `TRANSCRIBR_TEXT` at `models/text.onnx`.
 

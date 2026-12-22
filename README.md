@@ -10,8 +10,8 @@ Input can be PDF, PNG, JPEG, TIFF or BMP.
 
 | System | Processor | Status |
 |---|---|---|
-| macOS | Apple silicon | Used for development |
-| Linux | x86-64 | Built and tested in CI, on Ubuntu |
+| macOS 13.4 and later | Apple silicon | Used for development, with a disk image |
+| Linux | x86-64 | Built and tested in CI, with packages for Ubuntu, Debian and Fedora |
 | Linux | ARM64 | Should work, not tested |
 | Windows 10 and 11 | x86-64 | Built and tested in CI, with an installer |
 | Windows 11 | ARM64 | Should work, not tested |
@@ -21,17 +21,42 @@ prebuilt library for them.
 
 ## Installing
 
-For Windows there is an [installer](#windows) for the app. On macOS and Linux,
-and for the command-line tool, you build transcribr yourself. That takes:
+Download the app from the
+[latest release](https://github.com/rwadman/transcribr/releases/latest):
+
+| System | Download |
+|---|---|
+| macOS 13.4 or later, Apple silicon | [transcribr-macos-arm64.dmg](https://github.com/rwadman/transcribr/releases/latest/download/transcribr-macos-arm64.dmg) |
+| Windows 10 and 11, 64-bit | [transcribr-windows-x64-setup.exe](https://github.com/rwadman/transcribr/releases/latest/download/transcribr-windows-x64-setup.exe) |
+| Ubuntu 24.04 or later, Debian 13 | [transcribr-linux-x64.deb](https://github.com/rwadman/transcribr/releases/latest/download/transcribr-linux-x64.deb) |
+| Fedora | [transcribr-linux-x64.rpm](https://github.com/rwadman/transcribr/releases/latest/download/transcribr-linux-x64.rpm) |
+
+To open scores in MuseScore straight from the app, also install
+[MuseScore 4](https://musescore.org).
+
+- **macOS:** open the disk image and drag transcribr to Applications. It isn't
+  signed by an identified developer, so macOS blocks it the first time. Try to
+  open it once, then go to System Settings → Privacy & Security and choose
+  "Open Anyway".
+- **Windows:** run the installer. It isn't signed, so SmartScreen warns about
+  it: choose "More info", then "Run anyway". The app is installed for the
+  current user only, in `%LOCALAPPDATA%\transcribr`. The installer brings the
+  Visual C++ runtime, and fetches WebView2 if Windows lacks it.
+- **Ubuntu and Debian:** `sudo apt install ./transcribr-linux-x64.deb`, in the
+  folder you downloaded it to.
+- **Fedora:** `sudo dnf install ./transcribr-linux-x64.rpm`
+
+## Building it yourself
+
+The command-line tool, and the app on other systems, you build yourself. That
+takes:
 
 - [Rust](https://rustup.rs) 1.92 or later
 - [Node.js](https://nodejs.org) 20 or later, for the app
 - an internet connection for the first build, which downloads the
   dependencies and ONNX Runtime
 
-The app and the command-line tool can be installed separately. To open scores
-in MuseScore straight from the app, also install
-[MuseScore 4](https://musescore.org).
+The app and the command-line tool can be installed separately.
 
 ### macOS
 
@@ -44,7 +69,7 @@ in MuseScore straight from the app, also install
 2. Get the code and Tauri's build tool:
 
    ```bash
-   git clone git@github.com:rwadman/transcribr.git
+   git clone https://github.com/rwadman/transcribr.git
    cd transcribr
    cargo install tauri-cli --version "^2" --locked
    ```
@@ -91,7 +116,7 @@ in MuseScore straight from the app, also install
 2. Get the code and Tauri's build tool:
 
    ```bash
-   git clone git@github.com:rwadman/transcribr.git
+   git clone https://github.com/rwadman/transcribr.git
    cd transcribr
    cargo install tauri-cli --version "^2" --locked
    ```
@@ -123,33 +148,6 @@ in MuseScore straight from the app, also install
 
 ### Windows
 
-#### The app
-
-1. Download the installer. Open the latest successful run on `main` of the
-   [Windows build](https://github.com/rwadman/transcribr/actions/workflows/windows.yml?query=branch%3Amain+is%3Asuccess)
-   workflow, and get `transcribr-windows-x64` under "Artifacts". You have to be
-   signed in to GitHub. Or use the [GitHub CLI](https://cli.github.com):
-
-   ```powershell
-   gh run list -R rwadman/transcribr --workflow windows.yml --branch main --status success --limit 1
-   gh run download <run-id> -R rwadman/transcribr -n transcribr-windows-x64
-   ```
-
-   GitHub deletes the installers after 90 days. If there is none left, or you
-   want the latest code, start a new build:
-
-   ```powershell
-   gh workflow run windows.yml -R rwadman/transcribr --ref main
-   ```
-
-2. Unzip the download if you got it in the browser, and run the
-   `-setup.exe`. It isn't signed, so SmartScreen warns about it: choose "More
-   info", then "Run anyway".
-
-The app is installed for the current user only, in `%LOCALAPPDATA%\transcribr`.
-The installer brings the Visual C++ runtime, and fetches WebView2 if Windows
-lacks it.
-
 #### The command-line tool
 
 1. Install the
@@ -160,7 +158,7 @@ lacks it.
 2. Get the code and install the tool, in PowerShell:
 
    ```powershell
-   git clone git@github.com:rwadman/transcribr.git
+   git clone https://github.com/rwadman/transcribr.git
    cd transcribr
    cargo install --path crates/transcribr-cli --locked
    ```
@@ -172,7 +170,7 @@ lacks it.
    setx TRANSCRIBR_APP "$env:LOCALAPPDATA\transcribr\transcribr-app.exe"
    ```
 
-#### Building the app yourself
+#### The app
 
 With the tools above and Node.js installed, run this in the `transcribr`
 folder:
@@ -233,7 +231,7 @@ The detector is `detector.onnx` and the text reader `text.onnx`.
 
 - [PLAN.md](PLAN.md): design, testing strategy and milestones
 - [crates/transcribr-app/README.md](crates/transcribr-app/README.md): running
-  and checking the desktop app, and its Windows build
+  and checking the desktop app, and releasing a new version
 - [ml/README.md](ml/README.md): training the symbol detector and the text reader
 
 ## License

@@ -8,6 +8,8 @@ name: Windows build
 
 on:
   workflow_dispatch:
+  # From release.yml, which publishes the installer.
+  workflow_call:
   # On main, for the build cache: pull requests can only reuse main's.
   push:
     branches: [main]
@@ -22,6 +24,9 @@ on:
       - crates/transcribr-app/build.rs
       - crates/transcribr-app/tauri.model.json
       - crates/transcribr-app/models/detector.toml
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -136,5 +141,5 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: window-screenshot
+          name: window-screenshot-windows
           path: window.png
