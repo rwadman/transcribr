@@ -7,10 +7,8 @@ name: Release
 # only build, run `gh workflow run release.yml --ref <branch>`: the installers
 # are the run's artifacts.
 #
-# ci.yml calls this for pull requests that change the packaging (its job
-# `changes` has the list), so that its gate covers these builds. Nothing is
-# published then, and macOS is left out: its runners can take long to get. To
-# build it for a branch, use the command above.
+# ci.yml calls this for pull requests that change the packaging, with the
+# systems to build for (see scripts/ci-jobs.sh). Nothing is published then.
 
 on:
   workflow_dispatch:
@@ -19,6 +17,13 @@ on:
     # Also fills the build cache: tags and pull requests can only reuse main's.
     branches: [main]
   workflow_call:
+    inputs:
+      linux:
+        type: boolean
+      windows:
+        type: boolean
+      macos:
+        type: boolean
 
 permissions:
   contents: read
@@ -73,7 +78,7 @@ jobs:
   macos:
     name: macOS (Apple silicon)
     needs: version
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || inputs.macos
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -156,6 +161,7 @@ jobs:
   linux:
     name: Linux (x64)
     needs: version
+    if: github.event_name != 'pull_request' || inputs.linux
     # The oldest Ubuntu that ONNX Runtime's prebuilt library links on.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -252,6 +258,7 @@ jobs:
   windows:
     name: Windows
     needs: version
+    if: github.event_name != 'pull_request' || inputs.windows
     uses: ./.github/workflows/windows.yml
     with:
       version: ${{ needs.version.outputs.version }}

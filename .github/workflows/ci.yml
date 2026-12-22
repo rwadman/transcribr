@@ -1,16 +1,56 @@
 name: CI
 
+# On main every job runs. A pull request runs those that its files can
+# affect, which scripts/ci-jobs.sh decides.
+
 on:
   push:
     branches: [main]
   pull_request:
 
+# New commits stop a pull request's older run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: what changed
+    runs-on: ubuntu-latest
+    # Named like the jobs: the gate looks them up.
+    outputs:
+      test: ${{ steps.jobs.outputs.test }}
+      app: ${{ steps.jobs.outputs.app }}
+      output-gates: ${{ steps.jobs.outputs.output-gates }}
+      installers: ${{ steps.jobs.outputs.installers }}
+      linux: ${{ steps.jobs.outputs.linux }}
+      windows: ${{ steps.jobs.outputs.windows }}
+      macos: ${{ steps.jobs.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2  # a pull request's merge commit and its parents
+
+      - name: Which jobs are needed
+        id: jobs
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/files"
+            cat "$RUNNER_TEMP/files"
+            scripts/ci-jobs.sh < "$RUNNER_TEMP/files" | tee -a "$GITHUB_OUTPUT"
+          else
+            # release.yml builds the installers on main.
+            printf '%s\n' test=true app=true output-gates=true installers=false \
+              | tee -a "$GITHUB_OUTPUT"
+          fi
+
   test:
     name: fmt, clippy, test
+    needs: changes
+    if: needs.changes.outputs.test == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -33,6 +73,8 @@ jobs:
 
   app:
     name: app (Tauri) build, clippy, test
+    needs: changes
+    if: needs.changes.outputs.app == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -81,6 +123,8 @@ jobs:
 
   output-gates:
     name: MusicXML XSD + MuseScore 4 round trip
+    needs: changes
+    if: needs.changes.outputs.output-gates == 'true'
     runs-on: ubuntu-latest
     env:
       MUSESCORE_VERSION: 4.7.5
@@ -139,43 +183,16 @@ jobs:
           xvfb-run -a cargo run -q -p xtask -- round-trip samples/skeleton.musicxml \
             samples/merged-*.musicxml $(ls samples/sample-*.musicxml | head -20)
 
-  changes:
-    name: what changed
-    runs-on: ubuntu-latest
-    outputs:
-      packaging: ${{ steps.packaging.outputs.changed }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 2  # a pull request's merge commit and its parents
-
-      - name: Does the pull request change the packaging?
-        id: packaging
-        run: |
-          changed=false
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            files=$(git diff --name-only HEAD^1 HEAD -- \
-              .github/workflows/release.yml \
-              .github/workflows/windows.yml \
-              .github/release-notes.md \
-              scripts/fetch-models.sh \
-              scripts/publish.sh \
-              scripts/version.sh \
-              crates/transcribr-app/tauri.conf.json \
-              crates/transcribr-app/build.rs \
-              crates/transcribr-app/tauri.model.json \
-              'crates/transcribr-app/models/*.toml')
-            echo "$files"
-            if [ -n "$files" ]; then changed=true; fi
-          fi
-          echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
-
   # Only for pull requests: release.yml runs by itself on main, and publishes.
   installers:
     name: installers
     needs: changes
-    if: needs.changes.outputs.packaging == 'true'
+    if: needs.changes.outputs.installers == 'true'
     uses: ./.github/workflows/release.yml
+    with:
+      linux: ${{ needs.changes.outputs.linux == 'true' }}
+      windows: ${{ needs.changes.outputs.windows == 'true' }}
+      macos: ${{ needs.changes.outputs.macos == 'true' }}
     # GitHub refuses the call without what release.yml's `publish` job asks
     # for. That job is skipped here, and the others only get to read.
     permissions:
@@ -187,19 +204,18 @@ jobs:
   gate:
     name: CI gate
     if: always()
-    needs: [test, app, output-gates, changes, installers]
+    needs: [changes, test, app, output-gates, installers]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
-      # The installers may be skipped, but only if the packaging is unchanged.
-      - name: Every job passed
+      - name: Every job passed, or wasn't needed
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS"
           jq -e '
-            (.changes.outputs.packaging == "false") as $unchanged
+            .changes.outputs as $needed
             | all(to_entries[];
                 .value.result == "success"
-                or (.key == "installers" and .value.result == "skipped" and $unchanged))
+                or (.value.result == "skipped" and $needed[.key] == "false"))
           ' <<< "$RESULTS"
