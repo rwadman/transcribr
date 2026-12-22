@@ -139,7 +139,9 @@ jobs:
           import Foundation
           let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as! [[String: Any]]
           let ours = windows.filter {
-              $0["kCGWindowOwnerName"] as? String == "transcribr" && $0["kCGWindowLayer"] as? Int == 0
+              let bounds = $0["kCGWindowBounds"] as? [String: Double]
+              return ($0["kCGWindowOwnerName"] as? String ?? "").hasPrefix("transcribr")
+                  && bounds?["Width"] ?? 0 >= 900 && bounds?["Height"] ?? 0 >= 500
           }
           print(ours)
           exit(ours.isEmpty ? 1 : 0)
