@@ -44,7 +44,7 @@ fn glyph_marks(ch: char) -> &'static [Mark] {
 
 /// A fall or the like as a glyph: whether it is wavy. Which it is, is told
 /// by the side of the note it's on and whether it goes up.
-fn slide_glyph(ch: char) -> Option<(bool, bool)> {
+pub fn slide_glyph(ch: char) -> Option<(bool, bool)> {
     // Going up, wavy.
     Some(match ch as u32 {
         0xE5D0 => (true, false),
@@ -64,14 +64,15 @@ fn is_wave(ch: char) -> bool {
 
 /// A line drawn from one place to another, left to right.
 #[derive(Clone, Copy, Debug)]
-struct Stroke {
-    from: Point,
-    to: Point,
-    wavy: bool,
+pub struct Stroke {
+    pub from: Point,
+    pub to: Point,
+    pub wavy: bool,
 }
 
-/// The rows of waves on the page, each as one line, and the glyphs in it.
-fn wavy_lines(page: &VectorPage, sp: f64) -> Vec<Stroke> {
+/// The rows of waves on the page, each as one line. (`sp` is the distance
+/// between staff lines.)
+pub fn wavy_lines(page: &VectorPage, sp: f64) -> Vec<Stroke> {
     let mut waves: Vec<&Glyph> = page.glyphs.iter().filter(|g| is_wave(g.ch)).collect();
     waves.sort_by(|a, b| a.x.total_cmp(&b.x));
     // Each with its number of waves so far.

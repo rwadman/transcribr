@@ -128,6 +128,24 @@ pub const CLASSES: &[&str] = &[
     "tuplet7",
     "tuplet8",
     "tuplet9",
+    "trill",
+    "trillLine",
+    "shortTrill",
+    "mordent",
+    "turn",
+    "invertedTurn",
+    "stopped",
+    "open",
+    "breath",
+    "caesura",
+    // Falls, doits, scoops and plops, by which way they go from left to
+    // right; which it is, the side of the note it's on tells.
+    "slideUp",
+    "slideUpWavy",
+    "slideDown",
+    "slideDownWavy",
+    "glissando",
+    "glissandoWavy",
 ];
 
 /// The class of a SMuFL glyph.
@@ -183,6 +201,15 @@ fn glyph_class(ch: char) -> Option<&'static str> {
         0xE4A2 | 0xE4A3 => "staccato",
         0xE4A4 | 0xE4A5 => "tenuto",
         0xE4AC | 0xE4AD => "marcato",
+        0xE566 => "trill",
+        0xE56C => "shortTrill",
+        0xE56D => "mordent",
+        0xE567 => "turn",
+        0xE568 | 0xE569 => "invertedTurn",
+        0xE5E5 => "stopped",
+        0xE5E7 => "open",
+        0xE4CE..=0xE4D0 | 0xE4D5 => "breath",
+        0xE4D1..=0xE4D4 => "caesura",
         0xE520 => "dynamicP",
         0xE521 => "dynamicM",
         0xE522 => "dynamicF",
@@ -483,6 +510,9 @@ fn examples(root: &Path, dir: &Path) -> Result<Split> {
                 }
             }
         }
+        for (class, b) in lines_at_notes(page, labels.as_ref(), k) {
+            boxes.push((class_id(class), b[0], b[1], b[2], b[3]));
+        }
         let mut said = Vec::new();
         for (c, b) in merge_words(texts) {
             boxes.push((c, b[0], b[1], b[2], b[3]));
@@ -546,6 +576,104 @@ fn examples(root: &Path, dir: &Path) -> Result<Split> {
         });
     }
     Ok((split, out))
+}
+
+/// The class and box (image pixels; `k` from the PDF's) of each line drawn
+/// from or to a note: a trill's, a fall or the like, a glissando. The SVG
+/// `labels` say which of the PDF's lines and curves are those.
+fn lines_at_notes(
+    page: &transcribr_vector::VectorPage,
+    labels: Option<&PageLabels>,
+    k: f64,
+) -> Vec<(&'static str, [f32; 4])> {
+    let boxed = |r: kurbo::Rect, pad: f64| {
+        [r.x0 - pad, r.y0 - pad, r.x1 + pad, r.y1 + pad].map(|v| (v * k) as f32)
+    };
+    let slide = |up: bool, wavy: bool| match (up, wavy) {
+        (true, false) => "slideUp",
+        (true, true) => "slideUpWavy",
+        (false, false) => "slideDown",
+        (false, true) => "slideDownWavy",
+    };
+    let mut out = Vec::new();
+    for g in &page.glyphs {
+        if let (Some((up, wavy)), Some(b)) = (transcribr_vector::slide_glyph(g.ch), g.bounds) {
+            out.push((slide(up, wavy), boxed(b, 0.0)));
+        }
+    }
+
+    // A trill's waves are a glyph of their own.
+    for (class, waves) in [
+        ("trillLine", 0xEAA0..=0xEAA8),
+        ("glissandoWavy", 0xEAAF..=0xEAB5),
+    ] {
+        let glyphs: Vec<_> = page
+            .glyphs
+            .iter()
+            .filter(|g| waves.contains(&(g.ch as u32)))
+            .cloned()
+            .collect();
+        let Some(sp) = glyphs.first().map(|g| g.size / 4.0) else {
+            continue;
+        };
+        let only = transcribr_vector::VectorPage {
+            glyphs,
+            ..Default::default()
+        };
+        for row in transcribr_vector::wavy_lines(&only, sp) {
+            // The ink of the pieces along it.
+            let along = kurbo::Line::new(row.from, row.to);
+            let ink = only
+                .glyphs
+                .iter()
+                .filter(|g| {
+                    let p = kurbo::Point::new(g.x, g.y);
+                    let (d, len) = (along.p1 - along.p0, along.p0.distance(along.p1));
+                    let t = (p - along.p0).dot(d) / (len * len).max(0.01);
+                    (-0.02..1.0).contains(&t) && p.distance(along.p0 + d * t) < 0.3 * sp
+                })
+                .filter_map(|g| g.bounds)
+                .reduce(|a, b| a.union(b));
+            if let Some(ink) = ink {
+                out.push((class, boxed(ink, 0.0)));
+            }
+        }
+    }
+
+    let labelled = |class: &str, b: [f32; 4]| {
+        labels
+            .iter()
+            .flat_map(|l| &l.symbols)
+            .filter(|s| s.class == class)
+            .any(|s| s.bbox.iter().zip(b).all(|(p, q)| (p - q).abs() < 5.0))
+    };
+    let curves = page
+        .fills
+        .iter()
+        .filter(|f| f.stroked && f.curved)
+        .filter_map(|f| {
+            let by_x = |a: &&kurbo::Point, b: &&kurbo::Point| a.x.total_cmp(&b.x);
+            let (from, to) = (f.points.iter().min_by(by_x)?, f.points.iter().max_by(by_x)?);
+            Some((*from, *to, f.bounds, 0.0))
+        });
+    let straight = page
+        .lines
+        .iter()
+        .filter(|l| !l.is_vertical() && !l.is_horizontal())
+        .map(|l| {
+            let (a, b) = (kurbo::Point::new(l.x0, l.y0), kurbo::Point::new(l.x1, l.y1));
+            let (from, to) = if a.x <= b.x { (a, b) } else { (b, a) };
+            (from, to, kurbo::Rect::from_points(a, b), l.width / 2.0)
+        });
+    for (from, to, bounds, pad) in curves.chain(straight) {
+        let b = boxed(bounds, pad);
+        if labelled("ChordLine", b) {
+            out.push((slide(to.y < from.y, false), b));
+        } else if labelled("GlissandoSegment", b) {
+            out.push(("glissando", b));
+        }
+    }
+    out
 }
 
 /// What the text box `b` (image pixels; `k` from PDF points) says, from

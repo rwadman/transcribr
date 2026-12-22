@@ -3387,6 +3387,7 @@ dependencies = [
  "flate2",
  "image",
  "imageproc 0.25.1",
+ "kurbo",
  "lopdf 0.34.0",
  "rayon",
  "regex",

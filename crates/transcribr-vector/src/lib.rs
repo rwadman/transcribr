@@ -9,6 +9,7 @@ mod marks;
 mod read;
 
 pub use extract::{extract, Fill, Glyph, Line, VectorPage, DPI};
+pub use marks::{slide_glyph, wavy_lines, Stroke};
 mod parts;
 
 pub use read::{read_page, StaffLook};

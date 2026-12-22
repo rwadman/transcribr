@@ -13,11 +13,19 @@ import numpy as np
 import torch
 from PIL import Image, ImageFilter
 
+from .synth import add_marks
+
 # Pages are scaled so staff lines are this many pixels apart; at inference
 # the staff finder's staff space sets the same scale.
 STAFF_SPACE = 12.0
 # The model's output is this many times smaller than its input.
 STRIDE = 4
+# The classes there are few of, which more crops are centred on.
+RARE = {
+    "trill", "trillLine", "shortTrill", "mordent", "turn", "invertedTurn", "stopped", "open",
+    "breath", "caesura", "slideUp", "slideUpWavy", "slideDown", "slideDownWavy",
+    "glissando", "glissandoWavy",
+}
 
 
 @dataclass
@@ -97,11 +105,16 @@ def degrade(img: Image.Image, rng: random.Random) -> Image.Image:
     return img
 
 
-def warp(img: Image.Image, boxes: np.ndarray, rng: random.Random, size: int):
+def warp(img: Image.Image, boxes: np.ndarray, rng: random.Random, size: int, rare: np.ndarray | None = None):
     """A `size` square crop, turned a little and seen slightly askew, and
-    the boxes whose centres fall in it."""
+    the boxes whose centres fall in it. A third of the crops are of one of
+    the boxes `rare`, if there are any."""
     # Centre on a symbol most of the time, so crops aren't mostly margin.
-    if len(boxes) and rng.random() < 0.85:
+    if rare is not None and len(rare) and rng.random() < 0.33:
+        b = rare[rng.randrange(len(rare))]
+        cx = (b[1] + b[3]) / 2 + rng.uniform(-size / 3, size / 3)
+        cy = (b[2] + b[4]) / 2 + rng.uniform(-size / 3, size / 3)
+    elif len(boxes) and rng.random() < 0.85:
         b = boxes[rng.randrange(len(boxes))]
         cx = (b[1] + b[3]) / 2 + rng.uniform(-size / 3, size / 3)
         cy = (b[2] + b[4]) / 2 + rng.uniform(-size / 3, size / 3)
@@ -169,10 +182,12 @@ def targets(boxes: np.ndarray, size: int, classes: int):
 
 
 class Crops(torch.utils.data.Dataset):
-    """`per_page` augmented crops from each page."""
+    """`per_page` augmented crops from each page, many of them with marks
+    drawn at their notes that the corpus has few of (`synth.py`)."""
 
-    def __init__(self, pages: list[Page], classes: int, size: int = 384, per_page: int = 8):
-        self.pages, self.classes, self.size, self.per_page = pages, classes, size, per_page
+    def __init__(self, pages: list[Page], names: list[str], size: int = 384, per_page: int = 8):
+        self.pages, self.names, self.size, self.per_page = pages, names, size, per_page
+        self.rare = [i for i, n in enumerate(names) if n in RARE]
 
     def __len__(self) -> int:
         return len(self.pages)
@@ -180,13 +195,17 @@ class Crops(torch.utils.data.Dataset):
     def __getitem__(self, i: int):
         rng = random.Random()
         page = self.pages[i]
-        img, boxes = scaled(page, rng.uniform(0.8, 1.25))
+        factor = rng.uniform(0.8, 1.25)
+        img, boxes = scaled(page, factor)
+        if rng.random() < 0.6:
+            img, boxes = add_marks(img, boxes, self.names, STAFF_SPACE * factor, rng, rng.randint(6, 20))
+        rare = boxes[np.isin(boxes[:, 0], self.rare)]
         out = []
         for _ in range(self.per_page):
-            crop, b = warp(img, boxes, rng, self.size)
+            crop, b = warp(img, boxes, rng, self.size, rare)
             if not page.degraded and rng.random() < 0.8:
                 crop = degrade(crop, rng)
-            heat, reg, mask = targets(b, self.size, self.classes)
+            heat, reg, mask = targets(b, self.size, len(self.names))
             x = np.asarray(crop, np.float32)[None] / 255.0
             out.append((x, heat, reg, mask))
         return tuple(torch.from_numpy(np.stack(t)) for t in zip(*out))
