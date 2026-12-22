@@ -3,12 +3,12 @@ name: Windows build
 # Builds the desktop app's Windows installer (x64), installs it on the
 # runner and starts it. The installer is the run's
 # `transcribr-windows-x64` artifact. Start a build with
-# `gh workflow run windows.yml --ref <branch>`; pull requests run it only
-# when they change how the app is packaged.
+# `gh workflow run windows.yml --ref <branch>`; pull requests run it, through
+# ci.yml and release.yml, only when they change how the app is packaged.
 
 on:
   workflow_dispatch:
-  # From release.yml, for every push to main and every version.
+  # From release.yml.
   workflow_call:
     inputs:
       version:
@@ -17,13 +17,6 @@ on:
       suffix:
         description: Goes after the installer artifact's name
         type: string
-  pull_request:
-    paths:
-      - .github/workflows/windows.yml
-      - crates/transcribr-app/tauri.conf.json
-      - crates/transcribr-app/build.rs
-      - crates/transcribr-app/tauri.model.json
-      - crates/transcribr-app/models/detector.toml
 
 permissions:
   contents: read

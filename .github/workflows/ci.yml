@@ -140,19 +140,67 @@ jobs:
             xvfb-run -a ./scripts/mscore-smoke-test.sh "$f"
           done
 
+  changes:
+    name: what changed
+    runs-on: ubuntu-latest
+    outputs:
+      packaging: ${{ steps.packaging.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2  # a pull request's merge commit and its parents
+
+      - name: Does the pull request change the packaging?
+        id: packaging
+        run: |
+          changed=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            files=$(git diff --name-only HEAD^1 HEAD -- \
+              .github/workflows/release.yml \
+              .github/workflows/windows.yml \
+              .github/release-notes.md \
+              scripts/fetch-models.sh \
+              scripts/publish.sh \
+              scripts/version.sh \
+              crates/transcribr-app/tauri.conf.json \
+              crates/transcribr-app/build.rs \
+              crates/transcribr-app/tauri.model.json \
+              'crates/transcribr-app/models/*.toml')
+            echo "$files"
+            if [ -n "$files" ]; then changed=true; fi
+          fi
+          echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
+
+  # Only for pull requests: release.yml runs by itself on main, and publishes.
+  installers:
+    name: installers
+    needs: changes
+    if: needs.changes.outputs.packaging == 'true'
+    uses: ./.github/workflows/release.yml
+    # GitHub refuses the call without what release.yml's `publish` job asks
+    # for. That job is skipped here, and the others only get to read.
+    permissions:
+      contents: write
+
   # The one check main's ruleset requires. A new job in this file must be
   # added to `needs` to count. `always()` matters: without it a failed job
   # would skip the gate, and GitHub takes a skipped check as passed.
   gate:
     name: CI gate
     if: always()
-    needs: [test, app, output-gates]
+    needs: [test, app, output-gates, changes, installers]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
+      # The installers may be skipped, but only if the packaging is unchanged.
       - name: Every job passed
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS"
-          jq -e 'all(.[]; .result == "success")' <<< "$RESULTS"
+          jq -e '
+            (.changes.outputs.packaging == "false") as $unchanged
+            | all(to_entries[];
+                .value.result == "success"
+                or (.key == "installers" and .value.result == "skipped" and $unchanged))
+          ' <<< "$RESULTS"

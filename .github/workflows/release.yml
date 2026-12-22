@@ -7,8 +7,9 @@ name: Release
 # only build, run `gh workflow run release.yml --ref <branch>`: the installers
 # are the run's artifacts.
 #
-# Pull requests that change the packaging build macOS and Linux here, and
-# Windows in windows.yml.
+# ci.yml calls this for pull requests that change the packaging (its job
+# `changes` has the list), so that its gate covers these builds. Nothing is
+# published then.
 
 on:
   workflow_dispatch:
@@ -16,17 +17,7 @@ on:
     tags: ["v[0-9]*"]
     # Also fills the build cache: tags and pull requests can only reuse main's.
     branches: [main]
-  pull_request:
-    paths:
-      - .github/workflows/release.yml
-      - .github/release-notes.md
-      - scripts/fetch-models.sh
-      - scripts/publish.sh
-      - scripts/version.sh
-      - crates/transcribr-app/tauri.conf.json
-      - crates/transcribr-app/build.rs
-      - crates/transcribr-app/tauri.model.json
-      - crates/transcribr-app/models/*.toml
+  workflow_call:
 
 permissions:
   contents: read
@@ -259,7 +250,6 @@ jobs:
   windows:
     name: Windows
     needs: version
-    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/windows.yml
     with:
       version: ${{ needs.version.outputs.version }}
