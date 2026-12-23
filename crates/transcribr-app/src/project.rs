@@ -18,6 +18,8 @@ pub struct Project {
     current: usize,
     /// Where the score was last saved, if nothing has changed since.
     saved: Option<PathBuf>,
+    /// How many times the score has changed.
+    changes: u64,
     /// The file the work was last saved to or opened from.
     pub file: Option<PathBuf>,
 }
@@ -56,6 +58,8 @@ pub struct Output {
     /// The parts that failed verification and are blank for that reason.
     pub blank: Vec<String>,
     pub warnings: Vec<String>,
+    /// How many times the score had changed, for [`Project::saved_as`].
+    pub changes: u64,
 }
 
 /// Which of `paths` belong together: each PDF is a part, and images are
@@ -197,10 +201,13 @@ impl Project {
     /// The score isn't as it was saved any more.
     pub fn changed(&mut self) {
         self.saved = None;
+        self.changes += 1;
     }
 
-    pub fn saved_as(&mut self, path: PathBuf) {
-        self.saved = Some(path);
+    /// The score was saved at `path` as [`Project::write`] gave it, after
+    /// `changes` changes. It may have changed while it was being saved.
+    pub fn saved_as(&mut self, path: PathBuf, changes: u64) {
+        self.saved = (changes == self.changes).then_some(path);
     }
 
     /// The file the score is saved in as it is now, if it's still there.
@@ -319,6 +326,7 @@ impl Project {
                 musicxml: inputs.remove(0).musicxml,
                 blank,
                 warnings: Vec::new(),
+                changes: self.changes,
             });
         }
         let merged = transcribr_musicxml::merge(&inputs).map_err(|e| e.to_string())?;
@@ -326,6 +334,7 @@ impl Project {
             musicxml: merged.musicxml,
             blank,
             warnings: merged.warnings,
+            changes: self.changes,
         })
     }
 }
@@ -535,9 +544,13 @@ mod tests {
             .file_name()
             .map(|n| PathBuf::from("src").join(n))
             .unwrap();
-        p.saved_as(here.clone());
-        assert_eq!(p.saved(), Some(here));
+        let written = p.write().unwrap().changes;
+        p.saved_as(here.clone(), written);
+        assert_eq!(p.saved(), Some(here.clone()));
         p.changed();
+        assert_eq!(p.saved(), None);
+        // Changed while it was being saved: the file isn't current.
+        p.saved_as(here, written);
         assert_eq!(p.saved(), None);
     }
 }

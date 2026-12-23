@@ -14,8 +14,8 @@ use transcribr_ir::Key;
 
 use crate::session::{Bounds, Flag};
 use crate::{
-    consensus_time, past, RawChord, RawClef, RawEvent, RawMarking, RawMeasure, RawPage, RawStaff,
-    RawStructure, RawSystem,
+    consensus_time, past, time_by_rhythm, RawChord, RawClef, RawEvent, RawMarking, RawMeasure,
+    RawPage, RawStaff, RawStructure, RawSystem,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -116,7 +116,9 @@ impl Structure {
         let all: Vec<&RawSystem> = pages.iter().flat_map(|p| &p.systems).collect();
         let parts = all.iter().map(|s| s.staves.len()).max().unwrap_or(0);
         // As in the session: each part starts in the first key read for
-        // it anywhere, and the piece in 4/4 if no time is read first.
+        // it anywhere, and the piece, if no time is read first, in the one
+        // its rhythm tells, else 4/4.
+        let guessed_time = time_by_rhythm(&all).map(|t| (t.beats(), t.beat_type()));
         let mut keys: Vec<Option<i8>> = (0..parts)
             .map(|part| {
                 all.iter()
@@ -194,11 +196,11 @@ impl Structure {
 
                     let (read, disputed) = consensus_time(&raws);
                     let read = read.map(|t| (t.beats(), t.beat_type()));
-                    if disputed {
+                    if disputed || (first && guessed_time.is_some()) {
                         flag(Flag::DisputedTime);
                     }
                     let bar_time = if first {
-                        Some(read.unwrap_or((4, 4)))
+                        Some(read.or(guessed_time).unwrap_or((4, 4)))
                     } else {
                         read.filter(|&t| Some(t) != time)
                     };
@@ -1445,6 +1447,21 @@ mod tests {
         third.keep_choices(&second);
         assert_eq!(third.parts[0].measures[0].chosen, index);
         assert!(third.parts[0].measures[0].reading().by_hand);
+    }
+
+    #[test]
+    fn a_time_told_by_the_rhythm_is_kept_and_flagged() {
+        let mut pages = page(&[3; 8]);
+        pages[0].systems[0].staves[0].measures[0].time = None;
+        let structure = Structure::of(&pages);
+        let bars = &structure.systems[0].bars;
+        assert_eq!(bars[0].time, Some((3, 4)));
+        assert_eq!(bars[0].flags, vec![Flag::DisputedTime]);
+        assert!(bars[1..].iter().all(|b| b.time.is_none()));
+        // Confirmed as they are, the bars stay as recognized.
+        let time = |s: &Session| s.parts[0].measures[0].attributes.time;
+        assert_eq!(time(&Session::from_pages(&pages)), Some((3, 4)));
+        assert_eq!(time(&session(&structure, &pages)), Some((3, 4)));
     }
 
     #[test]

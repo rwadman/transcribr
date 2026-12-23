@@ -1575,10 +1575,9 @@ function joinBars(key: BarKey | null) {
 /// unless they aren't the same any more.
 async function readInto(structure: Structure) {
   const checked = () => doc!.session.parts.flatMap((p) => p.measures).filter((m) => m.reviewed).length;
-  const markedAt = () =>
-    doc!.session.parts.flatMap((p) => p.measures.filter((m) => m.marked_by_hand).map((m) => JSON.stringify(m.location)));
+  const marked = () => doc!.session.parts.flatMap((p) => p.measures).filter((m) => m.marked_by_hand).length;
   const before = checked();
-  const markedBefore = markedAt();
+  const markedBefore = marked();
   // Changed bars are read from the page again, which takes a moment:
   // nothing can be changed meanwhile.
   $("rereading-title").textContent = "Reading the notes…";
@@ -1591,8 +1590,7 @@ async function readInto(structure: Structure) {
   }
   markChanged();
   const lost = before - checked();
-  const markedNow = markedAt();
-  const unmarked = markedBefore.filter((at) => !markedNow.includes(at)).length;
+  const unmarked = markedBefore - marked();
   const messages: string[] = [];
   if (lost > 0) {
     messages.push(`${lost} bar${lost === 1 ? "" : "s"} you'd checked changed with this: check ${lost === 1 ? "it" : "them"} again.`);

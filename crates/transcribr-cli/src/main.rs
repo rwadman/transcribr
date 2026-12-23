@@ -23,12 +23,13 @@ struct Cli {
     #[arg(long, value_name = "PARTSxMEASURES")]
     empty: Option<String>,
 
-    /// Where to write the MusicXML (or .mxl, if `--mxl` is set). Required
-    /// unless only `--debug-dir` output is wanted.
+    /// Where to write the score: MusicXML, compressed if the name ends in
+    /// `.mxl`, or with MuseScore installed, `.mscz`. Required unless only
+    /// `--debug-dir` output is wanted.
     #[arg(short, long)]
     output: Option<PathBuf>,
 
-    /// Also write a compressed `.mxl` instead of plain `.musicxml`.
+    /// Write compressed MusicXML whatever the output's name.
     #[arg(long)]
     mxl: bool,
 
@@ -98,6 +99,8 @@ enum CliError {
     Review(String),
     #[error("{0}")]
     Merge(String),
+    #[error("{0}")]
+    Save(String),
     #[error("io error with {path}: {source}")]
     Io {
         path: PathBuf,
@@ -229,15 +232,19 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &PathBuf) -> Result<T, CliErr
     })
 }
 
-fn write_score(score: &transcribr_ir::Score, output: &PathBuf, mxl: bool) -> Result<(), CliError> {
-    let written = transcribr_pipeline::write(score, mxl);
+/// Writes `score` to `output` as the kind of file its name says.
+fn write_score(
+    score: &transcribr_ir::Score,
+    output: &std::path::Path,
+    mxl: bool,
+) -> Result<(), CliError> {
+    let written = transcribr_pipeline::write(score, false);
     if written.fell_back_to_skeleton {
         eprintln!("warning: output failed verification and was replaced with a blank skeleton");
     }
-    std::fs::write(output, written.bytes).map_err(|source| CliError::Io {
-        path: output.clone(),
-        source,
-    })
+    let musicxml = String::from_utf8(written.bytes)
+        .map_err(|e| CliError::Save(format!("{}: {e}", output.display())))?;
+    transcribr_pipeline::merge::save(&musicxml, output, mxl).map_err(CliError::Save)
 }
 
 /// Recognizes every page, logging each and writing an overlay per page
@@ -300,5 +307,29 @@ fn main() -> ExitCode {
             eprintln!("error: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_output_s_name_says_what_kind_of_file_it_is() {
+        let dir = std::env::temp_dir().join(format!("transcribr-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let score = skeleton(&["Flute".to_string()], 2, Key::c_major(), Time::common()).unwrap();
+        let start = |name: &str, mxl: bool| {
+            let path = dir.join(name);
+            write_score(&score, &path, mxl).unwrap();
+            std::fs::read(&path).unwrap()[..2].to_vec()
+        };
+        let found = [
+            start("a.mxl", false),
+            start("a.musicxml", false),
+            start("b.musicxml", true),
+        ];
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, [b"PK", b"<?", b"PK"]);
     }
 }
