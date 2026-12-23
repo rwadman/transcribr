@@ -792,6 +792,19 @@ mod tests {
         let mut again = Session::from_pages(&raw);
         again.keep_choices(&s);
         assert_eq!(written(&again), vec![pairs(&[("1/4", "mf")]), vec![]]);
+
+        // Nor does it matter that their line has been made taller.
+        let mut taller = raw.clone();
+        for m in &mut taller[0].systems[0].staves[0].measures {
+            m.bounds.as_mut().unwrap().y1 += 6;
+        }
+        let mut again = Session::from_pages(&taller);
+        assert_ne!(
+            again.parts[0].measures[0].location,
+            s.parts[0].measures[0].location
+        );
+        again.keep_choices(&s);
+        assert_eq!(written(&again), vec![pairs(&[("1/4", "mf")]), vec![]]);
     }
 
     #[test]

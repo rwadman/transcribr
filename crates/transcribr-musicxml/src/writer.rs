@@ -318,9 +318,12 @@ fn write_measure(
                 any = true;
             }
         }
-        if lower
-            .split(|c: char| !c.is_alphabetic())
-            .any(|w| w == "fine")
+        // "D.S. al Fine" says where to go, not that the end is here.
+        let goes_back = lower.contains("d.s.") || lower.contains("d.c.");
+        if !goes_back
+            && lower
+                .split(|c: char| !c.is_alphabetic())
+                .any(|w| w == "fine")
         {
             sound.push_attribute(("fine", "yes"));
             any = true;

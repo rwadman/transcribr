@@ -612,7 +612,7 @@ async fn export(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Exp
     transcribr_pipeline::merge::save(&output.musicxml, &path, false)
         .map_err(|e| format!("couldn't save {e}"))?;
     state.with_project(|project| {
-        project.saved_as(path.clone());
+        project.saved_as(path.clone(), output.changes);
         Ok(Some(Exported {
             path,
             blank: output.blank,

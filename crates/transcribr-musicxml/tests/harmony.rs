@@ -209,3 +209,27 @@ fn checker_rejects_an_unclosed_hairpin() {
         Err(CheckError::BadWedge { .. })
     ));
 }
+
+#[test]
+fn only_the_fine_itself_is_where_the_music_ends() {
+    use transcribr_ir::Structure;
+    for (words, sound) in [
+        ("Fine", r#"<sound fine="yes"/>"#),
+        ("D.S. al Fine", r#"<sound dalsegno="segno"/>"#),
+        ("D.C. al Fine", r#"<sound dacapo="yes"/>"#),
+    ] {
+        let attributes = MeasureAttributes {
+            clef: None,
+            key: Some(Key::c_major()),
+            time: Some(Time::common()),
+        };
+        let only = Measure::rest(Rational::WHOLE, attributes).with_structure(Structure {
+            jumps: vec![words.into()],
+            ..Structure::default()
+        });
+        let part = PartBuilder::new().finish("Lead", vec![only]).unwrap();
+        let verified = write_verified(&Score::new(vec![part]).unwrap());
+        assert!(!verified.fell_back_to_skeleton);
+        assert!(verified.musicxml.contains(sound), "{words}");
+    }
+}

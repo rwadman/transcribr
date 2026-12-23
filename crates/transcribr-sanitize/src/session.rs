@@ -1171,7 +1171,7 @@ impl Session {
                 if let Some(o) = old
                     .measures
                     .iter()
-                    .find(|o| o.marked_by_hand && o.location.is_some() && o.location == m.location)
+                    .find(|o| o.marked_by_hand && same_place(o, m))
                 {
                     m.markings = o.markings.clone();
                     m.chords = o.chords.clone();
