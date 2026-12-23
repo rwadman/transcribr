@@ -34,6 +34,10 @@ Two things follow:
    both sides.
 
 Each new source becomes one more `[[source]]` entry pointing at a folder under `corpus-candidates/`.
+`cargo xtask corpus --only <name>` builds just that source and leaves the rest of the corpus as it is;
+without `--only`, scores that were changed or deleted in the other sources are replaced or removed too.
+When a folder has several files of one tune under different titles, such as a score and its parts, give the
+source `split = "dev"` (or `"test"`) so that the tune stays on one side.
 
 Images that come with their own truth (the Jazzmus and OpenScore scan pairs below) don't fit this
 model, because the builder makes its own images. They would need a new source kind that keeps the
