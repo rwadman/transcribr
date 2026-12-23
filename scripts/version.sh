@@ -2,15 +2,16 @@
 # Print the version of this commit, or set its first two numbers.
 #
 # The first two numbers are chosen by hand. The third is the number of
-# commits, so that every build of main is newer than the one before, and a
-# release has the same number as the build of main it was made from.
+# commits since the one that set them, which is .0 itself, so that every build
+# of main is newer than the one before, and a release has the same number as
+# the build of main it was made from.
 #
 # The first two are in two manifests, because the app is a Cargo workspace of
 # its own: Cargo.toml and crates/transcribr-app/Cargo.toml, both with 0 as the
 # third. This fails if they differ. The workflows hand the full version to
 # Tauri; a build made without them has the 0.
 #
-# Usage: scripts/version.sh        print it, like 0.1.59
+# Usage: scripts/version.sh        print it, like 0.2.5
 #        scripts/version.sh 0.2    set the first two, in the lock files too
 
 set -euo pipefail
@@ -39,4 +40,11 @@ if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
     echo "error: a shallow clone doesn't have all the commits to count" >&2
     exit 1
 fi
-echo "${version%.*}.$(git rev-list --count HEAD)"
+# The newest commit that brought in this version line. There is none yet when
+# the numbers have been set but not committed.
+start=$(git log -1 --format=%H --pickaxe-regex -S"^version = \"${version//./\\.}\"\$" -- "${manifests[0]}")
+if [ -z "$start" ]; then
+    echo "$version"
+else
+    echo "${version%.*}.$(git rev-list --count "$start..HEAD")"
+fi

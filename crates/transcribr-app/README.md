@@ -109,8 +109,9 @@ default MuseScore 4 install location.
 ## Releasing
 
 Every commit on `main` has a version of its own, which `scripts/version.sh`
-prints. The third number is the number of commits, so `0.1.59` is `main`'s 59th
-commit. A release has the same number as the build of `main` it's made from.
+prints. The third number is the number of commits since the first two were set,
+so `0.3.5` is the fifth commit after the one that went on to `0.3`, which is
+`0.3.0`. A release has the same number as the build of `main` it's made from.
 
 To release the newest `main`, tag it with its version:
 
@@ -119,8 +120,8 @@ git fetch && git switch --detach origin/main
 git tag "v$(scripts/version.sh)" && git push origin "v$(scripts/version.sh)"
 ```
 
-The first two numbers are chosen by hand. To go on to `0.2`, run
-`scripts/version.sh 0.2`, and commit and merge that before releasing.
+The first two numbers are chosen by hand. To go on to `0.3`, run
+`scripts/version.sh 0.3`, and commit and merge that before releasing.
 
 The "Release" workflow (`.github/workflows/release.yml`) stops if the tag
 isn't the commit's version. It builds the app for macOS, Linux and Windows, installs

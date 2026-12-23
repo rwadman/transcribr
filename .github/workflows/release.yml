@@ -1,7 +1,7 @@
 name: Release
 
 # Builds the desktop app for macOS, Linux and Windows, and installs and
-# starts each build. A tag like v0.1.59 also publishes them as a GitHub
+# starts each build. A tag like v0.2.5 also publishes them as a GitHub
 # release, and a push to main replaces those of the pre-release
 # `main-build`; see "Releasing" in crates/transcribr-app/README.md. To
 # only build, run `gh workflow run release.yml --ref <branch>`: the installers
