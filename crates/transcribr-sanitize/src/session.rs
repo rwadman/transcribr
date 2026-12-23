@@ -18,7 +18,9 @@ use transcribr_ir::{
 };
 
 use crate::music::{self, MeasureVoices, Ties};
-use crate::{consensus_time, four_four, link_ties, RawClef, RawMeasure, RawPage, RawSystem};
+use crate::{
+    consensus_time, four_four, link_ties, time_by_rhythm, RawClef, RawMeasure, RawPage, RawSystem,
+};
 
 /// How many readings of a measure are kept, the default included.
 pub const READINGS: usize = 3;
@@ -143,7 +145,7 @@ pub enum Flag {
     /// less than two, or isn't shared by the other staves.
     MultiRestCount,
     /// The staves read different time signatures here, or one that can't
-    /// be written.
+    /// be written; or none was read, and the time was told by the rhythm.
     DisputedTime,
     /// No clef was read at the start of the system.
     UnreadClef,
@@ -175,6 +177,10 @@ pub struct Reading {
     /// Written by hand ([`Session::edit`]) rather than recognized.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub by_hand: bool,
+    /// Which of its events weren't read, but put in as the rhythm lacks
+    /// them, in order. What is printed at an event doesn't count them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missed: Vec<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -341,11 +347,16 @@ pub enum ChoiceError {
 /// each at the onset of the event it stands over: the first voice's
 /// `before`-th event (counting only voice 1's if there are two voices),
 /// or, over a measure rest, its place across the measure to the beat.
-fn harmonies(chords: &[crate::RawChord], measure: &Measure, length: Rational) -> Vec<Harmony> {
+fn harmonies(
+    chords: &[crate::RawChord],
+    measure: &Measure,
+    length: Rational,
+    missed: &[usize],
+) -> Vec<Harmony> {
     if measure.voices().is_empty() {
         return Vec::new();
     }
-    let place = Place::of(measure, length);
+    let place = Place::of(measure, length, missed);
     chords
         .iter()
         .filter_map(|c| {
@@ -367,7 +378,9 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    pub(crate) fn of(measure: &Measure, length: Rational) -> Place {
+    /// `missed` are the events that nothing printed was counted against, as
+    /// they weren't read ([`Reading::missed`]).
+    pub(crate) fn of(measure: &Measure, length: Rational, missed: &[usize]) -> Place {
         let events = measure.voices().first().map_or(&[][..], |v| v.events());
         let mut onsets = Vec::with_capacity(events.len());
         let mut at = Rational::ZERO;
@@ -375,6 +388,8 @@ impl Place {
             onsets.push(at);
             at = at + e.duration();
         }
+        let mut index = 0..;
+        onsets.retain(|_| !index.next().is_some_and(|i| missed.contains(&i)));
         Place {
             onsets,
             rest_only: events.iter().all(|e| matches!(e, Event::Rest { .. })),
@@ -518,10 +533,11 @@ fn directions(
     markings: &[crate::RawMarking],
     measure: &Measure,
     length: Rational,
+    missed: &[usize],
     open: &mut bool,
 ) -> Vec<Direction> {
     use crate::RawMarkingKind as K;
-    let place = Place::of(measure, length);
+    let place = Place::of(measure, length, missed);
     let mut out = Vec::new();
     for (offset, _, m) in place.in_order(markings) {
         let kind = match &m.kind {
@@ -699,7 +715,8 @@ impl SessionPart {
 
     /// What a measure looks like by its likeliest reading: each voice's
     /// notes (by pitch) and rests in order, without their lengths, which
-    /// are what recognition misreads. `None` for a measure rest, or one
+    /// are what recognition misreads, and without what was only
+    /// assumed ([`Reading::missed`]). `None` for a measure rest, or one
     /// with no notes.
     fn shape(m: &SessionMeasure) -> Option<Vec<Vec<Option<&[SessionPitch]>>>> {
         let reading = m.readings.iter().find(|r| !r.by_hand)?;
@@ -709,7 +726,9 @@ impl SessionPart {
             .map(|v| {
                 v.events
                     .iter()
-                    .map(|e| match e {
+                    .enumerate()
+                    .filter(|(i, _)| !reading.missed.contains(i))
+                    .map(|(_, e)| match e {
                         ReadingEvent::Rest { .. } => None,
                         ReadingEvent::Notes { pitches, .. } => Some(pitches.as_slice()),
                     })
@@ -723,9 +742,15 @@ impl SessionPart {
     /// notes: one that has a fall where the other doesn't can't follow it.
     fn marked_alike(&self, a: usize, b: usize) -> bool {
         let marks = |i: usize| {
-            let voices = &self.measures[i].reading().voices;
-            let events = voices.iter().flat_map(|v| &v.events);
-            events.map(ReadingEvent::marks).collect::<Vec<_>>()
+            let reading = self.measures[i].reading();
+            let events = reading.voices.iter().flat_map(|v| {
+                let read = v.events.iter().enumerate();
+                read.filter(|(i, _)| !reading.missed.contains(i))
+            });
+            events
+                .map(|(_, e)| e)
+                .map(ReadingEvent::marks)
+                .collect::<Vec<_>>()
         };
         marks(a) == marks(b)
     }
@@ -736,6 +761,7 @@ static REST: Reading = Reading {
     voices: Vec::new(),
     flags: Vec::new(),
     by_hand: false,
+    missed: Vec::new(),
 };
 
 impl Session {
@@ -772,6 +798,13 @@ impl Session {
         let mut clefs: Vec<Option<Clef>> = initial.iter().map(|i| i.0).collect();
         let mut keys: Vec<Option<Key>> = initial.iter().map(|i| i.1).collect();
         let mut time: Option<Time> = None;
+        let guessed_time = time_by_rhythm(
+            &systems
+                .iter()
+                .map(|&(_, system)| system)
+                .collect::<Vec<_>>(),
+        );
+        let first_time = guessed_time.unwrap_or_else(four_four);
 
         for (system_index, &(page, system)) in systems.iter().enumerate() {
             let positions = system
@@ -791,7 +824,7 @@ impl Session {
                 if read_time.is_some() {
                     time = read_time;
                 }
-                let current_time = time.unwrap_or_else(four_four);
+                let current_time = time.unwrap_or(first_time);
                 let length = current_time.measure_length();
 
                 let count = raws
@@ -828,7 +861,9 @@ impl Session {
                             }
                         }
                     }
-                    if time_disputed {
+                    if time_disputed
+                        || (guessed_time.is_some() && system_index == 0 && position == 0)
+                    {
                         flag(Flag::DisputedTime);
                     }
 
@@ -974,7 +1009,7 @@ impl Session {
             let time = given
                 .time
                 .and_then(|(b, t)| Time::new(b, t).ok())
-                .unwrap_or_else(four_four);
+                .unwrap_or(first_time);
             *given = Attributes::of(&MeasureAttributes {
                 clef: Some(clef),
                 key: Some(key),
@@ -1040,6 +1075,7 @@ impl Session {
         reading.cost = 0.0;
         reading.flags.clear();
         reading.by_hand = true;
+        reading.missed.clear();
         let index = match m.readings.iter().position(|r| r.by_hand) {
             Some(i) => {
                 m.readings[i] = reading;
@@ -1323,9 +1359,15 @@ impl Session {
                     let attributes = m.attributes.to_attributes();
                     let reading = part.reading(index);
                     let (mut first, measure_ties) = notes(reading, length, attributes);
-                    let harmonies = harmonies(&m.chords, &first, length);
+                    let harmonies = harmonies(&m.chords, &first, length, &reading.missed);
                     first = first.with_harmonies(harmonies);
-                    let directions = directions(&m.markings, &first, length, &mut wedge_open);
+                    let directions = directions(
+                        &m.markings,
+                        &first,
+                        length,
+                        &reading.missed,
+                        &mut wedge_open,
+                    );
                     first = first.with_directions(directions);
                     let count = m.count.max(1);
                     let (start, end) = m.structure.split();
@@ -1419,6 +1461,7 @@ fn reading_of(voices: &MeasureVoices) -> Reading {
             .collect(),
         flags,
         by_hand: false,
+        missed: voices.missed.clone(),
     }
 }
 
@@ -1753,6 +1796,30 @@ mod tests {
     }
 
     #[test]
+    fn a_missed_rest_leaves_the_chords_at_their_notes() {
+        let mut pages = ambiguous();
+        let measure = &mut pages[1].systems[0].staves[0].measures[0];
+        // Four quarters in 5/4, the third beat's rest not read, and a
+        // chord over the note after it.
+        for (event, x) in measure.events.iter_mut().zip([100, 200, 400, 500]) {
+            event.durations = vec![(Rational::QUARTER, 0.0)];
+            event.x = x;
+        }
+        measure.chords = vec![crate::RawChord {
+            text: "C7".into(),
+            before: 2,
+            before_upper: 2,
+            at: 0.6,
+            offset: None,
+        }];
+        let session = Session::from_pages(&pages);
+        assert_eq!(session.parts[0].measures[0].reading().missed, [2]);
+        let xml = xml(&session.score());
+        let (before, _) = xml.split_once("<harmony").unwrap();
+        assert_eq!(before.matches("<note").count(), 3);
+    }
+
+    #[test]
     fn readings_are_ranked_and_distinct() {
         let session = Session::from_pages(&ambiguous());
         let measure = &session.parts[0].measures[0];
@@ -1769,7 +1836,7 @@ mod tests {
             })
         );
         let costs: Vec<f64> = measure.readings.iter().map(|r| r.cost).collect();
-        assert_eq!(costs, vec![1.0, 2.0, 3.0, 0.0]);
+        assert_eq!(costs, vec![1.0, 2.3, 3.0, 0.0]);
         // The last is an empty bar, always on offer.
         assert!(measure.readings[3].voices.is_empty());
         let half_at = |r: &Reading| {

@@ -185,7 +185,7 @@ const REASONS: Record<string, string> = {
   disputed_time: "Time signature unclear",
   unread_clef: "Clef not read",
   inferred_tuplet: "Triplets guessed from the rhythm",
-  padded_voice: "Rhythm didn't add up; filled with rests",
+  padded_voice: "Rhythm didn't add up; filled out",
   rest_fallback: "Couldn't read the notes; shown as a rest",
   guessed_rhythm: "Rhythm didn't add up; note lengths guessed",
   nothing_recognized: "Nothing recognized here: write the rhythm yourself",

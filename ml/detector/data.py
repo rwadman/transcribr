@@ -13,6 +13,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageFilter
 
+from .hand import photocopy, redraw, speckle, waver
 from .synth import add_marks
 
 # Pages are scaled so staff lines are this many pixels apart; at inference
@@ -185,8 +186,11 @@ class Crops(torch.utils.data.Dataset):
     """`per_page` augmented crops from each page, many of them with marks
     drawn at their notes that the corpus has few of (`synth.py`)."""
 
-    def __init__(self, pages: list[Page], names: list[str], size: int = 384, per_page: int = 8):
+    def __init__(self, pages: list[Page], names: list[str], size: int = 384, per_page: int = 8,
+                 hand: float = 0.0):
         self.pages, self.names, self.size, self.per_page = pages, names, size, per_page
+        # The share of clean pages that are made to look done by hand.
+        self.hand = hand
         self.rare = [i for i, n in enumerate(names) if n in RARE]
 
     def __len__(self) -> int:
@@ -199,12 +203,21 @@ class Crops(torch.utils.data.Dataset):
         img, boxes = scaled(page, factor)
         if rng.random() < 0.6:
             img, boxes = add_marks(img, boxes, self.names, STAFF_SPACE * factor, rng, rng.randint(6, 20))
+        by_hand = not page.degraded and rng.random() < self.hand
+        if by_hand:
+            img, boxes = redraw(img, boxes, self.names, STAFF_SPACE * factor, rng)
         rare = boxes[np.isin(boxes[:, 0], self.rare)]
         out = []
         for _ in range(self.per_page):
             crop, b = warp(img, boxes, rng, self.size, rare)
-            if not page.degraded and rng.random() < 0.8:
+            if by_hand and rng.random() < 0.8:
+                crop, b = waver(crop, b, STAFF_SPACE * factor, rng)
+            if by_hand and rng.random() < 0.6:
+                crop = photocopy(crop, rng)
+            elif not page.degraded and rng.random() < 0.8:
                 crop = degrade(crop, rng)
+            if rng.random() < (0.5 if by_hand else 0.1):
+                crop = speckle(crop, STAFF_SPACE * factor, rng)
             heat, reg, mask = targets(b, self.size, len(self.names))
             x = np.asarray(crop, np.float32)[None] / 255.0
             out.append((x, heat, reg, mask))
@@ -213,3 +226,12 @@ class Crops(torch.utils.data.Dataset):
 
 def collate(batch):
     return tuple(torch.cat(t) for t in zip(*batch))
+
+
+def balance(pages: list[Page]) -> list[float]:
+    """How often to pick each page, so that no score counts for as much as
+    its number of pages: a few long ones, full of quintuplets, would teach
+    the detector to expect those everywhere."""
+    titles = [p.image.parts[p.image.parts.index("scores") + 1] for p in pages]
+    count = {t: titles.count(t) for t in set(titles)}
+    return [count[t] ** -0.5 for t in titles]

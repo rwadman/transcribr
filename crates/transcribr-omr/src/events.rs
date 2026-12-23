@@ -9,9 +9,14 @@ use crate::notes::{Head, HeadKind};
 use crate::rests::{Rest, RestKind};
 
 /// Cost of reading one more or one fewer beam/flag than counted, and of
-/// a dot that was or wasn't seen.
-const OTHER_BEAMS: f64 = 1.5;
-const OTHER_DOT: f64 = 1.0;
+/// the number of them the ink suggests where the detector saw another.
+const OTHER_BEAMS: f64 = 2.0;
+const DOUBTED_BEAMS: f64 = 0.7;
+/// Cost of taking a dot that was seen for something else, and of one that
+/// wasn't seen: they are easily made out, and a measure must not be filled
+/// up with dots that aren't there.
+const NOT_A_DOT: f64 = 2.0;
+const UNSEEN_DOT: f64 = 3.0;
 /// Cost of reading a note or rest as a triplet value: triplets are
 /// inferred only where the measure won't add up otherwise.
 const TRIPLET: f64 = 2.0;
@@ -166,18 +171,24 @@ pub fn staff_events_at(
             );
             let mut durations = with_dots(base, dotted);
             if flagged {
-                if beams > 0 {
+                // One more or fewer than counted, or what else there are
+                // signs of.
+                let maybe = chord.iter().find_map(|h| h.maybe_beams);
+                for other in 0..=4u8 {
+                    let cost = if maybe.is_some_and(|m| m.min(4) == other) {
+                        DOUBTED_BEAMS
+                    } else if other.abs_diff(beams.min(4)) == 1 {
+                        OTHER_BEAMS
+                    } else {
+                        continue;
+                    };
+                    if other == beams {
+                        continue;
+                    }
                     durations.extend(
-                        with_dots(base.scaled(2, 1), dotted)
+                        with_dots(Rational::new(1, 4 << other), dotted)
                             .into_iter()
-                            .map(|(d, c)| (d, c + OTHER_BEAMS)),
-                    );
-                }
-                if beams < 4 {
-                    durations.extend(
-                        with_dots(base.scaled(1, 2), dotted)
-                            .into_iter()
-                            .map(|(d, c)| (d, c + OTHER_BEAMS)),
+                            .map(|(d, c)| (d, c + cost)),
                     );
                 }
             }
@@ -354,9 +365,9 @@ fn triplet(base: Rational, dotted: bool) -> Option<(Rational, f64)> {
 fn with_dots(base: Rational, dotted: bool) -> Vec<(Rational, f64)> {
     let dot = base.scaled(3, 2);
     if dotted {
-        vec![(dot, 0.0), (base, OTHER_DOT)]
+        vec![(dot, 0.0), (base, NOT_A_DOT)]
     } else {
-        vec![(base, 0.0), (dot, OTHER_DOT)]
+        vec![(base, 0.0), (dot, UNSEEN_DOT)]
     }
 }
 
@@ -377,6 +388,7 @@ mod tests {
                 up: true,
             }),
             beams,
+            maybe_beams: None,
             dotted: false,
             accidental: None,
             tied: false,

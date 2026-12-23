@@ -138,7 +138,12 @@ impl SessionPart {
     fn place(&self, measure: usize) -> Place {
         let length = self.length(measure);
         let attributes = MeasureAttributes::default();
-        Place::of(&notes(self.reading(measure), length, attributes).0, length)
+        let reading = self.reading(measure);
+        Place::of(
+            &notes(reading, length, attributes).0,
+            length,
+            &reading.missed,
+        )
     }
 
     /// The part's hairpins, paired as [`Session::score`] pairs them: one

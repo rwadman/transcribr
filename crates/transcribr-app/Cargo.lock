@@ -5162,7 +5162,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "objc2",
@@ -5181,7 +5181,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-detector"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "ort",
@@ -5191,7 +5191,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-input"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hayro",
  "image",
@@ -5202,7 +5202,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-ir"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror 1.0.69",
@@ -5210,7 +5210,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-musicxml"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "quick-xml 0.36.2",
  "thiserror 1.0.69",
@@ -5220,17 +5220,18 @@ dependencies = [
 
 [[package]]
 name = "transcribr-omr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "imageproc",
+ "serde",
  "transcribr-ir",
  "transcribr-sanitize",
 ]
 
 [[package]]
 name = "transcribr-pipeline"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "serde",
@@ -5246,7 +5247,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-sanitize"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror 1.0.69",
@@ -5255,7 +5256,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-vector"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hayro",
  "kurbo",

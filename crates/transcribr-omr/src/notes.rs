@@ -32,6 +32,8 @@ pub struct Head {
     pub stem: Option<Stem>,
     /// Beams or flags on the stem: 1 for an eighth, 2 for a 16th, …
     pub beams: u8,
+    /// Another number of beams there are signs of, where they disagree.
+    pub maybe_beams: Option<u8>,
     /// An augmentation dot follows the head.
     pub dotted: bool,
     /// The accidental drawn before the head: -1 flat, 0 natural, 1 sharp.
@@ -140,6 +142,7 @@ pub fn detect_heads(clean: &GrayImage, staff: &Staff, x0: u32, x1: u32) -> Vec<H
                     kind,
                     stem: None,
                     beams: 0,
+                    maybe_beams: None,
                     dotted: false,
                     accidental: None,
                     tied: false,

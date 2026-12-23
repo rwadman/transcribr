@@ -16,7 +16,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from detector.data import RARE, Crops, collate, load
+from detector.data import RARE, Crops, balance, collate, load
 from detector.evaluate import evaluate, report
 from detector.model import Detector, focal_loss, reg_loss
 
@@ -36,6 +36,7 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--eval-every", type=int, default=2000)
     ap.add_argument("--eval-pages", type=int, default=60)
+    ap.add_argument("--hand", type=float, default=0.5, help="share of clean pages made to look done by hand")
     ap.add_argument("--resume", type=Path)
     ap.add_argument(
         "--init",
@@ -77,9 +78,9 @@ def main() -> None:
         step, best = ck["step"], ck.get("best", -1.0)
 
     loader = torch.utils.data.DataLoader(
-        Crops(train, names, args.size, args.crops),
+        Crops(train, names, args.size, args.crops, args.hand),
         batch_size=args.pages,
-        shuffle=True,
+        sampler=torch.utils.data.WeightedRandomSampler(balance(train), len(train)),
         num_workers=args.workers,
         collate_fn=collate,
         persistent_workers=True,

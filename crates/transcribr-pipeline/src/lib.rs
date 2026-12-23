@@ -229,6 +229,43 @@ const JUMP_SURE: f32 = 0.3;
 /// paper), or `None` without a detector; with what the text reader reads
 /// in the boxes of text, where it is there.
 fn learned_symbols(page: &GrayImage) -> Option<Vec<Found>> {
+    match symbol_cache(page) {
+        Some(file) => cached_symbols(&file, || find_symbols(page)),
+        None => find_symbols(page),
+    }
+}
+
+/// For working on what comes after the detector: with the folder
+/// `TRANSCRIBR_SYMBOL_CACHE` names, the file in it for what these models
+/// find on `page`.
+fn symbol_cache(page: &GrayImage) -> Option<PathBuf> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let dir = std::env::var_os("TRANSCRIBR_SYMBOL_CACHE").filter(|d| !d.is_empty())?;
+    let mut hash = DefaultHasher::new();
+    (page.dimensions(), page.as_raw()).hash(&mut hash);
+    for model in [detector_path(), text_reader_path()] {
+        let data = model.as_ref().and_then(|p| std::fs::metadata(p).ok());
+        let changed = data.as_ref().and_then(|m| m.modified().ok());
+        (model, data.map(|m| m.len()), changed).hash(&mut hash);
+    }
+    Some(Path::new(&dir).join(format!("{:016x}.json", hash.finish())))
+}
+
+/// What `file` says was found, or else what `find` does, kept there.
+fn cached_symbols(file: &Path, find: impl FnOnce() -> Option<Vec<Found>>) -> Option<Vec<Found>> {
+    let kept = std::fs::read(file).ok();
+    if let Some(found) = kept.and_then(|b| serde_json::from_slice(&b).ok()) {
+        return Some(found);
+    }
+    let found = find()?;
+    let saved = serde_json::to_vec(&found).map_err(std::io::Error::from);
+    if let Err(e) = saved.and_then(|json| std::fs::write(file, json)) {
+        eprintln!("transcribr: can't write {}: {e}", file.display());
+    }
+    Some(found)
+}
+
+fn find_symbols(page: &GrayImage) -> Option<Vec<Found>> {
     let mut detector = detector()?.lock().ok()?;
     let staff_space = transcribr_detector::staff_space(page)?;
     let found = detector.detect(page, staff_space, 0.3).ok()?;

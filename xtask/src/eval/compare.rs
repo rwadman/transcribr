@@ -35,6 +35,15 @@ pub struct Counts {
     /// Tuplet notes/rests matched with the right (tuplet-scaled) duration
     /// and ratio.
     pub matched_tuplet_events: usize,
+    #[serde(default)]
+    pub pred_tuplet_events: usize,
+    /// Aligned measures with a tuplet where the truth has none.
+    #[serde(default)]
+    pub invented_tuplet_measures: usize,
+    /// Aligned measures written on a finer grid than the truth's: 16ths
+    /// where it has only eighths, say, or triplets where it has none.
+    #[serde(default)]
+    pub finer_measures: usize,
     pub truth_multi_rests: usize,
     pub matched_multi_rests: usize,
     /// Aligned measures whose clef / key / time in force agree with the truth.
@@ -158,6 +167,9 @@ impl Counts {
         self.matched_accidentals += o.matched_accidentals;
         self.truth_tuplet_events += o.truth_tuplet_events;
         self.matched_tuplet_events += o.matched_tuplet_events;
+        self.pred_tuplet_events += o.pred_tuplet_events;
+        self.invented_tuplet_measures += o.invented_tuplet_measures;
+        self.finer_measures += o.finer_measures;
         self.truth_multi_rests += o.truth_multi_rests;
         self.matched_multi_rests += o.matched_multi_rests;
         self.matched_clef += o.matched_clef;
@@ -293,6 +305,7 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
                 Kind::Note { .. } | Kind::Slash => c.pred_notes += 1,
             }
             c.pred_ties += e.tie as usize;
+            c.pred_tuplet_events += e.tuplet.is_some() as usize;
         }
     }
     let alignment = align_measures(truth, pred);
@@ -319,6 +332,9 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
         c.matched_clef += (ts.clef == ps.clef) as usize;
         c.matched_key += (ts.key.unwrap_or(0) == ps.key.unwrap_or(0)) as usize;
         c.matched_time += (ts.time == ps.time) as usize;
+        let tuplets = |m: &Measure| m.events.iter().any(|e| e.tuplet.is_some());
+        c.invented_tuplet_measures += (tuplets(p) && !tuplets(t)) as usize;
+        c.finer_measures += (grid(p) > grid(t)) as usize;
         let pairs = lcs_pairs(&t.events, &p.events);
         for &(a, b) in &pairs {
             let (te, pe) = (&t.events[a], &p.events[b]);
@@ -362,6 +378,16 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
             });
         c.exact_measures += exact as usize;
     }
+}
+
+/// How fine a measure's rhythm is: the largest denominator among its
+/// onsets and durations.
+fn grid(m: &Measure) -> i64 {
+    m.events
+        .iter()
+        .flat_map(|e| [e.onset.den(), e.duration.den()])
+        .max()
+        .unwrap_or(1)
 }
 
 /// How many chord symbols of `truth` have one in `pred` at the same

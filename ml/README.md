@@ -61,6 +61,18 @@ stopped/open signs at the real noteheads of 60% of the training pages, and a
 third of the crops are centred on such marks. It uses the music fonts of an
 installed MuseScore 4 (`MUSESCORE_FONTS` points at another folder of them).
 
+Old band parts are often engraved or copied by hand and photocopied, and no
+page of the corpus looks like that. So half of the clean training pages are
+made to (`detector/hand.py`, `--hand` sets the share): quarter, eighth and
+sixteenth rests and rhythm slashes are drawn with a pen in place of the
+font's, lines waver, and the toner is black, grainy or missing. Black-and-white scans
+of such copies show a filled head as grey specks in a dark rim, which the
+detector took for a half note before it was trained on that.
+
+Pages are drawn by the square root of their title's number of pages, so
+that a few long scores full of quintuplets don't set what the detector
+expects everywhere.
+
 `train.py` scores the validation pages every 2000 steps and keeps the best
 checkpoint. It also scores the rare marks as drawn on validation pages:
 mordents, turns, stopped and open signs, breaths and caesuras have no real
@@ -117,6 +129,27 @@ End to end, on titles the detector wasn't trained on:
 cargo xtask eval --kind part --detector-split val --inputs clean,degraded
 TRANSCRIBR_DETECTOR= cargo xtask eval --kind part --detector-split val --inputs clean,degraded
 ```
+
+`--inputs scans` scores the real scans whose score is known instead. Set
+`TRANSCRIBR_SYMBOL_CACHE` to a folder to keep what the detector finds on each
+page there: runs after the first are then much faster while only the reading
+of its symbols changes. `--rescore` compares the last run's output again.
+
+The 91 `test` parts (`--split test --detector-split test`) before and after
+the detector was trained on hand-drawn, photocopied-looking pages and the
+rhythm solver came to prefer rhythms that keep to the beats (clean /
+degraded):
+
+| | before | after |
+|---|---|---|
+| measures exact (%) | 78.2 / 65.0 | 80.4 / 69.7 |
+| duration (% of matched notes) | 91.0 / 86.8 | 93.1 / 92.1 |
+| bars with too fine a rhythm (%) | 3.8 / 7.9 | 1.8 / 2.4 |
+| bars with an invented tuplet (%) | 1.3 / 1.4 | 1.0 / 1.1 |
+| tuplets (F1) | 23.8 / 20.3 | 33.1 / 29.7 |
+
+On 37 real scans without a known score, mostly hand-engraved, the share of
+bars whose rhythm had to be corrected to add up fell from 71% to 35%.
 
 The 98 held-out parts before and after the ornaments, slides and breaths were
 added (clean / degraded scans, F1):

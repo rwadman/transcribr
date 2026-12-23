@@ -202,6 +202,7 @@ fn solve_best(
                     if sum > length {
                         continue;
                     }
+                    let extra = extra + awkwardness(event, total, open, duration, open_after);
                     let ways = next.entry((sum, open_after)).or_default();
                     let step = Way {
                         cost: cost + extra,
@@ -249,6 +250,68 @@ fn solve_best(
             Some((chosen, cost))
         })
         .collect()
+}
+
+/// Cost of a tuplet with no number printed at it, whatever is in it: a
+/// misread note is likelier.
+const UNPRINTED_TUPLET: f64 = 3.0;
+/// Cost of a value starting where notation seldom puts it, half of its
+/// length off its usual places (a syncopation) and further off them.
+const SYNCOPATED: f64 = 0.3;
+const OFF_BEAT: f64 = 1.2;
+
+/// What `duration` costs for starting at `start` in its measure. Rhythms
+/// are written so the beats can be seen: a value starts at a multiple of
+/// itself, or in a syncopation, of half itself. A misread value pushes the
+/// ones after it off those places, so of the ways to make a measure add
+/// up, the one that keeps to them is likelier.
+fn awkwardness(
+    event: &RawEvent,
+    start: Rational,
+    open: Open,
+    duration: Rational,
+    open_after: Open,
+) -> f64 {
+    let on = |start: Rational, unit: Rational| is_multiple(start, unit);
+    if is_plain(duration) {
+        // A dotted value (3 parts) starts where its undotted one can, or
+        // after others like it: dotted quarters are beats in 6/8.
+        let unit = match duration.num() {
+            3 => duration.scaled(2, 3),
+            _ => duration,
+        };
+        return if on(start, unit) || (duration.den() <= 8 && on(start, duration)) {
+            0.0
+        } else if on(start, unit.scaled(1, 2)) {
+            SYNCOPATED
+        } else {
+            OFF_BEAT
+        };
+    }
+    let mut cost = 0.0;
+    if open == CLOSED && event.tuplet.is_none() {
+        cost += UNPRINTED_TUPLET;
+    }
+    if open_after == CLOSED {
+        // The whole group, as one value.
+        let (n, m) = ratio_of(event, duration).unwrap_or((3, 2));
+        let whole = (open.2 + duration.scaled(n as i64, m as i64)).scaled(m as i64, n as i64);
+        let from = start + duration - whole;
+        if !on(from, whole) {
+            cost += if on(from, whole.scaled(1, 2)) {
+                SYNCOPATED
+            } else {
+                OFF_BEAT
+            };
+        }
+    }
+    cost
+}
+
+/// Whether `value` is a whole number of `unit`s.
+fn is_multiple(value: Rational, unit: Rational) -> bool {
+    let (a, b) = (value.num() * unit.den(), value.den() * unit.num());
+    b != 0 && a % b == 0
 }
 
 /// An open tuplet group: its ratio (actual, normal), written length so
@@ -536,6 +599,10 @@ pub struct MeasureVoices {
     pub inferred_tuplets: bool,
     /// The solver's total cost for the durations (lower is likelier).
     pub cost: f64,
+    /// Which of the events weren't read, but put in for the rhythm, in
+    /// order (see [`with_missed_rest`], [`with_missed_slashes`]);
+    /// `uncertain` too.
+    pub missed: Vec<usize>,
 }
 
 impl MeasureVoices {
@@ -547,8 +614,124 @@ impl MeasureVoices {
             guessed: false,
             inferred_tuplets: voices.iter().any(|b| b.2),
             cost: voices.iter().map(|b| b.3).sum(),
+            missed: Vec::new(),
         }
     }
+}
+
+/// The cost of a rest that wasn't read: more than a misread flag or dot,
+/// less than two of them, or an invented tuplet, or a guess.
+const MISSED_REST: f64 = 3.5;
+/// More for a rest between notes no further apart than the others, where
+/// there's no room for one; and for one first or last, where the room
+/// isn't known.
+const NO_ROOM: f64 = 1.5;
+const ROOM_UNKNOWN: f64 = 0.3;
+
+/// The likeliest way to fill the measure as one voice with one more rest
+/// than was read, if it costs less than `limit`, and where that rest is.
+/// Rests are easily missed on a worn or handwritten page, and without one
+/// the notes around it would have to be read longer than they are.
+fn with_missed_rest(
+    events: &[RawEvent],
+    length: Rational,
+    clef: Clef,
+    key: Key,
+    limit: f64,
+) -> Option<(Built, Vec<usize>)> {
+    if events.iter().any(|e| e.kind == RawEventKind::MeasureRest) {
+        return None;
+    }
+    let gaps: Vec<u32> = events
+        .windows(2)
+        .map(|w| w[1].x.saturating_sub(w[0].x))
+        .collect();
+    let mut sorted = gaps.clone();
+    sorted.sort_unstable();
+    let usual = sorted.get(gaps.len().saturating_sub(1) / 2).copied();
+    let usual = usual.unwrap_or(0) as f64;
+    let mut best: Option<(Vec<RawEvent>, Vec<Rational>, f64, usize)> = None;
+    for at in 0..=events.len() {
+        let room = match at.checked_sub(1).and_then(|i| gaps.get(i)) {
+            None => ROOM_UNKNOWN,
+            _ if gaps.len() < 2 => ROOM_UNKNOWN,
+            Some(&gap) if gap as f64 > 1.2 * usual => 0.0,
+            Some(_) => NO_ROOM,
+        };
+        for (value, extra) in [
+            (Rational::QUARTER, 0.0),
+            (Rational::EIGHTH, 0.3),
+            (Rational::new(1, 2), 0.5),
+        ] {
+            let cost = MISSED_REST + room + extra;
+            let limit = best.as_ref().map_or(limit, |b| b.2);
+            if cost >= limit {
+                continue;
+            }
+            let mut events = events.to_vec();
+            events.insert(at, rest(value, cost));
+            if let Some((durations, cost)) = solve_k(&events, length, 1).pop() {
+                if cost < limit {
+                    best = Some((events, durations, cost, at));
+                }
+            }
+        }
+    }
+    let (events, durations, cost, at) = best?;
+    let (voice, ties, inferred) = build_voice(&events, &durations, length, clef, key)?;
+    Some(((voice, ties, inferred, cost), vec![at]))
+}
+
+/// The slashes of a measure that has only those, with the ones that
+/// weren't read put in, and which they are: slashes stand for the beats,
+/// one for each.
+fn with_missed_slashes(
+    events: &[RawEvent],
+    length: Rational,
+    clef: Clef,
+    key: Key,
+) -> Option<(Built, Vec<usize>)> {
+    let is_beat = |e: &RawEvent| {
+        let likeliest = e.durations.iter().min_by(|a, b| a.1.total_cmp(&b.1));
+        matches!(&e.kind, RawEventKind::Notes(heads) if heads.iter().all(|h| h.slash))
+            && likeliest.is_some_and(|d| d.0 == Rational::QUARTER)
+    };
+    let beats = length.num() * 4 / length.den();
+    if length != Rational::new(beats, 4)
+        || events.len() as i64 >= beats
+        || events.is_empty()
+        || !events.iter().all(is_beat)
+    {
+        return None;
+    }
+    let mut all: Vec<RawEvent> = events.to_vec();
+    let mut missed = Vec::new();
+    let nearest = events
+        .windows(2)
+        .map(|w| w[1].x.saturating_sub(w[0].x))
+        .min();
+    while (all.len() as i64) < beats {
+        // In the widest gap if it has room for one, else at the end.
+        let gap = |i: usize| all[i].x.saturating_sub(all[i - 1].x);
+        let widest = (1..all.len()).max_by_key(|&i| gap(i));
+        let room = |&i: &usize| nearest.is_some_and(|n| 2 * gap(i) > 3 * n);
+        let at = widest.filter(room).unwrap_or(all.len());
+        let mut slash = all[at - 1].clone();
+        slash.marks.clear();
+        if at < all.len() {
+            slash.x += gap(at) / 2;
+        }
+        for i in &mut missed {
+            *i += (*i >= at) as usize;
+        }
+        missed.push(at);
+        all.insert(at, slash);
+    }
+    missed.sort_unstable();
+    let durations = vec![Rational::QUARTER; all.len()];
+    let (voice, ties, inferred) = build_voice(&all, &durations, length, clef, key)?;
+    let cost = MISSED_REST * missed.len() as f64;
+    Some(((voice, ties, inferred, cost), missed))
 }
 
 /// The cost of reading a note or rest as another plain value than any it
@@ -631,11 +814,12 @@ pub fn measure_readings(
     };
 
     // Every reading, keyed by where it came from: two voices (their
-    // ranks), one voice (its rank), or filled out.
+    // ranks), one voice (its rank), with a missed rest, or filled out.
     #[derive(Clone, Copy, PartialEq)]
     enum From {
         Two(usize, usize),
         One(usize),
+        Missed,
         Filled,
     }
     let mut all: Vec<(From, MeasureVoices)> = Vec::new();
@@ -652,8 +836,24 @@ pub fn measure_readings(
         }
     }
 
+    // What fills the measure only by misreading much of it, or not at all,
+    // may lack a rest.
+    let limit = cheapest(&singles).map_or(f64::INFINITY, |b| b.3);
+    let missed = if split {
+        None
+    } else {
+        with_missed_slashes(events, length, clef, key)
+            .or_else(|| with_missed_rest(events, length, clef, key, limit))
+    };
     let chosen = if split && cheapest(&uppers).is_some() && cheapest(&lowers).is_some() {
         Some(From::Two(0, 0))
+    } else if let Some((built, missed)) = missed {
+        let voices = MeasureVoices {
+            missed,
+            ..MeasureVoices::of(&[&built], true)
+        };
+        all.push((From::Missed, voices));
+        Some(From::Missed)
     } else if cheapest(&singles).is_some() {
         Some(From::One(0))
     } else if !split {
@@ -712,18 +912,23 @@ fn rests_for(mut left: Rational) -> Vec<RawEvent> {
     for k in 0..=6 {
         let value = Rational::new(1, 1 << k);
         while value <= left {
-            rests.push(RawEvent {
-                marks: Vec::new(),
-                kind: RawEventKind::Rest,
-                durations: vec![(value, 0.0)],
-                voice: None,
-                tuplet: None,
-                x: 0,
-            });
+            rests.push(rest(value, 0.0));
             left = left - value;
         }
     }
     rests
+}
+
+/// A rest that wasn't read.
+fn rest(value: Rational, cost: f64) -> RawEvent {
+    RawEvent {
+        marks: Vec::new(),
+        kind: RawEventKind::Rest,
+        durations: vec![(value, cost)],
+        voice: None,
+        tuplet: None,
+        x: 0,
+    }
 }
 
 #[cfg(test)]
@@ -781,6 +986,79 @@ mod tests {
                 normal: 2
             }]
         );
+    }
+
+    #[test]
+    fn a_correction_that_keeps_to_the_beats_wins() {
+        // The second of two beamed eighths read as a 16th. A dot on a
+        // later note would make up for it at the same cost, but leave
+        // everything in between off the beat.
+        let eighth = || notes(0, &[(1, 8, 0.0), (3, 16, 2.0)]);
+        let events = vec![
+            notes(0, &[(1, 8, 0.0)]),
+            notes(0, &[(1, 16, 0.0), (1, 8, 2.0)]),
+            eighth(),
+            eighth(),
+            eighth(),
+            eighth(),
+            notes(0, &[(1, 4, 0.0)]),
+        ];
+        let chosen = solve(&events, Rational::WHOLE).unwrap();
+        assert!(chosen[..6].iter().all(|&d| d == Rational::EIGHTH));
+    }
+
+    #[test]
+    fn a_missed_rest_is_put_where_there_is_room_for_it() {
+        // Quarters with eighths and dots possible, and the third beat's
+        // rest not read.
+        let quarter = |x| RawEvent {
+            x,
+            ..notes(0, &[(1, 4, 0.0), (3, 8, 3.0), (1, 8, 2.0)])
+        };
+        let read = [quarter(100), quarter(200), quarter(400)];
+        let voices =
+            measure_voices(&read, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
+        assert_eq!(voices.missed, [2]);
+        assert!(voices.uncertain && !voices.guessed);
+        let events = voices.voices[0].events();
+        assert!(events.iter().all(|e| e.duration() == Rational::QUARTER));
+        assert!(matches!(events[2], Event::Rest { .. }));
+        // One misread dot is likelier than a missed rest.
+        let read = [
+            quarter(100),
+            quarter(200),
+            notes(0, &[(3, 8, 0.0), (1, 4, 1.0)]),
+            quarter(400),
+        ];
+        let voices =
+            measure_voices(&read, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
+        assert!(voices.missed.is_empty());
+    }
+
+    #[test]
+    fn slashes_missed_among_others_are_put_in() {
+        let slash = |x| RawEvent {
+            x,
+            kind: RawEventKind::Notes(vec![RawHead {
+                slash: true,
+                ..RawHead::plain(4)
+            }]),
+            ..notes(4, &[(1, 4, 0.0), (1, 8, 2.0)])
+        };
+        let missed = |xs: &[u32]| {
+            let read: Vec<RawEvent> = xs.iter().map(|&x| slash(x)).collect();
+            let voices =
+                measure_voices(&read, Rational::WHOLE, Clef::treble(), Key::c_major()).unwrap();
+            let events = voices.voices[0].events();
+            assert_eq!(events.len(), 4);
+            assert!(events.iter().all(|e| !matches!(e, Event::Rest { .. })));
+            voices.missed
+        };
+        // Written two and two: `// //`.
+        assert_eq!(missed(&[100, 120, 200, 220]), [0; 0]);
+        assert_eq!(missed(&[100, 120, 220]), [2]);
+        assert_eq!(missed(&[100, 200]), [2, 3]);
+        assert_eq!(missed(&[100]), [1, 2, 3]);
     }
 
     #[test]
@@ -967,6 +1245,7 @@ mod tests {
                 let Some(after) = advance_group(open, ratio_of(event, duration), duration) else {
                     continue;
                 };
+                let extra = extra + awkwardness(event, total, open, duration, after);
                 if total + duration <= length {
                     let mut chosen = chosen.clone();
                     chosen.push(duration);
