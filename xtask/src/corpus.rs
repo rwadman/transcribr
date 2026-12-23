@@ -47,6 +47,10 @@ pub struct Args {
     /// Only process the first N scores (to try things out)
     #[arg(long)]
     limit: Option<usize>,
+    /// Only read this source (repeatable). What was built earlier from the
+    /// other sources stays in the corpus as it is
+    #[arg(long, value_name = "SOURCE", conflicts_with = "limit")]
+    only: Vec<String>,
     /// Skip the style variants
     #[arg(long)]
     no_variants: bool,
@@ -86,6 +90,50 @@ struct SourceCfg {
     path: String,
     #[serde(default)]
     exclude: Vec<String>,
+    /// Put everything from this source in "dev" or "test", instead of going by
+    /// the titles. For folders where one tune has files with different titles.
+    split: Option<Split>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Split {
+    Dev,
+    Test,
+}
+
+impl Config {
+    /// Dev or test for a file with this title from this source.
+    fn split(&self, source: &str, title: &str) -> String {
+        match self
+            .sources
+            .iter()
+            .find(|s| s.name == source)
+            .and_then(|s| s.split)
+        {
+            Some(Split::Dev) => "dev".into(),
+            Some(Split::Test) => "test".into(),
+            None => split_of(title),
+        }
+    }
+
+    /// Keep only the named sources; returns the names of the others.
+    fn restrict(&mut self, only: &[String]) -> Result<Vec<String>> {
+        if only.is_empty() {
+            return Ok(vec![]);
+        }
+        if let Some(n) = only
+            .iter()
+            .find(|n| !self.sources.iter().any(|s| s.name == **n))
+        {
+            bail!("No source named \"{n}\" in sources.toml");
+        }
+        let (kept, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.sources)
+            .into_iter()
+            .partition(|s| only.contains(&s.name));
+        self.sources = kept;
+        Ok(rest.into_iter().map(|s| s.name).collect())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -108,6 +156,15 @@ impl Found {
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default()
     }
+}
+
+/// What an earlier build recorded about the sources, in `manifest.json`.
+#[derive(Default, Deserialize)]
+struct Earlier {
+    #[serde(default)]
+    stale: Vec<Stale>,
+    #[serde(default)]
+    skipped: Vec<Skipped>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -240,7 +297,7 @@ pub fn run(args: Args) -> Result<()> {
             cfg_path.display()
         );
     }
-    let cfg: Config = toml::from_str(&fs::read_to_string(&cfg_path)?)
+    let mut cfg: Config = toml::from_str(&fs::read_to_string(&cfg_path)?)
         .with_context(|| format!("reading {}", cfg_path.display()))?;
     for v in &cfg.variants {
         if !STYLES.iter().any(|s| s.0 == v) {
@@ -250,6 +307,7 @@ pub fn run(args: Args) -> Result<()> {
             );
         }
     }
+    let unread = cfg.restrict(&args.only)?;
     let ms = MuseScore::locate(cfg.musescore.as_deref())?;
     let version = ms.version();
     eprintln!("Using {version}");
@@ -259,7 +317,7 @@ pub fn run(args: Args) -> Result<()> {
     let before = snapshot(&cfg);
 
     eprintln!("Scanning sources…");
-    let (mut scores, pdfs, skipped) = discover(&cfg);
+    let (mut scores, pdfs, mut skipped) = discover(&cfg);
     scores.sort_by_key(|f| f.stem().to_lowercase());
     if let Some(n) = args.limit {
         scores.truncate(n);
@@ -273,14 +331,14 @@ pub fn run(args: Args) -> Result<()> {
 
     let mut units = scores
         .iter()
-        .map(|f| score_unit(&root, f))
+        .map(|f| score_unit(&root, &cfg, f, &unread))
         .collect::<Result<Vec<_>>>()?;
     extract_parts(&ms, &root, &work, &mut units, args.jobs)?;
     if args.limit.is_none() {
-        let kept = unreachable_units(&root, &units, &skipped);
+        let kept = unreachable_units(&root, &units, &skipped, &unread);
         if !kept.is_empty() {
             eprintln!(
-                "  keeping {} units built earlier from files that can't be read now",
+                "  keeping {} units built earlier from files that aren't read now",
                 kept.len()
             );
         }
@@ -338,7 +396,22 @@ pub fn run(args: Args) -> Result<()> {
         .for_each(|u| postprocess(&root, u, &variants, !args.no_degrade));
 
     eprintln!("Sorting {} PDFs into tiers…", pdfs.len());
-    let (inputs, stale) = place_pdfs(&root, &mut units, &pdfs, args.limit.is_some())?;
+    let (mut inputs, mut stale) = place_pdfs(&root, &cfg, &mut units, &pdfs, args.limit.is_some())?;
+    if !unread.is_empty() {
+        inputs.extend(unread_inputs(&root, &inputs, &unread));
+        let earlier: Earlier = match fs::read(root.join("manifest.json")) {
+            Ok(b) => serde_json::from_slice(&b).context("reading manifest.json")?,
+            Err(_) => Earlier::default(),
+        };
+        let from_unread = |r: &SourceRef| unread.contains(&r.source);
+        stale.extend(earlier.stale.into_iter().filter(|s| from_unread(&s.source)));
+        skipped.extend(
+            earlier
+                .skipped
+                .into_iter()
+                .filter(|s| from_unread(&s.source)),
+        );
+    }
 
     for u in &units {
         write_json(&root.join(&u.dir).join("meta.json"), u)?;
@@ -477,17 +550,23 @@ fn discover(cfg: &Config) -> (Vec<Found>, Vec<Found>, Vec<Skipped>) {
 }
 
 /// The units built earlier, and their parts, from source files that are
-/// there but can't be read now (online-only in Google Drive) or whose
-/// source folder is missing. They stay as they were: a file Drive hasn't
+/// there but can't be read now (online-only in Google Drive), whose source
+/// folder is missing, or whose source is left out with `--only`. They stay as they were: a file Drive hasn't
 /// downloaded hasn't been deleted, and their `render.mscz` is enough to
 /// export from.
-fn unreachable_units(root: &Path, units: &[Unit], skipped: &[Skipped]) -> Vec<Unit> {
+fn unreachable_units(
+    root: &Path,
+    units: &[Unit],
+    skipped: &[Skipped],
+    unread: &[String],
+) -> Vec<Unit> {
     let unreachable = |r: &SourceRef| {
-        skipped.iter().any(|s| {
-            s.source.source == r.source
-                && (s.source.path == r.path || s.source.path.is_empty())
-                && !s.reason.starts_with("empty")
-        })
+        unread.contains(&r.source)
+            || skipped.iter().any(|s| {
+                s.source.source == r.source
+                    && (s.source.path == r.path || s.source.path.is_empty())
+                    && !s.reason.starts_with("empty")
+            })
     };
     let mut kept = Vec::new();
     for e in fs::read_dir(root.join("scores"))
@@ -516,6 +595,22 @@ fn unreachable_units(root: &Path, units: &[Unit], skipped: &[Skipped]) -> Vec<Un
     kept
 }
 
+/// The PDFs without ground truth placed earlier from the sources left out with `--only`.
+fn unread_inputs(root: &Path, inputs: &[InputMeta], unread: &[String]) -> Vec<InputMeta> {
+    let mut kept: Vec<InputMeta> = fs::read_dir(root.join("inputs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| serde_json::from_slice(&fs::read(e.path().join("meta.json")).ok()?).ok())
+        .filter(|m: &InputMeta| {
+            m.sources.iter().any(|r| unread.contains(&r.source))
+                && !inputs.iter().any(|x| x.id == m.id)
+        })
+        .collect();
+    kept.sort_by(|a, b| a.hash.cmp(&b.hash));
+    kept
+}
+
 // ---------- 2–3. score and part units ----------
 
 /// Dev or test, from the normalized title, so different files of the same tune
@@ -540,14 +635,14 @@ fn write_if_missing(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn score_unit(root: &Path, f: &Found) -> Result<Unit> {
+fn score_unit(root: &Path, cfg: &Config, f: &Found, unread: &[String]) -> Result<Unit> {
     let title = f.stem();
     let id = format!("{}-{}", slugify(&title), &f.hash[..8]);
     let dir_rel = format!("scores/{id}");
     let dir = root.join(&dir_rel);
     fs::create_dir_all(&dir)?;
     write_if_missing(&dir.join("source.mscz"), &f.bytes)?;
-    let split = split_of(&title);
+    let split = cfg.split(&f.refs[0].source, &title);
     let mut u = Unit::new(
         id,
         "score",
@@ -560,6 +655,14 @@ fn score_unit(root: &Path, f: &Found) -> Result<Unit> {
     if let Some(old) = load_meta(&dir).filter(|o| o.source_hash == f.hash) {
         u.parts_extracted = old.parts_extracted;
         u.parts = old.parts;
+        // The same file in a source that isn't read now: that copy came first.
+        let mut refs: Vec<SourceRef> = old.sources;
+        refs.retain(|r| unread.contains(&r.source));
+        if !refs.is_empty() {
+            u.split = old.split;
+            refs.append(&mut u.sources);
+            u.sources = refs;
+        }
     }
     Ok(u)
 }
@@ -907,6 +1010,7 @@ fn postprocess(root: &Path, u: &mut Unit, variants: &[String], do_degrade: bool)
 
 fn place_pdfs(
     root: &Path,
+    cfg: &Config,
     units: &mut [Unit],
     pdfs: &[Found],
     attach_only: bool,
@@ -993,7 +1097,7 @@ fn place_pdfs(
         let possible_truth = target.map(|t| units[t].id.clone());
         let split = target
             .map(|t| units[t].split.clone())
-            .unwrap_or_else(|| split_of(&stem));
+            .unwrap_or_else(|| cfg.split(&f.refs[0].source, &stem));
         let tier = if info.kind == "scan" { "C" } else { "B" };
         let meta = InputMeta {
             id,
@@ -1279,4 +1383,87 @@ fn report(
         dir_size(root) as f64 / 1e6
     );
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> Config {
+        toml::from_str(
+            r#"
+            [[source]]
+            name = "library"
+            path = "/a"
+            [[source]]
+            name = "band"
+            path = "/b"
+            split = "dev"
+            "#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_source_can_fix_the_split() {
+        // By its title alone this one is a test file.
+        let title = "Some Tune, trp 7";
+        assert_eq!(config().split("library", title), "test");
+        assert_eq!(config().split("band", title), "dev");
+    }
+
+    #[test]
+    fn only_leaves_out_the_other_sources() {
+        let mut cfg = config();
+        assert_eq!(cfg.restrict(&["band".into()]).unwrap(), ["library"]);
+        assert_eq!(cfg.sources.len(), 1);
+        assert!(config().restrict(&["nope".into()]).is_err());
+        assert!(config().restrict(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn units_and_inputs_of_unread_sources_are_kept() {
+        let root = std::env::temp_dir().join(format!("transcribr-corpus-{}", std::process::id()));
+        let from = |s: &str| {
+            vec![SourceRef {
+                source: s.into(),
+                path: "x".into(),
+            }]
+        };
+        for s in ["library", "band"] {
+            let unit = Unit::new(
+                s.into(),
+                "score",
+                s.into(),
+                format!("scores/{s}"),
+                "h".into(),
+                from(s),
+                "dev".into(),
+            );
+            let input = InputMeta {
+                id: s.into(),
+                dir: format!("inputs/{s}"),
+                tier: "C".into(),
+                title: s.into(),
+                sources: from(s),
+                hash: "h".into(),
+                pdf: pdf::inspect(b""),
+                possible_truth: None,
+                split: "dev".into(),
+            };
+            fs::create_dir_all(root.join(&unit.dir)).unwrap();
+            fs::create_dir_all(root.join(&input.dir)).unwrap();
+            write_json(&root.join(&unit.dir).join("meta.json"), &unit).unwrap();
+            write_json(&root.join(&input.dir).join("meta.json"), &input).unwrap();
+        }
+        let unread = ["library".to_string()];
+        let units = unreachable_units(&root, &[], &[], &unread);
+        let inputs = unread_inputs(&root, &[], &unread);
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(units.iter().map(|u| &u.id).collect::<Vec<_>>(), ["library"]);
+        assert_eq!(
+            inputs.iter().map(|i| &i.id).collect::<Vec<_>>(),
+            ["library"]
+        );
+    }
 }
