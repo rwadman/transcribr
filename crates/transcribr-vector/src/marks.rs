@@ -361,6 +361,7 @@ mod tests {
             kind: HeadKind::Filled,
             stem: None,
             beams: 0,
+            maybe_beams: None,
             dotted: false,
             accidental: None,
             tied: false,

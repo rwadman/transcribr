@@ -25,6 +25,7 @@ const INPUT_KINDS: &[&str] = &[
     "pdf",
     "variants",
     "attached",
+    "scans",
     "untruthed",
 ];
 
@@ -39,8 +40,8 @@ pub struct Args {
     split: String,
     /// Inputs to run on, comma-separated: clean (300 dpi page PNGs), degraded
     /// (scan-like JPEGs), pdf (the vector score.pdf), variants (other music fonts,
-    /// multi-measure rests on), attached (old PDFs from the sources), untruthed
-    /// (PDFs without ground truth: only the corruption gate applies), or all
+    /// multi-measure rests on), attached (old PDFs from the sources), scans
+    /// (real scans of a score in the corpus), untruthed (PDFs without ground truth: only the corruption gate applies), or all
     #[arg(long, default_value = "clean", value_delimiter = ',')]
     inputs: Vec<String>,
     /// Only units of this kind: score (full scores) or part (extracted parts)
@@ -67,6 +68,9 @@ pub struct Args {
     /// anything less is a bug in the evaluation, not in transcribr.
     #[arg(long)]
     oracle: bool,
+    /// Compare the outputs of the last run again instead of making new ones
+    #[arg(long, conflicts_with = "save")]
+    rescore: bool,
     /// Save the summary to eval-results/ (committed to the repo) together with the
     /// commit it measured. Needs a clean working tree.
     #[arg(long)]
@@ -102,6 +106,11 @@ struct ManifestInput {
     id: String,
     dir: String,
     split: String,
+    #[serde(default)]
+    tier: String,
+    /// The unit it seems to be a printed copy of.
+    #[serde(default)]
+    possible_truth: Option<String>,
 }
 
 /// One transcribr run: some input files and, usually, the truth to compare against.
@@ -224,7 +233,7 @@ pub fn run(args: Args) -> Result<()> {
     let runs: Vec<RunResult> = pool.install(|| {
         jobs.par_iter()
             .map(|job| {
-                let result = run_job(job, binary.as_deref(), &pred_dir, timeout);
+                let result = run_job(job, binary.as_deref(), args.rescore, &pred_dir, timeout);
                 let n = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 if n.is_multiple_of(25) || n == jobs.len() {
                     eprintln!("  {n}/{}", jobs.len());
@@ -386,6 +395,29 @@ fn collect_jobs(root: &Path, manifest: &Manifest, args: &Args, inputs: &[String]
             }
         }
     }
+    if wants("scans") {
+        for i in manifest.inputs.iter().filter(|i| i.tier == "C") {
+            let unit = manifest
+                .units
+                .iter()
+                .find(|u| Some(&u.id) == i.possible_truth.as_ref());
+            let pdf = root.join(&i.dir).join("input.pdf");
+            let Some(unit) = unit.filter(|_| pdf.exists()) else {
+                continue;
+            };
+            if split_matches(&i.split, &args.split)
+                && args.unit.as_ref().is_none_or(|f| i.id.contains(f.as_str()))
+            {
+                jobs.push(Job {
+                    id: i.id.clone(),
+                    input: "scans".into(),
+                    unit_kind: unit.kind.clone(),
+                    files: vec![pdf],
+                    truth: Some(root.join(&unit.dir).join("truth.musicxml")),
+                });
+            }
+        }
+    }
     if wants("untruthed") && args.kind.is_none() {
         for i in &manifest.inputs {
             let pdf = root.join(&i.dir).join("input.pdf");
@@ -438,7 +470,13 @@ fn build_transcribr(workspace: &Path) -> Result<PathBuf> {
         .join(format!("transcribr{}", std::env::consts::EXE_SUFFIX)))
 }
 
-fn run_job(job: &Job, binary: Option<&Path>, pred_dir: &Path, timeout: Duration) -> RunResult {
+fn run_job(
+    job: &Job,
+    binary: Option<&Path>,
+    rescore: bool,
+    pred_dir: &Path,
+    timeout: Duration,
+) -> RunResult {
     let started = Instant::now();
     let dir = pred_dir.join(&job.input);
     let pred = dir.join(format!("{}.musicxml", job.id));
@@ -466,6 +504,9 @@ fn run_job(job: &Job, binary: Option<&Path>, pred_dir: &Path, timeout: Duration)
     let produced = std::fs::create_dir_all(&dir)
         .map_err(anyhow::Error::from)
         .and_then(|_| {
+            if rescore {
+                return Ok(());
+            }
             let _ = std::fs::remove_file(&pred);
             match binary {
                 Some(bin) => run_transcribr(bin, &job.files, &pred, &log, timeout),
@@ -626,6 +667,22 @@ fn metrics(s: &Summary) -> Vec<(&'static str, Option<f64>)> {
         (
             "tuplets (recall)",
             pct(c.matched_tuplet_events, c.truth_tuplet_events),
+        ),
+        (
+            "tuplets (F1)",
+            f1(
+                c.matched_tuplet_events,
+                c.truth_tuplet_events,
+                c.pred_tuplet_events,
+            ),
+        ),
+        (
+            "bars, invented tuplet (%)",
+            pct(c.invented_tuplet_measures, c.aligned_measures),
+        ),
+        (
+            "bars, rhythm too fine (%)",
+            pct(c.finer_measures, c.aligned_measures),
         ),
         ("ties (F1)", f1(c.matched_ties, c.truth_ties, c.pred_ties)),
         (

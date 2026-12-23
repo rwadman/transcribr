@@ -425,8 +425,14 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
         .into_iter()
         .map(|staff| {
             let StaffLayout {
-                staff, left, right, ..
+                staff,
+                left,
+                mut right,
+                ..
             } = on_staff(binary, staff, usual);
+            if let Some(found) = found {
+                right = learned::end_of_staff(&staff, found, right, usual.1);
+            }
             let mut barlines = find_barlines(&without_lines, &staff, left, right);
             if let Some(found) = found {
                 barlines = learned::with_barlines(barlines, &staff, found, left, right);
@@ -573,10 +579,7 @@ pub fn read_given(
         Some(found) => {
             let markings = markings_around(&clean, &staves, found);
             place_markings(&mut system, &staves, &markings);
-            // What is nearer to another line is that line's.
-            let nearest = learned::by_staff(found, &lines.iter().collect::<Vec<_>>());
-            let own: Vec<Found> = nearest.into_iter().take(count).flatten().cloned().collect();
-            read_music_learned(&clean, &staves, &mut system, &own);
+            read_music_learned(&clean, &staves, &mut system, found);
         }
         None => read_music(&clean, &staves, &mut system, &templates),
     }
@@ -639,10 +642,10 @@ pub fn find_bars(
     read_signatures(&clean, &staves, &mut system, &templates);
     let mut systems = vec![system];
     match (found, &own) {
-        (Some(found), Some(own)) => {
+        (Some(found), Some(_)) => {
             let markings = markings_around(&clean, &staves, found);
             place_markings(&mut systems[0], &staves, &markings);
-            read_music_learned(&clean, &staves, &mut systems[0], own);
+            read_music_learned(&clean, &staves, &mut systems[0], found);
             // Endings and signs stand high over the staff, but under the
             // line above.
             let top = staves[0].staff.top();
@@ -877,18 +880,25 @@ pub(crate) enum Placed {
     Jump(f64, String),
 }
 
-/// [`read_music`] with the noteheads and rests from the learned
-/// detector; tuplet numbers are still read from the pixels.
+/// [`read_music`] with the noteheads, rests and tuplet numbers from the
+/// learned detector.
 fn read_music_learned(
     clean: &GrayImage,
     staves: &[StaffLayout],
     system: &mut SystemLayout,
     found: &[Found],
 ) {
-    let templates = SignatureTemplates::builtin();
     let members: Vec<&Staff> = system.staves.iter().map(|&i| &staves[i].staff).collect();
-    let per_staff = learned::by_staff(found, &members);
-    for measure in &mut system.measures {
+    // Among all the page's staves: what is nearer to another system's staff
+    // is that one's.
+    let lines: Vec<&Staff> = staves.iter().map(|s| &s.staff).collect();
+    let mut nearest = learned::by_staff(found, &lines);
+    let per_staff: Vec<Vec<&Found>> = system
+        .staves
+        .iter()
+        .map(|&i| std::mem::take(&mut nearest[i]))
+        .collect();
+    for (index, measure) in system.measures.iter_mut().enumerate() {
         let count = system.staves.len();
         if measure.multi_rest.is_some() {
             measure.heads = vec![Vec::new(); count];
@@ -900,10 +910,13 @@ fn read_music_learned(
             .iter()
             .enumerate()
             .map(|(k, &staff)| {
-                let from = measure
-                    .signatures
-                    .get(k)
-                    .map_or(measure.x0, |s| s.content_start.max(measure.x0));
+                let from = match measure.signatures.get(k) {
+                    // What was passed over without making out a time
+                    // signature is the music: a quarter rest, say.
+                    Some(s) if index > 0 && s.time.is_none() => measure.x0,
+                    Some(s) => s.content_start.max(measure.x0),
+                    None => measure.x0,
+                };
                 (staff, from)
             })
             .collect();
@@ -920,10 +933,7 @@ fn read_music_learned(
         measure.tuplet_marks = ranges
             .iter()
             .zip(&per_staff)
-            .map(|(&(staff, from), found)| {
-                let read = tuplet_marks(clean, staff, from, measure.x1, &templates);
-                learned::with_tuplet_marks(read, staff, found, from, measure.x1)
-            })
+            .map(|(&(staff, from), found)| learned::tuplet_numbers(staff, found, from, measure.x1))
             .collect();
         measure.note_marks = ranges
             .iter()

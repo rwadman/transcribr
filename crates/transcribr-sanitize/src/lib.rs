@@ -305,6 +305,55 @@ pub(crate) fn four_four() -> Time {
     Time::new(4, 4).expect("4/4 is a valid time signature")
 }
 
+/// How many measures it takes to tell the time by.
+const ENOUGH_MEASURES: usize = 8;
+
+/// The time of `systems` where no signature was read in any of them: the
+/// one the measures' rhythms fit clearly better than 4/4, if there is one. Taken for 4/4, a waltz would have every
+/// measure stretched.
+pub(crate) fn time_by_rhythm(systems: &[&RawSystem]) -> Option<Time> {
+    /// A measure that can't be made to fit costs as much as one that
+    /// takes some misreading.
+    const UNFIT: f64 = 4.0;
+    /// How much better than 4/4 a time has to fit, a measure.
+    const CLEARLY: f64 = 1.0;
+    let measures: Vec<&RawMeasure> = systems
+        .iter()
+        .flat_map(|s| &s.staves)
+        .flat_map(|s| &s.measures)
+        .collect();
+    let unread = measures.iter().all(|m| m.time.is_none());
+    let measures: Vec<&RawMeasure> = measures
+        .into_iter()
+        .filter(|m| {
+            let rest = |e: &RawEvent| e.kind == RawEventKind::MeasureRest;
+            !m.events.is_empty()
+                && m.multi_rest.is_none()
+                && m.repeat.is_none()
+                && !m.events.iter().any(|e| rest(e) || e.voice == Some(2))
+        })
+        .collect();
+    if !unread || measures.len() < ENOUGH_MEASURES {
+        return None;
+    }
+    let cost = |time: Time| -> f64 {
+        let length = time.measure_length();
+        let costs = measures.iter().map(|m| {
+            let best = solve_k(&m.events, length, 1);
+            best.first().map_or(UNFIT, |b| b.1.min(UNFIT))
+        });
+        costs.sum::<f64>() / measures.len() as f64
+    };
+    let common = cost(four_four());
+    [(3, 4), (2, 4), (6, 8)]
+        .into_iter()
+        .filter_map(|(b, t)| Time::new(b, t).ok())
+        .map(|time| (time, cost(time)))
+        .filter(|(_, cost)| *cost < common - CLEARLY)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(time, _)| time)
+}
+
 /// Ties each note read as tied to the next note of its voice, where that
 /// note has the same step and octave: within a measure, or into the
 /// first event of the next measure (the same voice, else the first). A
@@ -418,6 +467,33 @@ mod tests {
         let measures = score.parts()[0].measures();
         assert!(measures[3].new_system());
         assert_eq!(measures[4].multi_rest(), Some(8));
+    }
+
+    #[test]
+    fn an_unread_time_is_told_by_the_rhythm() {
+        let bars = |quarters: usize, count: usize| {
+            let quarter = |i| RawEvent {
+                marks: Vec::new(),
+                kind: RawEventKind::Notes(vec![RawHead::plain(i as i32)]),
+                durations: vec![(Rational::QUARTER, 0.0), (Rational::HALF, 3.0)],
+                voice: None,
+                tuplet: None,
+                x: 100 * i as u32,
+            };
+            let measure = RawMeasure {
+                events: (0..quarters).map(quarter).collect(),
+                ..Default::default()
+            };
+            RawSystem {
+                staves: vec![RawStaff {
+                    measures: vec![measure; count],
+                }],
+            }
+        };
+        assert_eq!(time_by_rhythm(&[&bars(3, 8)]), Time::new(3, 4).ok());
+        assert_eq!(time_by_rhythm(&[&bars(4, 8)]), None);
+        // Too few to tell.
+        assert_eq!(time_by_rhythm(&[&bars(3, 4)]), None);
     }
 
     #[test]

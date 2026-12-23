@@ -17,7 +17,7 @@ use crate::ties::attach_ties;
 
 /// A symbol the learned detector found, in pixels of the page it was
 /// given (the same page the layout is read from).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Found {
     /// The detector's class name: `noteheadBlack`, `rest8th`,
     /// `accidentalFlat`, …
@@ -45,32 +45,85 @@ impl Found {
     }
 }
 
-/// Which of `staves` each symbol belongs to: the nearest, if it is within
-/// six staff spaces of it (ledger lines, flags and dots reach that far;
-/// chord symbols and lyrics further out are not wanted).
+/// How far from a staff its symbols can be, in staff spaces: ledger
+/// lines, flags and dots reach that far; chord symbols and lyrics further
+/// out are not wanted.
+const REACH: f64 = 6.0;
+
+/// Which of `staves`, all those of the page, each symbol belongs to: the
+/// nearest, if it is within [`REACH`] of it, but for a notehead between
+/// two staves the one its ledger lines lead to. What is only looked up at
+/// a head or its stem ([`goes_with_a_head`]) is given to every staff in
+/// reach, for it may be nearer to another than its head is.
 pub fn by_staff<'a>(found: &'a [Found], staves: &[&Staff]) -> Vec<Vec<&'a Found>> {
+    let ledgers: Vec<&Found> = found.iter().filter(|f| f.class == "ledger").collect();
     let mut out = vec![Vec::new(); staves.len()];
     for f in found {
         let y = f.y();
-        let nearest = staves
+        let mut near: Vec<(usize, f64)> = staves
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let d = if y < s.top() {
-                    s.top() - y
-                } else {
-                    (y - s.bottom()).max(0.0)
-                };
-                (i, d, s.staff_space)
+                let beyond = (s.top() - y).max(y - s.bottom()).max(0.0);
+                (i, beyond / s.staff_space)
             })
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((i, d, sp)) = nearest {
-            if d <= 6.0 * sp {
+            .filter(|&(_, d)| d <= REACH)
+            .collect();
+        if goes_with_a_head(&f.class) {
+            for (i, _) in near {
                 out[i].push(f);
             }
+            continue;
         }
+        near.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let owner = match near[..] {
+            [] => continue,
+            [(i, _)] => i,
+            [(i, d), (j, _), ..] => {
+                let led = |k: usize| led_to(f, staves[k], &ledgers);
+                let further = f.class.starts_with("notehead") && d > 1.0;
+                if further && led(j) > led(i) + 0.5 {
+                    j
+                } else {
+                    i
+                }
+            }
+        };
+        out[owner].push(f);
     }
     out
+}
+
+/// Whether symbols of this class count only where they are attached to a
+/// notehead or its stem.
+fn goes_with_a_head(class: &str) -> bool {
+    matches!(class, "stem" | "beam" | "augmentationDot")
+        || class.starts_with("flag")
+        || class.starts_with("accidental")
+}
+
+/// How many of the ledger lines that `head` would need to be on `staff`
+/// are there, as a share of them.
+fn led_to(head: &Found, staff: &Staff, ledgers: &[&Found]) -> f64 {
+    let sp = staff.staff_space;
+    let (edge, away) = if head.y() < staff.top() {
+        (staff.top(), -1.0)
+    } else {
+        (staff.bottom(), 1.0)
+    };
+    let needed = (((head.y() - edge).abs() + 0.25 * sp) / sp).floor() as usize;
+    if needed == 0 {
+        return 1.0;
+    }
+    let there = (1..=needed)
+        .filter(|&k| {
+            let y = edge + away * k as f64 * sp;
+            ledgers
+                .iter()
+                .any(|l| (l.y() - y).abs() < 0.3 * sp && l.x0 < head.x() && head.x() < l.x1)
+        })
+        .count();
+    there as f64 / needed as f64
 }
 
 /// The staff position (half spaces above the bottom line) at height `y`.
@@ -106,6 +159,7 @@ pub fn heads(clean: &GrayImage, staff: &Staff, found: &[&Found], x0: u32, x1: u3
     let mut heads: Vec<Head> = found
         .iter()
         .filter(inside)
+        .filter(|f| surest(f, found, "notehead", sp))
         .filter_map(|f| {
             let (kind, cross) = match f.class.as_str() {
                 "noteheadBlack" => (HeadKind::Filled, false),
@@ -123,6 +177,7 @@ pub fn heads(clean: &GrayImage, staff: &Staff, found: &[&Found], x0: u32, x1: u3
                 kind,
                 stem: None,
                 beams: 0,
+                maybe_beams: None,
                 dotted: false,
                 accidental: None,
                 tied: false,
@@ -163,9 +218,6 @@ pub fn heads(clean: &GrayImage, staff: &Staff, found: &[&Found], x0: u32, x1: u3
     for head in &mut heads {
         head.stem = notes::find_stem(&ink, head, sp).or_else(|| learned_stem(&stems, head, sp));
         if let Some(stem) = head.stem {
-            // On a clean page the ink says how many beams cross the stem;
-            // where it breaks up, the detector's beams do.
-            let beams = notes::count_beams(&ink, head, stem, sp).max(beams_at(&beams, stem, sp));
             let flag = flags
                 .iter()
                 .filter(|(f, _)| {
@@ -176,7 +228,13 @@ pub fn heads(clean: &GrayImage, staff: &Staff, found: &[&Found], x0: u32, x1: u3
                 .map(|&(_, n)| n)
                 .max()
                 .unwrap_or(0);
-            head.beams = beams.max(flag);
+            // The detector is seldom wrong about beams and flags, while the
+            // ink beside a stem is also that of slurs, accidentals and bits
+            // of staff lines: where the two disagree, that is a doubt.
+            let seen = beams_at(&beams, stem, sp).max(flag);
+            let ink = notes::count_beams(&ink, head, stem, sp);
+            head.beams = seen;
+            head.maybe_beams = (ink != seen).then_some(ink);
         }
     }
 
@@ -283,6 +341,31 @@ fn beams_at(beams: &[&Found], stem: Stem, sp: f64) -> u8 {
     n.min(4) as u8
 }
 
+/// Where `staff` ends, if its lines were lost sight of at `right`, before
+/// the column `usual` where the page's staves end (they rise or fall on a
+/// page that isn't flat): at the last barline the detector found there,
+/// with music leading to it.
+pub fn end_of_staff(staff: &Staff, found: &[Found], right: u32, usual: u32) -> u32 {
+    let sp = staff.staff_space;
+    let middle = (staff.top() + staff.bottom()) / 2.0;
+    let (from, to) = (right as f64, usual as f64 + 1.5 * sp);
+    let music = |x: f64| {
+        found.iter().any(|f| {
+            (f.class.starts_with("notehead") || f.class.starts_with("rest"))
+                && (f.y() - middle).abs() < 5.0 * sp
+                && from - 4.0 * sp < f.x()
+                && f.x() < x
+        })
+    };
+    found
+        .iter()
+        .filter(|f| f.class == "barline" && f.x() > from && f.x() <= to)
+        .filter(|f| (f.y() - middle).abs() < sp && f.height() < 6.0 * sp)
+        .filter(|f| music(f.x()))
+        .map(|f| f.x1.round() as u32)
+        .fold(right, u32::max)
+}
+
 /// The column (centre) of each repeat dot found in `staff`.
 pub fn repeat_dots(staff: &Staff, found: &[Found]) -> Vec<f64> {
     found
@@ -309,7 +392,11 @@ pub fn with_barlines(
     let sp = staff.staff_space;
     for f in found.iter().filter(|f| f.class == "barline") {
         // A barline joining a system's staves is one box over them all.
-        if f.y0 > staff.top() + 0.6 * sp || f.y1 < staff.bottom() - 0.6 * sp {
+        // On a staff that isn't level, a single one can be a little off.
+        let level = f.y0 <= staff.top() + 0.6 * sp && f.y1 >= staff.bottom() - 0.6 * sp;
+        let whole = f.height() > 3.5 * sp && f.height() < 6.0 * sp;
+        let near = (f.y() - (staff.top() + staff.bottom()) / 2.0).abs() < sp;
+        if !level && !(whole && near) {
             continue;
         }
         if f.x1 <= left as f64 + sp || f.x0 > right as f64 + sp {
@@ -342,34 +429,26 @@ pub fn with_barlines(
     grouped
 }
 
-/// `marks` (tuplet numbers read from the pixels: centre and number) with
-/// the numbers the detector read between columns `x0` and `x1` that they
-/// lack.
-pub fn with_tuplet_marks(
-    mut marks: Vec<(f64, f64, u8)>,
-    staff: &Staff,
-    found: &[&Found],
-    x0: u32,
-    x1: u32,
-) -> Vec<(f64, f64, u8)> {
+/// How sure the detector must be of a tuplet number: they are rare, and
+/// one that isn't there spoils its whole measure.
+const TUPLET_SURE: f32 = 0.5;
+
+/// The tuplet numbers the detector read between columns `x0` and `x1`,
+/// left to right: centre and number.
+pub fn tuplet_numbers(staff: &Staff, found: &[&Found], x0: u32, x1: u32) -> Vec<(f64, f64, u8)> {
     let sp = staff.staff_space;
-    for f in found {
-        let Some(n) = f
-            .class
-            .strip_prefix("tuplet")
-            .and_then(|n| n.parse::<u8>().ok())
-        else {
-            continue;
-        };
-        let (x, y) = (f.x(), f.y());
-        if x < x0 as f64 || x > x1 as f64 {
-            continue;
-        }
-        if !marks
-            .iter()
-            .any(|&(mx, my, _)| (mx - x).abs() < sp && (my - y).abs() < sp)
-        {
-            marks.push((x, y, n));
+    let mut sure: Vec<(&Found, u8)> = found
+        .iter()
+        .filter(|f| f.score >= TUPLET_SURE && f.x() >= x0 as f64 && f.x() <= x1 as f64)
+        .filter_map(|f| Some((*f, f.class.strip_prefix("tuplet")?.parse().ok()?)))
+        .collect();
+    sure.sort_by(|a, b| b.0.score.total_cmp(&a.0.score));
+    // One number in one place: the surest.
+    let mut marks: Vec<(f64, f64, u8)> = Vec::new();
+    for (f, n) in sure {
+        let taken = |&(x, y, _): &(f64, f64, u8)| (x - f.x()).abs() < sp && (y - f.y()).abs() < sp;
+        if !marks.iter().any(taken) {
+            marks.push((f.x(), f.y(), n));
         }
     }
     marks.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -541,6 +620,18 @@ fn push_slide(
     });
 }
 
+/// Whether `f` is the detector's surest guess at what is drawn there among
+/// those of `found` whose class starts with `kind`: one blotted head can be
+/// read as both a half and a quarter.
+fn surest(f: &Found, found: &[&Found], kind: &str, sp: f64) -> bool {
+    !found.iter().any(|o| {
+        o.class.starts_with(kind)
+            && o.score > f.score
+            && (o.x() - f.x()).abs() < 0.5 * sp
+            && (o.y() - f.y()).abs() < 0.35 * sp
+    })
+}
+
 /// The rests among `found` (one staff's symbols) between columns `x0`
 /// and `x1`.
 pub fn rests(staff: &Staff, found: &[&Found], x0: u32, x1: u32) -> Vec<Rest> {
@@ -549,6 +640,7 @@ pub fn rests(staff: &Staff, found: &[&Found], x0: u32, x1: u32) -> Vec<Rest> {
     let mut rests: Vec<Rest> = found
         .iter()
         .filter(inside)
+        .filter(|f| surest(f, found, "rest", sp))
         .filter_map(|f| {
             // Each kind's usual height, in staff spaces, to tell a cue's.
             let (kind, height) = match f.class.as_str() {
@@ -611,6 +703,24 @@ mod tests {
             y1: y + h / 2.0,
             text: None,
         }
+    }
+
+    #[test]
+    fn a_head_read_two_ways_is_the_surer_one() {
+        let page = GrayImage::from_pixel(400, 300, image::Luma([255]));
+        let all = [
+            found("noteheadBlack", 100.0, 135.0, 13.0, 11.0),
+            Found {
+                score: 0.4,
+                ..found("noteheadHalf", 101.0, 136.0, 13.0, 11.0)
+            },
+            // A second beside it is another head.
+            found("noteheadBlack", 112.0, 130.0, 13.0, 11.0),
+        ];
+        let all: Vec<&Found> = all.iter().collect();
+        let heads = heads(&page, &staff(), &all, 0, 400);
+        assert_eq!(heads.len(), 2);
+        assert!(heads.iter().all(|h| h.kind == HeadKind::Filled));
     }
 
     #[test]
@@ -692,17 +802,21 @@ mod tests {
     }
 
     #[test]
-    fn tuplet_numbers_join_those_read_from_the_pixels() {
+    fn tuplet_numbers_are_the_sure_ones_one_in_a_place() {
         let staff = staff();
-        let all = [
+        let mut all = [
             found("tuplet5", 100.0, 80.0, 6.0, 9.0),
             found("tuplet3", 200.0, 80.0, 6.0, 9.0),
             found("tuplet", 200.0, 82.0, 60.0, 14.0),
+            found("tuplet6", 201.0, 81.0, 6.0, 9.0),
+            found("tuplet3", 250.0, 80.0, 6.0, 9.0),
             found("tuplet3", 500.0, 80.0, 6.0, 9.0),
         ];
+        all[3].score = 0.6;
+        all[4].score = 0.4;
         let refs: Vec<&Found> = all.iter().collect();
-        let marks = with_tuplet_marks(vec![(201.0, 81.0, 3)], &staff, &refs, 0, 300);
-        assert_eq!(marks, [(100.0, 80.0, 5), (201.0, 81.0, 3)]);
+        let marks = tuplet_numbers(&staff, &refs, 0, 300);
+        assert_eq!(marks, [(100.0, 80.0, 5), (200.0, 80.0, 3)]);
     }
 
     /// The marks read among `more`, at black heads at 100 and 200 on the

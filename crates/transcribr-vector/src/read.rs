@@ -844,6 +844,7 @@ impl StaffMeasure<'_, '_> {
                 kind,
                 stem,
                 beams,
+                maybe_beams: None,
                 dotted: self.dotted(right, g.g.y),
                 accidental: None,
                 tied: false,
