@@ -2887,7 +2887,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "image",
@@ -2904,7 +2904,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-detector"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "ort",
@@ -2914,7 +2914,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-input"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fax",
  "flate2",
@@ -2927,7 +2927,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-ir"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "serde",
@@ -2936,7 +2936,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-musicxml"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "quick-xml",
@@ -2947,7 +2947,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-omr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "imageproc 0.27.0",
@@ -2958,7 +2958,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-pipeline"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "serde",
@@ -2974,7 +2974,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-sanitize"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "proptest",
  "serde",
@@ -2986,7 +2986,7 @@ dependencies = [
 
 [[package]]
 name = "transcribr-vector"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hayro",
  "kurbo",
@@ -3380,7 +3380,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
