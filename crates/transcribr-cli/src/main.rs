@@ -24,7 +24,7 @@ struct Cli {
     empty: Option<String>,
 
     /// Where to write the score: MusicXML, compressed if the name ends in
-    /// `.mxl`, or with MuseScore installed, `.mscz`. Required unless only
+    /// `.mxl`, or `.mscz`. Required unless only
     /// `--debug-dir` output is wanted.
     #[arg(short, long)]
     output: Option<PathBuf>,
@@ -59,7 +59,7 @@ struct Cli {
 
     /// Merge score files, usually one part each, into one full score
     /// instead of transcribing anything. Takes MusicXML (`.musicxml`,
-    /// `.mxl`) and, with MuseScore installed, `.mscz`; the parts are in
+    /// `.mxl`) and `.mscz`, which only MuseScore can read; the parts are in
     /// the order given. `--output` may be any of these too.
     #[arg(long, requires = "output", conflicts_with_all = ["empty", "debug_dir", "instrument", "session", "review", "from_session", "choices"])]
     merge: bool,
@@ -208,8 +208,9 @@ fn run(cli: Cli) -> Result<(), CliError> {
 fn merge(inputs: &[PathBuf], output: &std::path::Path, mxl: bool) -> Result<(), CliError> {
     transcribr_pipeline::merge::check_output(inputs, output).map_err(CliError::Merge)?;
     let merged = transcribr_pipeline::merge::merge(inputs).map_err(CliError::Merge)?;
-    transcribr_pipeline::merge::save(&merged.musicxml, output, mxl, None)
+    let left_out = transcribr_pipeline::merge::save(&merged.musicxml, output, mxl, None)
         .map_err(CliError::Merge)?;
+    warn_left_out(&left_out);
     for warning in &merged.warnings {
         eprintln!("warning: {warning}");
     }
@@ -245,7 +246,19 @@ fn write_score(
     }
     let musicxml = String::from_utf8(written.bytes)
         .map_err(|e| CliError::Save(format!("{}: {e}", output.display())))?;
-    transcribr_pipeline::merge::save(&musicxml, output, mxl, None).map_err(CliError::Save)
+    let left_out = transcribr_pipeline::merge::save(&musicxml, output, mxl, None);
+    warn_left_out(&left_out.map_err(CliError::Save)?);
+    Ok(())
+}
+
+/// Says what of a score there was no place for in a MuseScore file.
+fn warn_left_out(what: &[String]) {
+    if !what.is_empty() {
+        eprintln!(
+            "warning: left out, as only MuseScore itself can take them over: {}",
+            what.join(", ")
+        );
+    }
 }
 
 /// Recognizes every page, logging each and writing an overlay per page

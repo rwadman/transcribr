@@ -132,7 +132,8 @@ window with unsaved work in turn, and Cancel in one stops it.
 - **MuseScore template**: a `.mscz`, `.mscx` or `.mss` file. MuseScore files
   get its style (page size, fonts, spacing) and the title frame of its first
   page, with the score's own title and names in it. Its instruments aren't used.
-- **MuseScore**: where it is, if it isn't found by itself.
+- **MuseScore**: where it is, if it isn't found by itself. It is only needed for
+  "Open in MuseScore".
 - **Keys**: those in `ui/keys.ts`. A key two things would share is refused.
   Those that go with what they write (note letters, digits, arrows, Esc, Enter,
   ⌫ and the tuplets') can't be changed.
@@ -144,8 +145,8 @@ file's name. The Export screen lists every part of the score with its name and
 instrument, to change either. A name that was printed or given stays when the
 instrument changes, unless it's another instrument's.
 
-A MuseScore file is made by MuseScore from the MusicXML, then finished by
-transcribr: `PLAN.md`, section 1, has what and why. "Open in MuseScore" opens
+transcribr writes MuseScore files itself (`PLAN.md`, section 1), so MuseScore
+needn't be installed to save one. "Open in MuseScore" opens
 the saved score. If it hasn't been saved since it last changed, it first asks
 where to: MuseScore saves to the file it has open, so a temporary one could be
 lost.

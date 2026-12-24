@@ -1,11 +1,13 @@
 //! Merging score files into one: reading each kind of file, merging them
 //! ([`transcribr_musicxml::merge`]) and writing the kind asked for.
-//! MuseScore's own files go through MuseScore, which must be installed.
+//! We write MuseScore files ourselves; to read them, MuseScore must be
+//! installed.
 
 use std::path::{Path, PathBuf};
 
 use transcribr_musicxml::{MergeInput, Merged};
 
+use crate::mscx;
 use crate::mscz::{self, Finish, Template};
 use crate::musescore;
 
@@ -90,53 +92,78 @@ pub fn merge(inputs: &[PathBuf]) -> Result<Merged, String> {
 
 /// Writes merged MusicXML to `output`: as a MuseScore file, compressed
 /// or plain, by its extension (or compressed if `mxl` is set). A MuseScore
-/// file gets the look of `template`.
+/// file gets the look of `template`. Returns what of the score couldn't go in
+/// a MuseScore file, which is nothing unless it comes from another program.
 pub fn save(
     musicxml: &str,
     output: &Path,
     mxl: bool,
     template: Option<&Template>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let failed = |e: String| format!("{}: {e}", output.display());
     if is_musescore(output) {
-        let scratch = Scratch::new()?;
-        let plain = scratch.0.join("merged.musicxml");
-        let made = scratch.0.join(format!("merged-out.{}", extension(output)));
-        std::fs::write(&plain, musicxml).map_err(|e| failed(e.to_string()))?;
-        let style = match template.and_then(|t| t.style.as_deref()) {
-            Some(style) => {
-                let path = scratch.0.join("template.mss");
-                std::fs::write(&path, style).map_err(|e| failed(e.to_string()))?;
-                Some(path)
-            }
-            None => None,
-        };
-        musescore::convert_styled(&[(plain, made.clone())], style.as_deref(), &scratch.0)?;
-        let with = Finish {
-            credits: &transcribr_musicxml::credits(musicxml).map_err(failed)?,
-            wavy_glissandos: &transcribr_musicxml::wavy_glissandos(musicxml).map_err(failed)?,
-            signs: &transcribr_musicxml::signs(musicxml).map_err(failed)?,
-            template,
-        };
-        let bytes = std::fs::read(&made).map_err(|e| failed(e.to_string()))?;
-        let finished = if extension(output) == "mscz" {
-            mscz::finish(&bytes, &with).map_err(failed)?
+        let score = mscx::write(musicxml).map_err(failed)?;
+        // MuseScore, if it is there, has a place for all it reads.
+        if !score.left_out.is_empty() && musescore::find().is_some() {
+            convert(musicxml, output, template)?;
+            return Ok(Vec::new());
+        }
+        let credits = transcribr_musicxml::credits(musicxml).map_err(failed)?;
+        let bytes = if extension(output) == "mscz" {
+            let name = output.file_stem().map(|s| s.to_string_lossy());
+            let name = name.as_deref().unwrap_or("score");
+            mscz::pack(&score, name, &credits, template).map_err(failed)?
         } else {
-            let score = String::from_utf8(bytes).map_err(|e| failed(e.to_string()))?;
-            let score = mscz::finish_score(&score, &with).map_err(failed)?;
-            score.into_bytes()
+            let text = mscz::pack_plain(&score, &credits, template).map_err(failed)?;
+            text.into_bytes()
         };
-        std::fs::write(&made, finished).map_err(|e| failed(e.to_string()))?;
-        // Only a finished file replaces one that's there.
-        std::fs::copy(&made, output).map_err(|e| failed(e.to_string()))?;
-        return Ok(());
+        std::fs::write(output, bytes).map_err(|e| failed(e.to_string()))?;
+        return Ok(score.left_out);
     }
     let bytes = if mxl || crate::is_mxl(output) {
         transcribr_musicxml::write_mxl(musicxml).map_err(|e| failed(e.to_string()))?
     } else {
         musicxml.as_bytes().to_vec()
     };
-    std::fs::write(output, bytes).map_err(|e| failed(e.to_string()))
+    std::fs::write(output, bytes).map_err(|e| failed(e.to_string()))?;
+    Ok(Vec::new())
+}
+
+/// Has MuseScore make a MuseScore file of a score from another program, with
+/// things in it that [`mscx`] has no place for.
+fn convert(musicxml: &str, output: &Path, template: Option<&Template>) -> Result<(), String> {
+    let failed = |e: String| format!("{}: {e}", output.display());
+    let scratch = Scratch::new()?;
+    let plain = scratch.0.join("merged.musicxml");
+    let made = scratch.0.join(format!("merged-out.{}", extension(output)));
+    std::fs::write(&plain, musicxml).map_err(|e| failed(e.to_string()))?;
+    let style = match template.and_then(|t| t.style.as_deref()) {
+        Some(style) => {
+            let path = scratch.0.join("template.mss");
+            std::fs::write(&path, style).map_err(|e| failed(e.to_string()))?;
+            Some(path)
+        }
+        None => None,
+    };
+    musescore::convert_styled(&[(plain, made.clone())], style.as_deref(), &scratch.0)?;
+    let with = Finish {
+        credits: &transcribr_musicxml::credits(musicxml).map_err(failed)?,
+        wavy_glissandos: &transcribr_musicxml::wavy_glissandos(musicxml).map_err(failed)?,
+        signs: &transcribr_musicxml::signs(musicxml).map_err(failed)?,
+        template,
+    };
+    let bytes = std::fs::read(&made).map_err(|e| failed(e.to_string()))?;
+    let finished = if extension(output) == "mscz" {
+        mscz::finish(&bytes, &with).map_err(failed)?
+    } else {
+        let score = String::from_utf8(bytes).map_err(|e| failed(e.to_string()))?;
+        let score = mscz::finish_score(&score, &with).map_err(failed)?;
+        score.into_bytes()
+    };
+    std::fs::write(&made, finished).map_err(|e| failed(e.to_string()))?;
+    // Only a finished file replaces one that's there.
+    std::fs::copy(&made, output).map_err(|e| failed(e.to_string()))?;
+    Ok(())
 }
 
 /// UTF-8, or UTF-16 with a byte order mark, as some programs export.
@@ -207,6 +234,21 @@ mod tests {
         let out = dir.0.join("out.mxl");
         save(&merged.musicxml, &out, false, None).unwrap();
         assert_eq!(merge(&[out]).unwrap().parts, ["Flute", "Bass"]);
+    }
+
+    #[test]
+    fn a_musescore_file_is_written_without_musescore() {
+        let dir = Scratch::new().unwrap();
+        let flute = dir.0.join("a.musicxml");
+        write_part(&flute, "Flute");
+        let merged = merge(&[flute]).unwrap();
+        for name in ["out.mscz", "out.mscx"] {
+            let out = dir.0.join(name);
+            let left_out = save(&merged.musicxml, &out, false, None).unwrap();
+            assert!(left_out.is_empty(), "{left_out:?}");
+            // It reads as one.
+            Template::read(&out).unwrap();
+        }
     }
 
     #[test]

@@ -72,19 +72,8 @@ pub fn signs(musicxml: &str) -> Result<Vec<Sign>, String> {
     for (measure, bar) in bars {
         for direction in bar.all("direction") {
             for printed in direction.all("direction-type").flat_map(|t| &t.children) {
-                let says = |name: &str| {
-                    direction
-                        .find("sound")
-                        .is_some_and(|s| s.get(name).is_some())
-                };
-                let kind = match printed.name.as_str() {
-                    "segno" => SignKind::Segno,
-                    "coda" => SignKind::Coda,
-                    "words" if says("dalsegno") => SignKind::DalSegno,
-                    "words" if says("dacapo") => SignKind::DaCapo,
-                    "words" if says("tocoda") => SignKind::ToCoda,
-                    "words" if says("fine") => SignKind::Fine,
-                    _ => continue,
+                let Some(kind) = sign_kind(direction, printed) else {
+                    continue;
                 };
                 found.insert(Sign {
                     measure,
@@ -95,4 +84,22 @@ pub fn signs(musicxml: &str) -> Result<Vec<Sign>, String> {
         }
     }
     Ok(found.into_iter().collect())
+}
+
+/// Which sign `printed`, in a `<direction>`, is; `None` if it is other text
+/// or another mark.
+pub fn sign_kind(direction: &Element, printed: &Element) -> Option<SignKind> {
+    let says = |name: &str| {
+        let sound = direction.find("sound");
+        sound.is_some_and(|s| s.get(name).is_some())
+    };
+    Some(match printed.name.as_str() {
+        "segno" => SignKind::Segno,
+        "coda" => SignKind::Coda,
+        "words" if says("dalsegno") => SignKind::DalSegno,
+        "words" if says("dacapo") => SignKind::DaCapo,
+        "words" if says("tocoda") => SignKind::ToCoda,
+        "words" if says("fine") => SignKind::Fine,
+        _ => return None,
+    })
 }

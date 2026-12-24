@@ -20,6 +20,8 @@ use transcribr_musicxml::{Sign, SignKind};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::mscx::Mscx;
+
 /// Files a template can be.
 pub const TEMPLATE_TYPES: &[&str] = &["mscz", "mscx", "mss"];
 
@@ -113,6 +115,10 @@ pub fn finish(mscz: &[u8], with: &Finish) -> Result<Vec<u8>, String> {
             files.push((picture.clone(), bytes.clone()));
         }
     }
+    zipped(files)
+}
+
+fn zipped(files: Files) -> Result<Vec<u8>, String> {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for (name, bytes) in files {
@@ -121,6 +127,103 @@ pub fn finish(mscz: &[u8], with: &Finish) -> Result<Vec<u8>, String> {
     }
     let zip = zip.finish().map_err(|e| e.to_string())?;
     Ok(zip.into_inner())
+}
+
+/// A MuseScore file of `score`, which we wrote ourselves: with the titles and
+/// what `template` says about how it looks. `name` is what the score is
+/// called inside it.
+pub fn pack(
+    score: &Mscx,
+    name: &str,
+    credits: &Heading,
+    template: Option<&Template>,
+) -> Result<Vec<u8>, String> {
+    let with = Finish {
+        credits,
+        wavy_glissandos: &[],
+        signs: &[],
+        template,
+    };
+    let text = finish_score(&score.score, &with)?;
+    let mut files: Files = vec![
+        (
+            "score_style.mss".to_string(),
+            style(score, template)?.into(),
+        ),
+        (format!("{name}.mscx"), text.into_bytes()),
+    ];
+    let pictures = template.iter().flat_map(|t| &t.pictures);
+    files.extend(pictures.map(|(n, bytes)| (n.clone(), bytes.clone())));
+    let listed: String = files
+        .iter()
+        .map(|(n, _)| format!("<rootfile full-path=\"{}\"/>\n", escape(n.as_str())))
+        .collect();
+    let container = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<container>\n<rootfiles>\n\
+         {listed}</rootfiles>\n</container>\n"
+    );
+    files.push(("META-INF/container.xml".to_string(), container.into_bytes()));
+    zipped(files)
+}
+
+/// The same as text, for a file that isn't zipped.
+pub fn pack_plain(
+    score: &Mscx,
+    credits: &Heading,
+    template: Option<&Template>,
+) -> Result<String, String> {
+    let with = Finish {
+        credits,
+        wavy_glissandos: &[],
+        signs: &[],
+        template,
+    };
+    let text = finish_score(&score.score, &with)?;
+    let style = style(score, template)?;
+    let inside = elements(&style)?;
+    let own = inside.iter().find(|e| e.name == "Style");
+    let own = own.map_or("", |e| &style[e.all.clone()]);
+    Ok(text.replacen("<Score>\n", &format!("<Score>\n{own}\n"), 1))
+}
+
+/// The style of `score`: the template's, but multi-bar rests are printed as
+/// such if there are any.
+fn style(score: &Mscx, template: Option<&Template>) -> Result<String, String> {
+    let mut style = template.and_then(|t| t.style.clone()).unwrap_or_else(|| {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<museScore version=\"{}\">\n\
+             <Style>\n</Style>\n</museScore>\n",
+            crate::mscx::VERSION
+        )
+    });
+    if score.multi_rests {
+        style = with_style(&style, "createMultiMeasureRests", 1)?;
+        if template.is_none() {
+            // A bar by itself is not one of them, and has no "1" over it.
+            style = with_style(&style, "minEmptyMeasures", 2)?;
+            style = with_style(&style, "singleMeasureMMRestShowNumber", 0)?;
+        }
+    }
+    Ok(style)
+}
+
+/// `style` with `name` set to `value`.
+fn with_style(style: &str, name: &str, value: u8) -> Result<String, String> {
+    let found = elements(style)?;
+    let set = format!("<{name}>{value}</{name}>");
+    let change = if let Some(e) = found.iter().find(|e| e.name == name) {
+        (e.all.clone(), set)
+    } else {
+        let whole = found.iter().find(|e| e.name == "Style");
+        let whole = whole.ok_or("the template's style has nothing in it")?;
+        if whole.inside.end == whole.all.end {
+            // Just "<Style/>".
+            (whole.all.clone(), format!("<Style>{set}</Style>"))
+        } else {
+            (whole.inside.end..whole.inside.end, set)
+        }
+    };
+    Ok(replaced(style, vec![change]))
 }
 
 /// The same for a score that isn't zipped.
@@ -196,11 +299,7 @@ fn play_signs(
             let Some(bar) = bars.get(sign.measure) else {
                 continue;
             };
-            let printed = match sign.kind {
-                SignKind::Segno => "<sym>segno</sym>".to_string(),
-                SignKind::Coda => "<sym>coda</sym>".to_string(),
-                _ => partial_escape(sign.text.as_str()).into_owned(),
-            };
+            let printed = printed(sign);
             let is_it = |e: &&Found| {
                 matches!(e.name.as_str(), "StaffText" | "SystemText")
                     && within(e, "text").any(|t| xml[t.inside.clone()].trim() == printed)
@@ -212,14 +311,24 @@ fn play_signs(
             if let (0, false, Some(voice)) = (index, texts.is_empty(), within(bar, "voice").next())
             {
                 let at = voice.all.start;
-                changes.push((at..at, played(sign, &printed)));
+                changes.push((at..at, played(sign)));
             }
         }
     }
 }
 
+/// What is printed for `sign`, as MuseScore's text.
+fn printed(sign: &Sign) -> String {
+    match sign.kind {
+        SignKind::Segno => "<sym>segno</sym>".to_string(),
+        SignKind::Coda => "<sym>coda</sym>".to_string(),
+        _ => partial_escape(sign.text.as_str()).into_owned(),
+    }
+}
+
 /// `sign` as MuseScore writes it.
-fn played(sign: &Sign, printed: &str) -> String {
+pub(crate) fn played(sign: &Sign) -> String {
+    let printed = printed(sign);
     let marker = |side: &str, label: &str| {
         format!(
             "<Marker><style>repeat_{side}</style><text>{printed}</text>\
@@ -579,5 +688,26 @@ mod tests {
                 "{bytes:?}"
             );
         }
+    }
+
+    #[test]
+    fn our_own_score_is_packed_with_the_look_of_the_template() {
+        let score = Mscx {
+            score: MADE.to_string(),
+            multi_rests: true,
+            left_out: Vec::new(),
+        };
+        let template = Template::of(TEMPLATE.as_bytes().to_vec()).unwrap();
+        let packed = pack(&score, "Song", &credits(), Some(&template)).unwrap();
+        let files = unzip(&packed).unwrap();
+        assert_eq!(main_score(&files).unwrap(), "Song.mscx");
+        let style = text_of(&files, "score_style.mss").unwrap();
+        assert!(style.contains("<spatium>1.6</spatium>"), "{style}");
+        assert!(style.contains("<createMultiMeasureRests>1</createMultiMeasureRests>"));
+        assert!(!style.contains("minEmptyMeasures"), "{style}");
+        let text = text_of(&files, "Song.mscx").unwrap();
+        assert!(text.contains("Song &amp; Dance"), "{text}");
+        let listed = text_of(&files, "META-INF/container.xml").unwrap();
+        assert!(listed.contains("full-path=\"Song.mscx\""), "{listed}");
     }
 }
