@@ -193,32 +193,45 @@ fn read_line(
         return Vec::new();
     };
     let ink = strip.ink();
-    let staves = std::iter::once(line)
+    let staves: Vec<StaffLayout> = std::iter::once(line)
         .chain(others.iter().copied())
         .flat_map(|l| staves_of(&ink, l))
         .collect();
     let mut order: Vec<usize> = (0..line.bars.len()).collect();
     order.sort_by_key(|&i| line.bars[i].x0);
-    let bars: Vec<GivenBar> = order
-        .iter()
-        .map(|&i| &line.bars[i])
-        .map(|b| GivenBar {
-            x0: b.x0,
-            x1: b.x1,
+    let found = strip.symbols();
+    // Staves with barlines of their own are read with those, each time with
+    // the whole line around them.
+    let bars_on = |staff: usize| -> Vec<GivenBar> {
+        let bars = order.iter().map(|&i| &line.bars[i]);
+        bars.map(|b| GivenBar {
+            x0: b.on(staff).0,
+            x1: b.on(staff).1,
             rest: b.multi_rest.is_some_and(|c| c >= 2),
         })
-        .collect();
-    let found = strip.symbols();
-    let read = read_given(&ink, staves, line.staves.len(), &bars, found.as_deref());
+        .collect()
+    };
+    let mut read: Vec<(Vec<GivenBar>, RawSystem)> = Vec::new();
+    for &(staff, _) in wanted {
+        let bars = bars_on(staff);
+        if !read.iter().any(|(b, _)| *b == bars) {
+            let staves: Vec<StaffLayout> = staves.clone();
+            let system = read_given(&ink, staves, line.staves.len(), &bars, found.as_deref());
+            read.push((bars, system));
+        }
+    }
     wanted
         .iter()
         .filter_map(|&(staff, bar)| {
             let at = order.iter().position(|&i| i == bar)?;
+            let own = bars_on(staff);
+            let (_, read) = read.iter().find(|(bars, _)| *bars == own)?;
+            let (x0, x1) = line.bars[bar].on(staff);
             Some(Reread {
                 page: line.page,
                 staff: *line.staves.get(staff)?,
-                x0: line.bars[bar].x0,
-                x1: line.bars[bar].x1,
+                x0,
+                x1,
                 measure: read.staves.get(staff)?.measures.get(at)?.clone(),
             })
         })

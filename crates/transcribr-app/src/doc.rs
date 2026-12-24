@@ -169,7 +169,7 @@ impl Doc {
             let line = &structure.systems[wanted.line];
             wanted.bars.retain(|&(staff, bar)| {
                 let (y0, y1) = line.staves[staff];
-                let (x0, x1) = (line.bars[bar].x0, line.bars[bar].x1);
+                let (x0, x1) = line.bars[bar].on(staff);
                 let place = Bounds { x0, y0, x1, y1 };
                 let here = |m: &SessionMeasure| {
                     m.location

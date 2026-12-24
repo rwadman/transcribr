@@ -1056,6 +1056,50 @@ main {
   background: rgba(47, 111, 224, 0.2);
 }
 
+/* A barline a staff has beside the line's. */
+.own-barline {
+  position: absolute;
+  width: 0;
+  /* Past the staff, or the handle would hide it. */
+  box-sizing: content-box;
+  margin-top: -7px;
+  padding: 7px 0;
+  border-left: 2px solid #2f6fe0;
+  transform: translateX(-1px);
+  pointer-events: none;
+}
+
+/* The selected staff's barlines, to move on it alone: over the line's. */
+.staff-barline {
+  width: 12px;
+  transform: translateX(-50%);
+  cursor: ew-resize;
+  pointer-events: auto;
+  z-index: 3;
+}
+
+.staff-barline::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  width: 8px;
+  height: 14px;
+  box-sizing: border-box;
+  transform: translateY(-50%);
+  border-radius: 3px;
+  background: #fff;
+  border: 1.5px solid #2f6fe0;
+}
+
+.staff-barline:hover::before {
+  background: #2f6fe0;
+}
+
+.pages.drawing .staff-barline {
+  pointer-events: none;
+}
+
 .staff-name {
   position: absolute;
   right: calc(100% + 12px);

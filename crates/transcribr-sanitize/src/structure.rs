@@ -62,6 +62,10 @@ pub struct Bar {
     /// of the system) to the barline after it.
     pub x0: u32,
     pub x1: u32,
+    /// Its columns on each staff whose barlines a person set apart from the
+    /// line's, on a page tilted or written by hand. Empty: on none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<Option<(u32, u32)>>,
     /// The time signature, where it changes (always on the first bar of
     /// the piece).
     pub time: Option<(u8, u8)>,
@@ -85,6 +89,14 @@ pub struct Bar {
     pub flags: Vec<Flag>,
 }
 
+impl Bar {
+    /// Its first and last column on staff `staff`.
+    pub fn on(&self, staff: usize) -> (u32, u32) {
+        let own = self.columns.get(staff).copied().flatten();
+        own.unwrap_or((self.x0, self.x1))
+    }
+}
+
 /// A bar of one staff as read again, once a person had said where it is.
 /// It is known by its place: it counts for the bar that is exactly there,
 /// and for none once that has moved.
@@ -103,7 +115,7 @@ impl Reread {
     fn is_at(&self, line: &SystemBars, staff: usize, bar: &Bar) -> bool {
         self.page == line.page
             && Some(&self.staff) == line.staves.get(staff)
-            && (self.x0, self.x1) == (bar.x0, bar.x1)
+            && (self.x0, self.x1) == bar.on(staff)
     }
 
     /// Whether any music was read.
@@ -268,6 +280,7 @@ impl Structure {
                     bars.push(Bar {
                         x0: column.x0,
                         x1: column.x1,
+                        columns: Vec::new(),
                         time: bar_time,
                         keys: bar_keys,
                         clefs: bar_clefs,
@@ -823,15 +836,17 @@ impl SystemBars {
         if self.staves.get(staff) != Some(&(read.y0, read.y1)) {
             return true;
         }
-        let here = |m: &&RawMeasure| m.bounds.is_some_and(|b| (b.x0, b.x1) == (bar.x0, bar.x1));
-        match own.measures.iter().find(here) {
+        let here = |k: usize, m: &RawMeasure| m.bounds.is_some_and(|b| (b.x0, b.x1) == bar.on(k));
+        match own.measures.iter().find(|m| here(staff, m)) {
             Some(m) => m.multi_rest.is_some_and(|c| c >= 2),
+            // Its barlines were moved on this staff alone.
+            None if bar.columns.get(staff).is_some_and(Option::is_some) => true,
             // A staff can lack a bar that others of its line have.
             None => !system
                 .staves
                 .iter()
-                .flat_map(|s| &s.measures)
-                .any(|m| here(&m)),
+                .enumerate()
+                .any(|(k, s)| s.measures.iter().any(|m| here(k, m))),
         }
     }
 
@@ -921,9 +936,10 @@ impl SystemBars {
                 let same_bar = |m: &RawMeasure| {
                     let b = m.bounds.filter(|_| moved)?;
                     bars.iter().position(|bar| {
-                        let shared = (b.x1.min(bar.x1) + 1).saturating_sub(b.x0.max(bar.x0));
+                        let (x0, x1) = bar.on(k);
+                        let shared = (b.x1.min(x1) + 1).saturating_sub(b.x0.max(x0));
                         let longest = (b.x1 + 1).saturating_sub(b.x0);
-                        let longest = longest.max((bar.x1 + 1).saturating_sub(bar.x0));
+                        let longest = longest.max((x1 + 1).saturating_sub(x0));
                         shared as f64 >= 0.8 * longest as f64
                     })
                 };
@@ -931,7 +947,7 @@ impl SystemBars {
                 // starts where it did: a repeat sign ("%").
                 let same_start = |i: usize| {
                     staff.measures.iter().find(|m| {
-                        m.bounds.is_some_and(|b| b.x0 == bars[i].x0) || same_bar(m) == Some(i)
+                        m.bounds.is_some_and(|b| b.x0 == bars[i].on(k).0) || same_bar(m) == Some(i)
                     })
                 };
                 // What was found reading each bar again, if it was.
@@ -955,9 +971,9 @@ impl SystemBars {
                     .map(|(i, bar)| RawMeasure {
                         multi_rest: bar.multi_rest.filter(|&c| c >= 2),
                         bounds: Some(Bounds {
-                            x0: bar.x0,
+                            x0: bar.on(k).0,
                             y0,
-                            x1: bar.x1,
+                            x1: bar.on(k).1,
                             y1,
                         }),
                         clef: bar_clefs[i][placed[k]],
@@ -985,7 +1001,7 @@ impl SystemBars {
 
                 // The last bar starting at or before a column; anything
                 // before the first bar goes into the first.
-                let bar_at = |x: u32| bars.iter().rposition(|b| b.x0 <= x).unwrap_or(0);
+                let bar_at = |x: u32| bars.iter().rposition(|b| b.on(k).0 <= x).unwrap_or(0);
                 // Each event as (measure it was read in, its place there),
                 // and the bar it goes to.
                 let events: Vec<((usize, usize), &RawEvent, usize)> = staff
@@ -1045,9 +1061,9 @@ impl SystemBars {
                             .collect(),
                     };
                     let upper = earlier.iter().filter(|e| e.voice != Some(2)).count();
-                    let b = bars[bar];
-                    let width = (b.x1.saturating_sub(b.x0)).max(1) as f64;
-                    let across = ((column - b.x0 as f64) / width).clamp(0.0, 1.0);
+                    let (x0, x1) = bars[bar].on(k);
+                    let width = (x1.saturating_sub(x0)).max(1) as f64;
+                    let across = ((column - x0 as f64) / width).clamp(0.0, 1.0);
                     (bar, earlier.len(), upper, across)
                 };
                 for (m, measure) in staff.measures.iter().enumerate() {
@@ -1065,10 +1081,7 @@ impl SystemBars {
                         // A bar moved, cut or read again: how far a hairpin's end is
                         // between its notes there.
                         let past = match staff.measures[m].bounds {
-                            Some(b)
-                                if (b.x0, b.x1) != (bars[bar].x0, bars[bar].x1)
-                                    || music[bar].is_some() =>
-                            {
+                            Some(b) if (b.x0, b.x1) != bars[bar].on(k) || music[bar].is_some() => {
                                 let sp = b.y1.saturating_sub(b.y0) as f64 / 4.0;
                                 let here: Vec<&RawEvent> = match music[bar] {
                                     Some(read) => read.events.iter().collect(),
@@ -1088,7 +1101,7 @@ impl SystemBars {
                                     column(m, marking.at) + marking.kind.gap() * sp,
                                     last.and_then(|i| upper.get(i)).copied(),
                                     upper.get(before_upper).copied(),
-                                    bars[bar].x1 as f64,
+                                    bars[bar].on(k).1 as f64,
                                     sp,
                                 )
                             }
@@ -1453,6 +1466,7 @@ mod tests {
         let bar = |x0, x1| Bar {
             x0,
             x1,
+            columns: Vec::new(),
             time: None,
             keys: vec![None],
             clefs: Vec::new(),
@@ -1949,6 +1963,7 @@ mod tests {
                             .map(|b| Bar {
                                 x0: b * width,
                                 x1: b * width + width - 1,
+                                columns: Vec::new(),
                                 time: None,
                                 keys: Vec::new(),
                                 clefs: Vec::new(),
@@ -2148,6 +2163,37 @@ mod tests {
         assert_eq!(grouped.parts.len(), 2);
         xml(&grouped.score());
         assert_eq!(structure.drop_unused_parts(&mut pages.clone()), [0, 1]);
+    }
+
+    #[test]
+    fn a_staff_can_have_its_own_barlines() {
+        let mut pages = solo_then_two();
+        pages[0].systems.remove(0);
+        pages[0].systems[0].parts = Vec::new();
+        let mut structure = Structure::of(&pages);
+        // The lower staff's barline is before the last note of its first bar.
+        let at = pages[0].systems[0].staves[1].measures[0].events[3].x - 2;
+        let bars = &mut structure.systems[0].bars;
+        let (start, end) = (bars[0].x0, bars[1].x1);
+        bars[0].columns = vec![None, Some((start, at - 1))];
+        bars[1].columns = vec![None, Some((at, end))];
+        let applied = structure.apply(&pages);
+        let staves = &applied[0].systems[0].staves;
+        let events = |k: usize| -> Vec<usize> {
+            staves[k].measures.iter().map(|m| m.events.len()).collect()
+        };
+        assert_eq!((events(0), events(1)), (vec![4, 4], vec![3, 5]));
+        assert_eq!(staves[1].measures[1].bounds.unwrap().x0, at);
+        // Only that staff is read again, and what is found is for it.
+        let wanted = structure.to_reread(&pages, &[false], &[]);
+        assert_eq!(wanted[0].bars, [(1, 0), (1, 1)]);
+        let line = &structure.systems[0];
+        let mut found = reread(line, 0, 1);
+        found.staff = line.staves[1];
+        (found.x0, found.x1) = line.bars[0].on(1);
+        let read = structure.apply_with(&pages, &[found]);
+        let first = |k: usize| read[0].systems[0].staves[k].measures[0].events.len();
+        assert_eq!((first(0), first(1)), (4, 1));
     }
 
     #[test]

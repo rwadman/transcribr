@@ -155,7 +155,8 @@ impl Outline {
                     rehearsals: system
                         .staves
                         .iter()
-                        .filter_map(|&(y0, _)| rehearsals.get(&(system.page, bar.x0, y0)))
+                        .enumerate()
+                        .filter_map(|(k, &(y0, _))| rehearsals.get(&(system.page, bar.on(k).0, y0)))
                         .flatten()
                         .cloned()
                         .collect(),
@@ -381,6 +382,7 @@ mod tests {
         let bar = |i: usize| Bar {
             x0: i as u32 * 100,
             x1: i as u32 * 100 + 99,
+            columns: Vec::new(),
             time: (i == 0).then_some((4, 4)),
             keys: vec![(i == 0).then_some(key)],
             clefs: Vec::new(),

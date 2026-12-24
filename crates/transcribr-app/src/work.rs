@@ -11,7 +11,7 @@ use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use transcribr_sanitize::{RawPage, Reread, Session, Structure};
+use transcribr_sanitize::{RawPage, Reread, Session, Structure, SystemBars};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -28,7 +28,8 @@ const PARTS: u32 = 2;
 /// older versions would give to the wrong ones.
 const LEFT_OUT: u32 = 2;
 /// Added if recognized lines or staves were taken out or put together
-/// otherwise, which older versions would undo.
+/// otherwise, or staves have barlines of their own, which older versions
+/// would undo.
 const REGROUPED: u32 = 4;
 
 /// The review step someone was at, and what they had selected there:
@@ -224,7 +225,9 @@ impl Part {
 
     fn is_regrouped(&self) -> bool {
         let mut lines = self.structure.systems.iter();
-        !self.structure.removed.is_empty() || lines.any(|l| !l.sources.is_empty())
+        let edited =
+            |l: &SystemBars| !l.sources.is_empty() || l.bars.iter().any(|b| !b.columns.is_empty());
+        !self.structure.removed.is_empty() || lines.any(edited)
     }
 
     fn of(doc: &Doc) -> Part {
