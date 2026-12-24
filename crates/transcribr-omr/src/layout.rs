@@ -17,6 +17,7 @@ use crate::learned::{self, Found};
 use crate::markings;
 use crate::multirest::{count_glyphs, find_bar, read_count, MultiRest};
 use crate::notes::{detect_heads, Head};
+use crate::parts::StaffLook;
 use crate::rests::{detect_rests, Rest};
 use crate::signatures::{read_header, shapes_in, HeaderReading, SignatureTemplates, Symbol};
 use crate::staff::{detect_staves, fit_staff, Staff};
@@ -119,20 +120,20 @@ pub struct SystemLayout {
     /// Indices into [`PageLayout::staves`], top to bottom.
     pub staves: Vec<usize>,
     pub measures: Vec<MeasureBox>,
-    /// The part each staff belongs to, in order, where that's known: a
-    /// system can leave out the staves of parts that rest (and the
-    /// first system of a part can show fewer staves than the rest).
-    /// Empty: the staves are parts 0, 1, … in order.
+    /// The part each staff belongs to, where that's known
+    /// ([`crate::parts::assign`]): a system can leave out the staves of
+    /// parts that rest (and the first system of a part can show fewer
+    /// staves than the rest). Empty: the staves are parts 0, 1, … in order.
     pub parts: Vec<usize>,
+    /// What tells each staff's part from another's, if more is known than
+    /// what was read on it (the name beside it). Else empty.
+    pub looks: Vec<StaffLook>,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct PageLayout {
     pub staves: Vec<StaffLayout>,
     pub systems: Vec<SystemLayout>,
-    /// How many parts the whole document has, where
-    /// [`SystemLayout::parts`] is known.
-    pub part_count: Option<usize>,
     /// The lines of text over its first staff, where they're known from
     /// the PDF.
     pub header: Vec<text::HeaderLine>,
@@ -275,13 +276,10 @@ impl PageLayout {
                             .collect(),
                     })
                     .collect();
-                let staves = match self.part_count {
-                    Some(count) if system.parts.len() == staves.len() => {
-                        in_parts(staves, &system.parts, count)
-                    }
-                    _ => staves,
-                };
-                RawSystem { staves }
+                RawSystem {
+                    staves,
+                    parts: system.parts.clone(),
+                }
             })
             .collect();
         RawPage {
@@ -357,41 +355,6 @@ fn past_events(
         m.x1 as f64,
         sp,
     )
-}
-
-/// `staves` placed at the parts they belong to, out of `count`; a part
-/// with no staff in the system rests throughout it (as a measure rest,
-/// or the same multi-bar rest as the staves shown).
-fn in_parts(staves: Vec<RawStaff>, parts: &[usize], count: usize) -> Vec<RawStaff> {
-    let mut slots: Vec<Option<RawStaff>> = vec![None; count.max(parts.len())];
-    let template: Vec<RawMeasure> = staves.first().map_or(Vec::new(), |s| s.measures.clone());
-    for (staff, &part) in staves.into_iter().zip(parts) {
-        if let Some(slot) = slots.get_mut(part) {
-            *slot = Some(staff);
-        }
-    }
-    slots
-        .into_iter()
-        .map(|slot| {
-            slot.unwrap_or_else(|| RawStaff {
-                measures: template
-                    .iter()
-                    .map(|m| RawMeasure {
-                        multi_rest: m.multi_rest,
-                        events: vec![transcribr_sanitize::RawEvent {
-                            marks: Vec::new(),
-                            kind: transcribr_sanitize::RawEventKind::MeasureRest,
-                            durations: vec![(transcribr_ir::Rational::WHOLE, 0.0)],
-                            voice: None,
-                            tuplet: None,
-                            x: 0,
-                        }],
-                        ..RawMeasure::default()
-                    })
-                    .collect(),
-            })
-        })
-        .collect()
 }
 
 /// Finds staves, barlines, systems and measures on a binarized page
@@ -476,7 +439,6 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
     let mut page = PageLayout {
         staves,
         systems,
-        part_count: None,
         header: Vec::new(),
         heading: Heading::default(),
     };
@@ -573,6 +535,7 @@ pub fn read_given(
             })
             .collect(),
         parts: Vec::new(),
+        looks: Vec::new(),
     };
     read_signatures(&clean, &staves, &mut system, &templates);
     match found {
@@ -586,7 +549,6 @@ pub fn read_given(
     let page = PageLayout {
         staves,
         systems: vec![system],
-        part_count: None,
         header: Vec::new(),
         heading: Heading::default(),
     };
@@ -662,7 +624,6 @@ pub fn find_bars(
     let page = PageLayout {
         staves,
         systems,
-        part_count: None,
         header: Vec::new(),
         heading: Heading::default(),
     };
@@ -1657,6 +1618,7 @@ fn build_system(
         staves: members,
         measures,
         parts: Vec::new(),
+        looks: Vec::new(),
     }
 }
 

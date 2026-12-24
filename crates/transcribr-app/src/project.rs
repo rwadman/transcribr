@@ -374,6 +374,7 @@ mod tests {
                 system: 0,
                 added: true,
                 staves: vec![(20, 40)],
+                parts: Vec::new(),
                 bars: (0..count)
                     .map(|i| Bar {
                         x0: i * 20,

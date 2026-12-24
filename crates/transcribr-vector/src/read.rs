@@ -7,8 +7,8 @@
 use transcribr_ir::Mark;
 use transcribr_omr::{
     metronome_note, text_markings, Barline, Dynamic, Hairpin, HeadKind, HeaderLine, HeaderReading,
-    MeasureBox, MultiRest, PageLayout, Rest, RestKind, Staff, StaffLayout, Stem, SystemLayout,
-    TupletNumber, OVER_BARLINE,
+    MeasureBox, MultiRest, PageLayout, Rest, RestKind, Staff, StaffLayout, StaffLook, Stem,
+    SystemLayout, TupletNumber, OVER_BARLINE,
 };
 use transcribr_sanitize::{RawClef, RawMarkingKind};
 
@@ -101,27 +101,9 @@ impl G<'_> {
     }
 }
 
-/// What tells a staff's part from another's, across systems.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct StaffLook {
-    /// The instrument name or abbreviation printed to its left.
-    pub label: String,
-    pub clef: Option<RawClef>,
-    pub key: Option<i8>,
-    /// It has rhythm slashes.
-    pub slashes: bool,
-    /// Its only notes are small ones (a cue).
-    pub cue_only: bool,
-}
-
 /// The page read as music, or `None` if it draws no SMuFL music glyphs
 /// or no staves.
 pub fn read_page(page: &VectorPage) -> Option<PageLayout> {
-    read_page_looks(page).map(|(layout, _)| layout)
-}
-
-/// [`read_page`], and for each system, how each of its staves looks.
-pub fn read_page_looks(page: &VectorPage) -> Option<(PageLayout, Vec<Vec<StaffLook>>)> {
     let music: Vec<&Glyph> = page.glyphs.iter().filter(|g| is_music(g.ch)).collect();
     if music.is_empty() {
         return None;
@@ -217,7 +199,7 @@ pub fn read_page_looks(page: &VectorPage) -> Option<(PageLayout, Vec<Vec<StaffLo
         }
     }
 
-    let systems: Vec<SystemLayout> = systems
+    let mut systems: Vec<SystemLayout> = systems
         .into_iter()
         .map(|staves| {
             let measures = measures(&layouts, &staves, &glyphs, page, sp, em);
@@ -225,10 +207,11 @@ pub fn read_page_looks(page: &VectorPage) -> Option<(PageLayout, Vec<Vec<StaffLo
                 staves,
                 measures,
                 parts: Vec::new(),
+                looks: Vec::new(),
             }
         })
         .collect();
-    let looks = systems
+    let looks: Vec<Vec<StaffLook>> = systems
         .iter()
         .map(|system| {
             system
@@ -254,7 +237,7 @@ pub fn read_page_looks(page: &VectorPage) -> Option<(PageLayout, Vec<Vec<StaffLo
                     let mut label: Vec<&Glyph> = page
                         .glyphs
                         .iter()
-                        .filter(|g| !is_music(g.ch) && !g.ch.is_whitespace())
+                        .filter(|g| !is_music(g.ch))
                         .filter(|g| g.x < staff.left as f64 - 0.3 * sp)
                         .filter(|g| g.y > from && g.y < to)
                         .collect();
@@ -277,7 +260,7 @@ pub fn read_page_looks(page: &VectorPage) -> Option<(PageLayout, Vec<Vec<StaffLo
                             && g.g.x <= staff.right as f64
                     });
                     StaffLook {
-                        label: label.iter().map(|g| g.ch).collect(),
+                        label: label_text(&label),
                         clef: first.and_then(|s| s.clef),
                         key: first.and_then(|s| s.key),
                         slashes: heads().any(|h| h.kind == HeadKind::Slash),
@@ -287,6 +270,9 @@ pub fn read_page_looks(page: &VectorPage) -> Option<(PageLayout, Vec<Vec<StaffLo
                 .collect()
         })
         .collect();
+    for (system, looks) in systems.iter_mut().zip(looks) {
+        system.looks = looks;
+    }
     let top = layouts
         .iter()
         .map(|l| l.staff.top())
@@ -294,12 +280,32 @@ pub fn read_page_looks(page: &VectorPage) -> Option<(PageLayout, Vec<Vec<StaffLo
     let mut layout = PageLayout {
         staves: layouts,
         systems,
-        part_count: None,
         header: header(page, top),
         heading: Default::default(),
     };
     layout.carry_marks_to_next_line();
-    Some((layout, looks))
+    Some(layout)
+}
+
+/// The name that `glyphs` spell, in order: its lines and words with a
+/// space between them, also where none is drawn.
+fn label_text(glyphs: &[&Glyph]) -> String {
+    let mut text = String::new();
+    let mut last: Option<&Glyph> = None;
+    for g in glyphs {
+        let apart = last.is_some_and(|l| {
+            let end = l.x + l.width.unwrap_or(0.5 * l.size);
+            (g.y - l.y).abs() > 0.3 * g.size || g.x - end > 0.15 * g.size
+        });
+        if (apart || g.ch.is_whitespace()) && !text.is_empty() && !text.ends_with(' ') {
+            text.push(' ');
+        }
+        if !g.ch.is_whitespace() {
+            text.push(g.ch);
+        }
+        last = Some(g);
+    }
+    text.trim_end().to_string()
 }
 
 /// The lines of text on the page above `top`, the first staff's.

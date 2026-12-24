@@ -16,7 +16,7 @@ use image::GrayImage;
 use transcribr_detector::{Detector, Ocr, TextReader};
 use transcribr_ir::Score;
 use transcribr_omr::learned::Found;
-use transcribr_omr::{HeaderLine, PageLayout};
+use transcribr_omr::{parts, HeaderLine, PageLayout};
 use transcribr_sanitize::{
     Attributes, ChoiceError, Fraction, Marking, Reading, ReadingError, ReadingEvent, ReadingVoice,
     Session, SessionPitch,
@@ -318,7 +318,8 @@ fn find_symbols(page: &GrayImage) -> Option<Vec<Found>> {
 
 /// Load → preprocess → layout and symbols (PLAN.md §3) for every page of
 /// `inputs`, read as consecutive pages in the order given. `on_page` is
-/// called as each page is done.
+/// called as each page is done, before it's known which part each staff
+/// belongs to.
 pub fn recognize(
     inputs: &[PathBuf],
     mut on_page: impl FnMut(usize, &RecognizedPage),
@@ -369,7 +370,82 @@ pub fn recognize(
         on_page(index, &page);
         recognized.push(page);
     }
+    match_parts(&mut recognized);
     Ok(recognized)
+}
+
+/// Says which part each staff of a document's pages belongs to, reading
+/// the names beside the staves of scans if it matters: if the number of
+/// staves changes.
+fn match_parts(pages: &mut [RecognizedPage]) {
+    if parts::staves_change(pages.iter().map(|p| &p.layout)) {
+        for page in pages.iter_mut().filter(|p| !p.exact) {
+            read_names(&page.display, &mut page.layout);
+        }
+    }
+    let mut layouts: Vec<&mut PageLayout> = pages.iter_mut().map(|p| &mut p.layout).collect();
+    parts::assign(&mut layouts);
+}
+
+/// Reads the names printed left of the staves of a scanned `page`.
+fn read_names(page: &GrayImage, layout: &mut PageLayout) {
+    let Some(mut ocr) = ocr().and_then(|o| o.lock().ok()) else {
+        return;
+    };
+    let staves = &layout.staves;
+    for system in &mut layout.systems {
+        let own: Vec<_> = system.staves.iter().map(|&i| &staves[i]).collect();
+        let (Some(first), Some(last)) = (own.first(), own.last()) else {
+            continue;
+        };
+        let sp = first.staff.staff_space;
+        let left = own.iter().map(|s| s.left).min().unwrap_or(0);
+        let top = (first.staff.top() - 2.0 * sp).max(0.0) as u32;
+        let bottom = ((last.staff.bottom() + 2.0 * sp).max(0.0) as u32).min(page.height());
+        // No room for a name.
+        if (left as f64) < 2.0 * sp || bottom <= top {
+            continue;
+        }
+        let beside = image::imageops::crop_imm(page, 0, top, left, bottom - top).to_image();
+        let lines = ocr.read(&beside).unwrap_or_default();
+        let bounds: Vec<(f64, f64)> = own
+            .iter()
+            .map(|s| (s.staff.top() - top as f64, s.staff.bottom() - top as f64))
+            .collect();
+        let lines: Vec<(f64, &str)> = lines
+            .iter()
+            .filter(|l| l.sure >= HEADER_SURE)
+            .map(|l| ((l.y0 + l.y1) as f64 / 2.0, l.text.trim()))
+            .collect();
+        system.looks = names_beside(&bounds, &lines, sp)
+            .into_iter()
+            .enumerate()
+            .map(|(k, name)| parts::look_of(system, k, name))
+            .collect();
+    }
+}
+
+/// The name of each of the staves from and to these rows, out of `lines`
+/// of text (their middle row, and what they say, from the top). One
+/// between two staves is both's: a piano's, beside its brace.
+fn names_beside(staves: &[(f64, f64)], lines: &[(f64, &str)], sp: f64) -> Vec<String> {
+    let mut names = vec![String::new(); staves.len()];
+    for &(y, text) in lines {
+        let beside = |&(top, bottom): &(f64, f64)| y > top - 1.5 * sp && y < bottom + 1.5 * sp;
+        let over = staves.iter().rposition(|s| s.1 < y);
+        let of = match (staves.iter().position(beside), over) {
+            (Some(k), _) => k..k + 1,
+            (None, Some(k)) if k + 1 < staves.len() => k..k + 2,
+            _ => continue,
+        };
+        for name in &mut names[of] {
+            if !name.is_empty() {
+                name.push(' ');
+            }
+            name.push_str(text);
+        }
+    }
+    names
 }
 
 /// The review session for recognized pages, with no instrument set and
@@ -805,6 +881,7 @@ mod tests {
         };
         let staff = |measures| RawSystem {
             staves: vec![RawStaff { measures }],
+            parts: Vec::new(),
         };
         RawPage {
             heading: Default::default(),
@@ -991,6 +1068,7 @@ mod tests {
             heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![RawStaff { measures }],
+                parts: Vec::new(),
             }],
         }]);
         for (m, sharp, natural) in [(0, 0, 1), (1, 0, 0), (2, 0, 0)] {
@@ -1095,5 +1173,20 @@ mod tests {
         assert_eq!(shown(1), (vec![(1, 0), (0, 0), (0, 1)], 2));
         assert_eq!(shown(2), (vec![(1, 0), (0, 1)], 2));
         assert_eq!(shown(3).0, vec![(0, 0)]);
+    }
+
+    #[test]
+    fn names_go_to_the_staves_they_are_beside() {
+        let staves = [(20.0, 60.0), (120.0, 160.0), (220.0, 260.0)];
+        let lines = [
+            (30.0, "Solo"),
+            (50.0, "Violin"),
+            (190.0, "Piano"),
+            (400.0, "x"),
+        ];
+        assert_eq!(
+            names_beside(&staves, &lines, 10.0),
+            ["Solo Violin", "Piano", "Piano"]
+        );
     }
 }

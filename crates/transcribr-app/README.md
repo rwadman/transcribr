@@ -32,6 +32,15 @@ starts: a first ending goes to the next end repeat, others over that bar, until
 you set how far. In a bar under one that's there, a number changes it, "None"
 removes it, and "Start 2. here" divides it.
 
+Who plays can change through a piece: a soloist alone, then a choir
+without the soloist. Which part each staff belongs to is told by the names
+beside the staves (on scans too), else by clef, key and who played before
+(`crates/transcribr-omr/src/parts.rs`), and the parts not on a line rest
+there. "Parts on this line", among a bar's fields when checking the bars,
+changes it for that line and those after it with the same parts. If no
+names are printed, a soloist can't be told from the choir's first part:
+choose "A part of its own" there.
+
 When the bars are confirmed, those that changed are read again on the
 page: bars whose barlines moved, lines whose height was corrected, and
 lines drawn in where recognition missed them (about a third of a second a
@@ -96,7 +105,8 @@ of `work.json` (for each part what recognition read, the bars, the review
 session and the place in it) and the page images, so the sheets aren't
 needed again and nothing is recognized anew. A score of one part is saved
 as version 1, which older versions of the app can open; several parts are
-version 2. A change to those types that an older file can't be read with
+version 2. If some lines leave out the staves of some parts, they are
+versions 3 and 4, which older versions refuse. A change to those types that an older file can't be read with
 needs a new version in `src/work.rs`, and a way to read the old one.
 
 Closing the window, quitting and opening another sheet ask first if there

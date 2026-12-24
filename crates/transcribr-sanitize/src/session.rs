@@ -787,7 +787,7 @@ impl Session {
             .collect();
         let part_count = systems
             .iter()
-            .map(|(_, s)| s.staves.len())
+            .map(|(_, s)| s.part_count())
             .max()
             .unwrap_or(0)
             .max(1);
@@ -799,7 +799,7 @@ impl Session {
         let first_read = |part: usize| {
             let raws = systems
                 .iter()
-                .filter_map(|(_, s)| s.staves.get(part))
+                .filter_map(|(_, s)| s.staff_of(part))
                 .flat_map(|s| &s.measures);
             let clef = raws.clone().find_map(|r| r.clef).map(RawClef::to_clef);
             let key = raws.filter_map(|r| r.key).find_map(|k| Key::new(k).ok());
@@ -827,8 +827,10 @@ impl Session {
                 .max(1);
             for position in 0..positions {
                 let raws: Vec<Option<&RawMeasure>> = (0..part_count)
-                    .map(|p| system.staves.get(p).and_then(|s| s.measures.get(position)))
+                    .map(|p| system.staff_of(p).and_then(|s| s.measures.get(position)))
                     .collect();
+                // Parts that rest here, their staves left out.
+                let left_out: Vec<bool> = (0..part_count).map(|p| system.leaves_out(p)).collect();
 
                 let (read_time, time_disputed) = consensus_time(&raws);
                 let time_changed = read_time.is_some_and(|t| Some(t) != time);
@@ -848,7 +850,10 @@ impl Session {
                 let shared_rest = count >= 2
                     && raws
                         .iter()
-                        .all(|r| r.is_some_and(|r| r.multi_rest == Some(count)));
+                        .zip(&left_out)
+                        .all(|(r, &out)| out || r.is_some_and(|r| r.multi_rest == Some(count)));
+                // The barlines and signs are the same for every staff.
+                let form = raws.iter().flatten().next().map(|r| r.structure.clone());
 
                 for (part, raw) in raws.iter().enumerate() {
                     let mut flags = Vec::new();
@@ -859,6 +864,7 @@ impl Session {
                     };
                     let mut attributes = MeasureAttributes::default();
                     match raw {
+                        None if left_out[part] => {}
                         None => flag(Flag::MissingMeasure),
                         Some(raw) => {
                             if raw.uncertain {
@@ -872,8 +878,9 @@ impl Session {
                             }
                         }
                     }
-                    if time_disputed
-                        || (guessed_time.is_some() && system_index == 0 && position == 0)
+                    if !left_out[part]
+                        && (time_disputed
+                            || (guessed_time.is_some() && system_index == 0 && position == 0))
                     {
                         flag(Flag::DisputedTime);
                     }
@@ -969,7 +976,10 @@ impl Session {
                         chosen: repeated.map_or(0, |r| r.1),
                         reviewed: false,
                         chords: raw.map(|r| r.chords.clone()).unwrap_or_default(),
-                        structure: raw.map(|r| r.structure.clone()).unwrap_or_default(),
+                        structure: raw
+                            .map(|r| r.structure.clone())
+                            .or_else(|| form.clone().filter(|_| left_out[part]))
+                            .unwrap_or_default(),
                         markings: raw.map(|r| r.markings.clone()).unwrap_or_default(),
                         marked_by_hand: false,
                         same_as: None,
@@ -1127,49 +1137,64 @@ impl Session {
             m.readings.iter().filter(|r| !r.by_hand).cloned().collect()
         };
         let same_place = |a: &SessionMeasure, b: &SessionMeasure| matches!((a.location, b.location), (Some(a), Some(b)) if a.same_place(&b));
-        for (part, old) in self.parts.iter_mut().zip(&earlier.parts) {
-            let (keys, old_keys) = (part.keys(), old.keys());
+        let earlier_keys: Vec<Vec<i8>> = earlier.parts.iter().map(|p| p.keys()).collect();
+        for (index, part) in self.parts.iter_mut().enumerate() {
+            let keys = part.keys();
+            // The measures there were, as (part, measure): this part's
+            // first, then the others', as a staff may since have been given
+            // to another part.
+            let own = |&(p, _): &(usize, &SessionPart)| p == index;
+            let (own, others): (Vec<_>, Vec<_>) = earlier.parts.iter().enumerate().partition(own);
+            let old: Vec<((usize, usize), &SessionMeasure)> = own
+                .into_iter()
+                .chain(others)
+                .flat_map(|(p, part)| {
+                    let measures = part.measures.iter().enumerate();
+                    measures.map(move |(i, m)| ((p, i), m))
+                })
+                .filter(|(_, m)| m.reviewed || m.marked_by_hand || m.keep_apart)
+                .collect();
             // A link carries over if what it links to is still there, by
             // its place on the page.
-            let now_at = |earlier: usize, length: Fraction| {
-                let to = old.measures.get(earlier)?;
+            let now_at = |p: usize, linked: usize, length: Fraction| {
+                let to = earlier.parts[p].measures.get(linked)?;
                 part.measures
                     .iter()
                     .position(|n| same_place(n, to) && n.length == length)
             };
-            let kept: Vec<_> =
-                part.measures
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, m)| {
-                        let (at, same) = old.measures.iter().enumerate().find(|(_, o)| {
-                            o.reviewed && same_place(o, m) && o.length == m.length
-                        })?;
-                        let (from, to) = (old_keys[at], keys[i]);
-                        let mut readings = recognized(m);
-                        let unchanged = if from == to {
-                            recognized(same) == readings
-                        } else {
-                            let (was, is) = (recognized(same), &readings);
-                            was.len() == is.len()
-                                && was.iter().zip(is).all(|(a, b)| a.same_but_for_key(b))
-                        };
-                        if !unchanged {
-                            return None;
-                        }
-                        // Written by hand: always after the recognized ones.
-                        readings.extend(same.readings.iter().filter(|r| r.by_hand).map(|r| {
-                            let mut r = r.clone();
-                            r.change_key(from, to);
-                            r
-                        }));
-                        let link = same
-                            .same_as
-                            .and_then(|to| now_at(to, m.length))
-                            .filter(|&to| to != i);
-                        Some((i, readings, same.chosen, link))
-                    })
-                    .collect();
+            let kept: Vec<_> = part
+                .measures
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| {
+                    let &((p, at), same) = old
+                        .iter()
+                        .find(|(_, o)| o.reviewed && same_place(o, m) && o.length == m.length)?;
+                    let (from, to) = (earlier_keys[p][at], keys[i]);
+                    let mut readings = recognized(m);
+                    let unchanged = if from == to {
+                        recognized(same) == readings
+                    } else {
+                        let (was, is) = (recognized(same), &readings);
+                        was.len() == is.len()
+                            && was.iter().zip(is).all(|(a, b)| a.same_but_for_key(b))
+                    };
+                    if !unchanged {
+                        return None;
+                    }
+                    // Written by hand: always after the recognized ones.
+                    readings.extend(same.readings.iter().filter(|r| r.by_hand).map(|r| {
+                        let mut r = r.clone();
+                        r.change_key(from, to);
+                        r
+                    }));
+                    let link = same
+                        .same_as
+                        .and_then(|to| now_at(p, to, m.length))
+                        .filter(|&to| to != i);
+                    Some((i, readings, same.chosen, link))
+                })
+                .collect();
             for (i, readings, chosen, link) in kept {
                 let m = &mut part.measures[i];
                 m.readings = readings;
@@ -1179,20 +1204,16 @@ impl Session {
             }
             for m in &mut part.measures {
                 // Markings someone changed stay as they made them.
-                if let Some(o) = old
-                    .measures
+                if let Some((_, o)) = old
                     .iter()
-                    .find(|o| o.marked_by_hand && same_place(o, m))
+                    .find(|(_, o)| o.marked_by_hand && same_place(o, m))
                 {
                     m.markings = o.markings.clone();
                     m.chords = o.chords.clone();
                     m.marked_by_hand = true;
                 }
                 // Measures someone unlinked stay apart, checked or not.
-                m.keep_apart |= old
-                    .measures
-                    .iter()
-                    .any(|o| o.keep_apart && same_place(o, m));
+                m.keep_apart |= old.iter().any(|(_, o)| o.keep_apart && same_place(o, m));
             }
         }
     }
@@ -1812,6 +1833,7 @@ mod tests {
                     staves: vec![RawStaff {
                         measures: vec![measure],
                     }],
+                    parts: Vec::new(),
                 }],
             },
         ]
@@ -2038,6 +2060,7 @@ mod tests {
             heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![RawStaff { measures }],
+                parts: Vec::new(),
             }],
         }]
     }
@@ -2292,6 +2315,7 @@ mod tests {
                     },
                     RawStaff::default(),
                 ],
+                parts: Vec::new(),
             }],
         }]);
         assert_eq!(

@@ -24,6 +24,9 @@ pub const EXTENSION: &str = "transcribr";
 /// older app could no longer make sense of the file.
 const ONE_PART: u32 = 1;
 const PARTS: u32 = 2;
+/// Added to either if some lines leave out the staves of some parts, which
+/// older versions would give to the wrong ones.
+const LEFT_OUT: u32 = 2;
 
 /// The review step someone was at, and what they had selected there:
 /// (line, bar) in the bars step, (part, measure) in the notes step.
@@ -120,16 +123,21 @@ pub fn save(project: &Project, path: &Path) -> Result<(), String> {
 fn write<W: Write + Seek>(project: &Project, to: W) -> Result<W, String> {
     let mut parts: Vec<Part> = project.docs().iter().map(Part::of).collect();
     let several = parts.len() > 1;
+    let left_out = if parts.iter().any(Part::leaves_out_staves) {
+        LEFT_OUT
+    } else {
+        0
+    };
     let json = if several {
         serde_json::to_vec(&Parts {
-            version: PARTS,
+            version: PARTS + left_out,
             current: project.current_index(),
             parts,
         })
     } else {
         let part = parts.pop().ok_or("there is nothing to save")?;
         serde_json::to_vec(&OnePart {
-            version: ONE_PART,
+            version: ONE_PART + left_out,
             part,
         })
     }
@@ -172,10 +180,10 @@ fn read<R: Read + Seek>(from: R) -> Result<Project, String> {
     };
     let json = entry("work.json")?;
     let Version { version } = serde_json::from_slice(&json).map_err(|e| damaged(e.to_string()))?;
-    if version > PARTS {
+    if version > PARTS + LEFT_OUT {
         return Err("it was saved by a newer version of transcribr".into());
     }
-    if version < PARTS {
+    if version % LEFT_OUT == ONE_PART {
         let part: Part = serde_json::from_slice(&json).map_err(|e| damaged(e.to_string()))?;
         let doc = part.into_doc(|i| entry(&page_name(None, i)))?;
         return Ok(Project::new(vec![doc], 0));
@@ -198,6 +206,13 @@ fn damaged(e: String) -> String {
 }
 
 impl Part {
+    fn leaves_out_staves(&self) -> bool {
+        let raw = self.raw.iter().flat_map(|p| &p.systems);
+        raw.map(|s| &s.parts)
+            .chain(self.structure.systems.iter().map(|s| &s.parts))
+            .any(|parts| !parts.iter().copied().eq(0..parts.len()))
+    }
+
     fn of(doc: &Doc) -> Part {
         Part {
             inputs: doc.inputs.clone(),
@@ -301,6 +316,7 @@ mod tests {
                 staves: vec![RawStaff {
                     measures: vec![bar(0), bar(1)],
                 }],
+                parts: Vec::new(),
             }],
         }];
         Doc {
@@ -526,7 +542,7 @@ mod tests {
         let error = |file| read(file).err().unwrap();
         assert!(error(Cursor::new(b"nonsense".to_vec())).contains("damaged"));
         assert!(error(with_json("{}")).contains("damaged"));
-        assert!(error(with_json(r#"{"version": 3}"#)).contains("newer version"));
+        assert!(error(with_json(r#"{"version": 5}"#)).contains("newer version"));
         let none = r#"{"version": 2, "current": 0, "parts": []}"#;
         assert!(error(with_json(none)).contains("damaged"));
 
@@ -536,5 +552,22 @@ mod tests {
         let mut cut = saved(&one(doc()));
         cut.truncate(cut.len() / 2);
         assert!(error(Cursor::new(cut)).contains("damaged"));
+    }
+
+    #[test]
+    fn lines_that_leave_out_parts_are_saved_as_a_newer_version() {
+        let mut doc = doc();
+        let mut second = doc.raw[0].systems[0].clone();
+        second.staves.push(second.staves[0].clone());
+        second.parts = vec![1, 2];
+        doc.raw[0].systems.push(second);
+        doc.structure = Structure::of(&doc.raw);
+        doc.session = Session::from_pages(&doc.raw);
+        assert_eq!(doc.session.parts.len(), 3);
+        let file = write(&Project::new(vec![doc], 0), Cursor::new(Vec::new())).unwrap();
+        assert_eq!(json(file.get_ref())["version"], 3);
+        let mut project = read(file).unwrap();
+        let again = project.part(0).unwrap();
+        assert_eq!(again.structure.systems[1].parts, [1, 2]);
     }
 }

@@ -1190,6 +1190,18 @@ main {
   white-space: nowrap;
 }
 
+.line-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.line-parts label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .bar-fields .field select {
   min-width: 0;
 }
