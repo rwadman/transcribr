@@ -4,6 +4,7 @@
 //! told from their size, place and wording, in English or Swedish.
 
 use transcribr_ir::{Heading, HeadingLine};
+use transcribr_omr::learned::Found;
 use transcribr_omr::{chord_sequence, is_jump, is_music, metronome_note, HeaderLine, PageLayout};
 
 use transcribr_sanitize::RawMarkingKind;
@@ -22,15 +23,52 @@ pub fn set(layout: &mut PageLayout, (width, height): (u32, u32)) {
         &heading.arranger,
         &heading.part,
     ];
+    // By their wording too, for the lines the heading's reader missed: a
+    // credit, or a part's name over the first bar.
+    let of_the_heading = |text: &str, first: bool| {
+        said.into_iter().flatten().any(|s| same(s, text))
+            || !credits(text, false).is_empty()
+            || first && names_the_part(text)
+    };
     if let Some(system) = layout.systems.first_mut() {
-        for markings in system.measures.iter_mut().flat_map(|m| &mut m.markings) {
-            markings.retain(|(_, kind, _)| match kind {
-                RawMarkingKind::Words(text) => !said.into_iter().flatten().any(|s| same(s, text)),
-                _ => true,
-            });
+        for (i, measure) in system.measures.iter_mut().enumerate() {
+            for markings in &mut measure.markings {
+                markings.retain(|(_, kind, under)| match kind {
+                    RawMarkingKind::Words(text) => *under || !of_the_heading(text, i == 0),
+                    _ => true,
+                });
+            }
         }
     }
     layout.heading = heading;
+}
+
+/// `found` without the boxes of text that are on the lines `layout`'s heading
+/// was read from, wherever the two readings differ; `None` if there are none.
+pub fn without_heading(found: Vec<Found>, layout: &PageLayout) -> Option<Vec<Found>> {
+    let used = layout.heading.lines.iter().map(|l| {
+        let HeadingLine { x0, y0, x1, y1, .. } = *l;
+        (x0 as f64, y0 as f64, x1 as f64, y1 as f64)
+    });
+    // A credit is of the heading even if another said the same.
+    let credited = layout
+        .header
+        .iter()
+        .filter(|l| !credits(&l.text, false).is_empty())
+        .map(|l| (l.x0, l.y0, l.x1, l.y1));
+    let lines: Vec<(f64, f64, f64, f64)> = used.chain(credited).collect();
+    let on_heading = |f: &Found| {
+        f.text.is_some()
+            && matches!(f.class.as_str(), "text" | "rehearsalText" | "chordText")
+            && lines.iter().any(|&(x0, y0, x1, y1)| {
+                let across = (f.x1.min(x1) - f.x0.max(x0)).max(0.0);
+                let down = (f.y1.min(y1) - f.y0.max(y0)).max(0.0);
+                across * down > 0.5 * (f.x1 - f.x0) * (f.y1 - f.y0)
+            })
+    };
+    let count = found.len();
+    let rest: Vec<Found> = found.into_iter().filter(|f| !on_heading(f)).collect();
+    (rest.len() < count).then_some(rest)
 }
 
 /// Reads the heading of a page from its `lines` of text. `width` and
@@ -403,6 +441,30 @@ fn is_the_composer(name: &str) -> bool {
         .is_some_and(|w| matches!(w.as_str(), "komponisten" | "kompositören" | "composer"))
 }
 
+/// Whether `text`, over the first bar, is the name of the part and nothing
+/// to play by ("Trumpet solo", "with flute").
+fn names_the_part(text: &str) -> bool {
+    let all = words(text);
+    let for_players = |w: &String| matches!(w.as_str(), "instruments" | "instrument" | "conductor");
+    let to_play = |w: &String| {
+        matches!(
+            w.as_str(),
+            "solo"
+                | "soli"
+                | "tacet"
+                | "with"
+                | "med"
+                | "tutti"
+                | "only"
+                | "cue"
+                | "fill"
+                | "to"
+                | "play"
+        )
+    };
+    !all.iter().any(to_play) && (is_part_name(text) || all.iter().any(for_players))
+}
+
 /// A person's or a band's name, as far as its looks say.
 fn is_name(text: &str) -> bool {
     /// Words that are about how to play.
@@ -478,7 +540,19 @@ fn is_part_name(text: &str) -> bool {
         "kit", "clef", "section", "stämma", "st",
     ];
     let words = words(&text.replace('♭', "b"));
-    let names = |w: &str| instrument::parse(w).is_some() || PARTS.contains(&w);
+    // "Baritonesax", in one word.
+    let sax = |w: &str| {
+        let size = ["saxophone", "saxofon", "sax"]
+            .iter()
+            .find_map(|s| w.strip_suffix(s));
+        size.is_some_and(|s| {
+            [
+                "alto", "alt", "tenor", "bari", "baritone", "baryton", "soprano", "sopran", "bass",
+            ]
+            .contains(&s)
+        })
+    };
+    let names = |w: &str| instrument::parse(w).is_some() || PARTS.contains(&w) || sax(w);
     let number = |w: &str| w.len() <= 2 && w.chars().all(|c| c.is_ascii_digit() || c == 'i');
     words.len() <= 8
         && !text.starts_with('(')
@@ -507,6 +581,64 @@ mod tests {
             }],
             ..PageLayout::default()
         }
+    }
+
+    #[test]
+    fn a_part_s_name_is_told_from_what_to_play() {
+        for name in [
+            "Baritonesax",
+            "Alto Sax 1",
+            "Bb INSTRUMENTS",
+            "PIANO/CONDUCTOR",
+        ] {
+            assert!(names_the_part(name), "{name}");
+        }
+        for text in [
+            "Trumpet solo",
+            "Medium swing",
+            "with flute",
+            "Slow",
+            "Solo ad lib.",
+        ] {
+            assert!(!names_the_part(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_heading_isn_t_the_first_staff_s_text() {
+        let found = |class: &str, text: Option<&str>, x: (f64, f64), y: (f64, f64)| Found {
+            class: class.into(),
+            score: 0.9,
+            x0: x.0,
+            y0: y.0,
+            x1: x.1,
+            y1: y.1,
+            text: text.map(String::from),
+        };
+        let mut layout = page();
+        layout.heading.lines = vec![HeadingLine {
+            text: "ALTO SAX 1".into(),
+            x0: 200,
+            y0: 300,
+            x1: 500,
+            y1: 340,
+        }];
+        layout.header = vec![
+            line("ALTO SAX 1", (200.0, 500.0), (300.0, 340.0)),
+            line("Medium swing", (200.0, 480.0), (400.0, 440.0)),
+        ];
+        let swing = found("text", Some("Medium swing"), (200.0, 480.0), (402.0, 438.0));
+        let one = found("rehearsalText", Some("1"), (600.0, 630.0), (400.0, 440.0));
+        let head = found("noteheadBlack", None, (300.0, 324.0), (310.0, 330.0));
+        // Read otherwise there, and in two boxes.
+        let name = [
+            found("rehearsalText", Some("N1o"), (205.0, 390.0), (302.0, 338.0)),
+            found("text", Some("SAX l"), (400.0, 498.0), (301.0, 341.0)),
+        ];
+        let mut all = vec![swing.clone(), one.clone(), head.clone()];
+        assert_eq!(without_heading(all.clone(), &layout), None);
+        all.extend(name);
+        assert_eq!(without_heading(all, &layout), Some(vec![swing, one, head]));
     }
 
     fn line(text: &str, x: (f64, f64), y: (f64, f64)) -> HeaderLine {

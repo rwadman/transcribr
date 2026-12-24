@@ -243,7 +243,8 @@ fn symbol_cache(page: &GrayImage) -> Option<PathBuf> {
     let dir = std::env::var_os("TRANSCRIBR_SYMBOL_CACHE").filter(|d| !d.is_empty())?;
     let mut hash = DefaultHasher::new();
     (page.dimensions(), page.as_raw()).hash(&mut hash);
-    for model in [detector_path(), text_reader_path()] {
+    let words = ocr_paths().map(|(_, reader)| reader);
+    for model in [detector_path(), text_reader_path(), words] {
         let data = model.as_ref().and_then(|p| std::fs::metadata(p).ok());
         let changed = data.as_ref().and_then(|m| m.modified().ok());
         (model, data.map(|m| m.len()), changed).hash(&mut hash);
@@ -270,50 +271,183 @@ fn find_symbols(page: &GrayImage) -> Option<Vec<Found>> {
     let staff_space = transcribr_detector::staff_space(page)?;
     let found = detector.detect(page, staff_space, 0.3).ok()?;
     let mut reader = text_reader().and_then(|r| r.lock().ok());
+    let mut words = ocr().and_then(|o| o.lock().ok());
     let rehearsal = detector.class("rehearsalText");
     let marks: Vec<_> = found
         .iter()
         .filter(|d| Some(d.class) == rehearsal && d.score >= TEXT_SCORE)
         .map(|d| (d.x0, d.y0, d.x1, d.y1))
         .collect();
-    Some(
-        found
-            .into_iter()
-            .map(|d| {
-                let class = detector.classes()[d.class].clone();
-                let is_text = matches!(
-                    class.as_str(),
-                    "chordText" | "rehearsalText" | "text" | "metNote" | "volta"
-                );
-                // A line of words is read to where its ink ends, or to
-                // the rehearsal mark after it.
-                let x1 = if class == "text" && reader.is_some() {
-                    transcribr_detector::line_end(page, (d.x0, d.y0, d.x1, d.y1), &marks)
-                } else {
-                    d.x1
-                };
-                let text = reader
-                    .as_mut()
-                    .filter(|_| is_text && d.score >= TEXT_SCORE)
-                    .and_then(|r| r.read(page, (d.x0, d.y0, x1, d.y1)).ok())
-                    .filter(|(text, sure)| {
-                        !text.is_empty()
-                            && (*sure >= TEXT_SURE
-                                || (*sure >= JUMP_SURE && transcribr_omr::is_jump(text)))
-                    })
-                    .map(|(text, _)| text);
-                Found {
-                    class,
-                    score: d.score,
-                    x0: d.x0 as f64,
-                    y0: d.y0 as f64,
-                    x1: x1 as f64,
-                    y1: d.y1 as f64,
-                    text,
-                }
+    let mut symbols: Vec<Found> = found
+        .into_iter()
+        .map(|d| {
+            let class = detector.classes()[d.class].clone();
+            let is_text = matches!(
+                class.as_str(),
+                "chordText" | "rehearsalText" | "text" | "metNote" | "volta"
+            );
+            // A line of words is read to where its ink ends, or to
+            // the rehearsal mark after it.
+            let x1 = if class == "text" && (reader.is_some() || words.is_some()) {
+                transcribr_detector::line_end(page, (d.x0, d.y0, d.x1, d.y1), &marks)
+            } else {
+                d.x1
+            };
+            let text = reader
+                .as_mut()
+                .filter(|_| is_text && d.score >= TEXT_SCORE)
+                .and_then(|r| r.read(page, (d.x0, d.y0, x1, d.y1)).ok())
+                .filter(|(text, sure)| {
+                    !text.is_empty()
+                        && (*sure >= TEXT_SURE
+                            || (*sure >= JUMP_SURE && transcribr_omr::is_jump(text)))
+                })
+                .map(|(text, _)| text);
+            let text = match words.as_mut() {
+                Some(ocr) if d.score >= TEXT_SCORE => in_words(&class, text, || {
+                    ocr.read_box(page, (d.x0, d.y0, x1, d.y1)).ok()
+                }),
+                _ => text,
+            };
+            Found {
+                class,
+                score: d.score,
+                x0: d.x0 as f64,
+                y0: d.y0 as f64,
+                x1: x1 as f64,
+                y1: d.y1 as f64,
+                text,
+            }
+        })
+        .collect();
+    if let Some(ocr) = words.as_mut() {
+        let numbers = tuplet_texts(page, &symbols, staff_space as f64, ocr);
+        symbols.extend(numbers);
+    }
+    Some(symbols)
+}
+
+/// What a box of `class` says. The text reader, whose reading is `text`,
+/// knows chord symbols and music's signs, and `words` reads the reader of
+/// titles and names, that is better at everything else.
+fn in_words(
+    class: &str,
+    text: Option<String>,
+    words: impl FnOnce() -> Option<(String, f32)>,
+) -> Option<String> {
+    let has_sign = |t: &String| t.chars().any(|c| "♭♮♯𝄪𝄫△Δø°♩♪𝅗𝅘𝅝".contains(c));
+    let jump = |t: &String| transcribr_omr::is_jump(t);
+    let chord = |t: &String| class == "text" && transcribr_omr::chord_sequence(t);
+    if !matches!(class, "text" | "rehearsalText")
+        || text.as_ref().is_some_and(|t| has_sign(t) || chord(t))
+    {
+        return text;
+    }
+    // A dashed line after the words is no part of them.
+    let line = |c: char| c == '_' || c.is_whitespace();
+    let read = words()
+        .map(|(said, sure)| {
+            let said: Vec<&str> = said.split(line).filter(|w| !w.is_empty()).collect();
+            (said.join(" "), sure)
+        })
+        .filter(|(said, sure)| !said.is_empty() && *sure >= TEXT_SURE)
+        .filter(|(said, _)| class != "text" || is_wordy(said));
+    match read.map(|(said, _)| said) {
+        Some(said) if text.as_ref().is_some_and(jump) && !jump(&said) => text,
+        // A letter by itself in a frame.
+        Some(said) if class == "rehearsalText" && said == "0" => Some("O".into()),
+        Some(said) => Some(said),
+        None => text,
+    }
+}
+
+/// Whether `text` can be words, and not a scrap of a chord symbol written by
+/// hand ("BMI", "Dm(7)", "ma 7") or of the music.
+fn is_wordy(text: &str) -> bool {
+    let plain: String = text
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    let quality = |t: &str| {
+        ["maj", "mi", "ma", "m", "dim", "sus"].iter().any(|q| {
+            t.strip_prefix(q).is_some_and(|rest| {
+                rest.chars()
+                    .all(|c| "il1".contains(c) || c.is_ascii_digit())
             })
-            .collect(),
-    )
+        })
+    };
+    let root = plain.strip_prefix(|c: char| ('a'..='g').contains(&c) || c == '0');
+    let flat = root.and_then(|r| r.strip_prefix('b'));
+    let letters = plain.chars().filter(|c| c.is_alphabetic()).count();
+    letters >= 3
+        && ![Some(plain.as_str()), root, flat]
+            .into_iter()
+            .flatten()
+            .any(quality)
+}
+
+/// The tuplet numbers printed in the gaps of the brackets among `found`,
+/// as the reader of titles and names reads them.
+fn tuplet_texts(page: &GrayImage, found: &[Found], sp: f64, ocr: &mut Ocr) -> Vec<Found> {
+    let read = |(x0, x1, heights): (f64, f64, [f64; 2])| {
+        heights
+            .into_iter()
+            .filter_map(|y| {
+                let (x0, y0, x1, y1) = ink_around(page, (x0, x1), y, sp)?;
+                let area = (x0 as f32, y0 as f32, x1 as f32, y1 as f32);
+                let (text, sure) = ocr.read_box(page, area).ok()?;
+                let text = text.replace(' ', "");
+                transcribr_omr::tuplet_ratio(&text)?;
+                (sure >= TEXT_SURE).then_some(Found {
+                    class: transcribr_omr::learned::TUPLET_TEXT.into(),
+                    score: sure,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    text: Some(text),
+                })
+            })
+            .max_by(|a, b| a.score.total_cmp(&b.score))
+    };
+    transcribr_omr::learned::bracket_gaps(found, sp)
+        .into_iter()
+        .filter_map(read)
+        .collect()
+}
+
+/// The box of the ink between the columns `x`, in the rows around `y` that
+/// have some without a break: a number printed there. `None` if it isn't as
+/// high as one.
+fn ink_around(page: &GrayImage, x: (f64, f64), y: f64, sp: f64) -> Option<(f64, f64, f64, f64)> {
+    let clamp = |v: f64, size: u32| (v.round().max(0.0) as u32).min(size);
+    // Not the ends of the bracket's line.
+    let (left, right) = (
+        clamp(x.0 + 0.1 * sp, page.width()),
+        clamp(x.1 - 0.1 * sp, page.width()),
+    );
+    let (top, bottom) = (
+        clamp(y - 1.4 * sp, page.height()),
+        clamp(y + 1.4 * sp, page.height()),
+    );
+    let ink = |x: u32, y: u32| page.get_pixel(x, y).0[0] < 128;
+    let row = |y: &u32| (left..right).any(|x| ink(x, *y));
+    let middle = clamp(y, page.height());
+    let near = (0.4 * sp) as u32;
+    let start = (middle.saturating_sub(near).max(top)..(middle + near).min(bottom))
+        .filter(row)
+        .min_by_key(|y| y.abs_diff(middle))?;
+    let y0 = (top..=start).rev().take_while(row).last()?;
+    let y1 = (start..bottom).take_while(row).last()? + 1;
+    let high = (y1 - y0) as f64 / sp;
+    if !(0.6..=2.4).contains(&high) {
+        return None;
+    }
+    let column = |x: &u32| (y0..y1).any(|y| ink(*x, y));
+    let x0 = (left..right).find(column)?;
+    let x1 = (left..right).rev().find(column)? + 1;
+    Some((x0 as f64, y0 as f64, x1 as f64, y1 as f64))
 }
 
 /// Load → preprocess → layout and symbols (PLAN.md §3) for every page of
@@ -359,6 +493,14 @@ pub fn recognize(
         let mut layout = transcribr_omr::analyze_page_with(&image, found.as_deref());
         layout.header = read_header(&display, &layout);
         heading::set(&mut layout, display.dimensions());
+        // The detector's boxes on the heading aren't the first staff's text.
+        let music = found.and_then(|f| heading::without_heading(f, &layout));
+        if let Some(music) = music {
+            let header = std::mem::take(&mut layout.header);
+            layout = transcribr_omr::analyze_page_with(&image, Some(&music));
+            layout.header = header;
+            heading::set(&mut layout, display.dimensions());
+        }
         let page = RecognizedPage {
             image,
             display,
@@ -838,6 +980,57 @@ fn led_to(reading: &Reading, length: Fraction, slurred: &[usize]) -> Option<Read
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scraps_of_chords_are_not_words() {
+        for scrap in [
+            "BMI", "DmI(7)", "MI'", "(ma 7)", "0mIll", "F#mi7", "Ebmaj7", "b9", "xo",
+        ] {
+            assert!(!is_wordy(scrap), "{scrap}");
+        }
+        for text in [
+            "Slow",
+            "Solo",
+            "Medium",
+            "Ej för långsamt",
+            "dim. poco",
+            "Fine",
+            "BRIDGE",
+        ] {
+            assert!(is_wordy(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn words_are_read_by_the_reader_that_knows_them() {
+        let said = |class: &str, own: Option<&str>, words: Option<(&str, f32)>| {
+            in_words(class, own.map(String::from), || {
+                words.map(|(t, s)| (t.to_string(), s))
+            })
+        };
+        let some = |t: &str| Some(t.to_string());
+        assert_eq!(
+            said("text", some("otro").as_deref(), Some(("OUTRO", 0.9))),
+            some("OUTRO")
+        );
+        assert_eq!(said("rehearsalText", None, Some(("0", 0.6))), some("O"));
+        // Music's signs, chord symbols and jumps are the other's.
+        assert_eq!(
+            said("text", Some("♩=120"), Some(("J=120", 0.9))),
+            some("♩=120")
+        );
+        assert_eq!(
+            said("chordText", Some("B♭7"), Some(("Bb7", 0.9))),
+            some("B♭7")
+        );
+        assert_eq!(
+            said("text", Some("D.S. al Coda"), Some(("Os al Coda", 0.9))),
+            some("D.S. al Coda")
+        );
+        // Not when it isn't sure.
+        assert_eq!(said("text", Some("Solo"), Some(("S§", 0.3))), some("Solo"));
+    }
+
     use transcribr_ir::Rational;
     use transcribr_sanitize::{
         Bounds, RawEvent, RawEventKind, RawHead, RawMeasure, RawPage, RawStaff, RawSystem,

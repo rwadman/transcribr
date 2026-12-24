@@ -31,6 +31,20 @@ pub fn metronome_note(ch: char) -> Option<u32> {
     })
 }
 
+/// What a tuplet's number says: how many notes, and for a ratio ("4:7")
+/// in the time of how many. `None` if `text` isn't a tuplet's number.
+pub fn tuplet_ratio(text: &str) -> Option<(u8, Option<u8>)> {
+    let number = |t: &str| {
+        let plain = !t.starts_with('0') && t.chars().all(|c| c.is_ascii_digit());
+        plain.then(|| t.parse::<u8>().ok()).flatten()
+    };
+    let (n, m) = match text.split_once(':') {
+        Some((n, m)) => (number(n)?, Some(number(m)?)),
+        None => (number(text)?, None),
+    };
+    ((2..=15).contains(&n) && m.is_none_or(|m| m <= 16 && m != n)).then_some((n, m))
+}
+
 /// Whether `text` is chord symbols run together ("A♭6/9E♭6sus2"): split
 /// before each note name that follows something else, every piece reads
 /// as a chord.
@@ -281,7 +295,14 @@ pub(crate) fn scan_text(staves: &[StaffLayout], found: &[Found], height: f64) ->
             let h = (f.y1.min(o.y1) - f.y0.max(o.y0)).max(0.0);
             w * h / area
         };
-        if kept.iter().all(|(o, _)| inside(o) < 0.5) {
+        // But a chord symbol or a rehearsal mark is not part of words that
+        // were found less surely, in a box too large.
+        let own = |o: &Found| {
+            o.class == "text"
+                && matches!(f.class.as_str(), "chordText" | "rehearsalText")
+                && f.score > o.score
+        };
+        if kept.iter().all(|(o, _)| inside(o) < 0.5 || own(o)) {
             kept.push((f, text));
         }
     }
@@ -455,6 +476,18 @@ fn staff_of(f: &Found, staves: &[StaffLayout]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tuplet_s_number_is_plain_or_a_ratio() {
+        assert_eq!(tuplet_ratio("3"), Some((3, None)));
+        assert_eq!(tuplet_ratio("11"), Some((11, None)));
+        assert_eq!(tuplet_ratio("4:7"), Some((4, Some(7))));
+        for not in [
+            "", ":", "1", "4:", ":7", "4:4", "03", "40", "4:7:8", "A", "3a",
+        ] {
+            assert_eq!(tuplet_ratio(not), None, "{not}");
+        }
+    }
     use crate::staff::Staff;
 
     const SP: f64 = 10.0;
@@ -514,6 +547,23 @@ mod tests {
         let (_, marks, jumps) = scan_text(&staves, &found, 400.0).remove(0);
         assert!(marks.is_empty());
         assert_eq!(jumps, [(850.0, "D.S. al Coda".into())]);
+    }
+
+    #[test]
+    fn words_in_too_large_a_box_leave_the_surer_marks_in_it() {
+        let staves = [staff(100.0)];
+        let mut words = read("text", (300.0, 480.0), (56.0, 84.0), "Solo pickup");
+        let mark = read("rehearsalText", (300.0, 320.0), (58.0, 82.0), "A");
+        let chord = read("chordText", (450.0, 478.0), (60.0, 80.0), "E7");
+        let marks = |words: &Found| {
+            let found = [words.clone(), mark.clone(), chord.clone()];
+            let (chords, marks, _) = scan_text(&staves, &found, 400.0).remove(0);
+            (chords.len(), marks.len())
+        };
+        words.score = mark.score - 0.3;
+        assert_eq!(marks(&words), (1, 2));
+        words.score = mark.score + 0.05;
+        assert_eq!(marks(&words), (0, 1));
     }
 
     #[test]

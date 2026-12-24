@@ -181,7 +181,7 @@ both systems warn when they're first opened.
 ## The models
 
 Installers bring the learned detector, the text reader and the two models that
-read titles and names along. The models aren't in git. The last two are
+read titles, names and other words along. The models aren't in git. The last two are
 PaddleOCR's, downloaded from the URLs in `models/ocr-find.toml` and
 `models/ocr-read.toml`. Each of the others is a GitHub release of its own holding only
 `detector.onnx` (or `text.onnx`) and its checksum, and `models/detector.toml`

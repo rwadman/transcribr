@@ -38,5 +38,6 @@ pub use signatures::{
 };
 pub use staff::{detect_staves, fit_staff, Staff};
 pub use text::{
-    chord_sequence, is_jump, is_music, metronome_note, text_markings, HeaderLine, TextLine,
+    chord_sequence, is_jump, is_music, metronome_note, text_markings, tuplet_ratio, HeaderLine,
+    TextLine,
 };
