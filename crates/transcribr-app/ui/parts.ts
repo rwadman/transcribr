@@ -29,6 +29,21 @@ export interface PartView {
   current: boolean;
 }
 
+/// A part of the score and who plays it (see src/project.rs).
+export interface PlayerView {
+  doc: number;
+  part: number;
+  name: string;
+  /// The name was printed or given, and isn't just the instrument's.
+  named: boolean;
+  instrument: string | null;
+}
+
+export interface Players {
+  players: PlayerView[];
+  instruments: string[];
+}
+
 export interface ProjectView {
   title: string;
   parts: PartView[];

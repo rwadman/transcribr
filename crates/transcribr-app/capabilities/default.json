@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window: core events (for drag and drop) and nothing else; files are opened and saved from Rust.",
-  "windows": ["main"],
+  "description": "The app's windows: core events (for drag and drop) and nothing else; files are opened and saved from Rust.",
+  "windows": ["main", "work-*"],
   "permissions": ["core:default"]
 }

@@ -44,6 +44,14 @@ pub struct Session {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionPart {
     pub name: String,
+    /// What it's called in the score, as printed beside its staff or as a
+    /// person called it. `None`: after what it's played on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// What it's played on, in a session of several parts (else that is
+    /// [`Session::instrument`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<String>,
     /// The measures as seen on the page: a multi-bar rest is one of them.
     pub measures: Vec<SessionMeasure>,
 }
@@ -1044,6 +1052,8 @@ impl Session {
                 .enumerate()
                 .map(|(i, measures)| SessionPart {
                     name: format!("Part {}", i + 1),
+                    label: None,
+                    instrument: None,
                     measures,
                 })
                 .collect(),
@@ -1053,6 +1063,36 @@ impl Session {
                 .find(|p| !p.systems.is_empty())
                 .map(|p| p.heading.clone())
                 .unwrap_or_default(),
+        }
+    }
+
+    /// What `part` is played on, by name.
+    pub fn instrument_of(&self, part: usize) -> Option<&str> {
+        match self.parts.as_slice() {
+            [_] if part == 0 => self.instrument.as_deref(),
+            parts => parts.get(part)?.instrument.as_deref(),
+        }
+    }
+
+    /// Sets what `part` is played on; nothing if there is no such part.
+    pub fn set_instrument_of(&mut self, part: usize, instrument: Option<String>) {
+        match self.parts.as_mut_slice() {
+            [_] if part == 0 => self.instrument = instrument,
+            parts => {
+                if let Some(part) = parts.get_mut(part) {
+                    part.instrument = instrument;
+                }
+            }
+        }
+    }
+
+    /// Takes who plays from `earlier`, this session before its bars
+    /// changed: its part `of[i]` is now part `i`.
+    pub fn keep_players(&mut self, earlier: &Session, of: impl IntoIterator<Item = usize>) {
+        for (now, before) in of.into_iter().enumerate().take(self.parts.len()) {
+            let instrument = earlier.instrument_of(before).map(str::to_string);
+            self.set_instrument_of(now, instrument);
+            self.parts[now].label = earlier.parts.get(before).and_then(|p| p.label.clone());
         }
     }
 

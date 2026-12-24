@@ -5,12 +5,13 @@ use std::io::Cursor;
 use thiserror::Error;
 
 use transcribr_ir::{
-    Clef, ClefSign, Heading, Key, Mark, Measure, MeasureAttributes, Part, Score, SpanId, Time,
-    TimeSymbol, Transpose, Tuplet,
+    Clef, ClefSign, Heading, Key, Mark, Measure, MeasureAttributes, Part, Score, Sound, SpanId,
+    Time, TimeSymbol, Transpose, Tuplet,
 };
 
 use crate::beams::{beams, Beams};
 use crate::divisions::{divisions_for, duration_ticks, event_ticks};
+use crate::drums::Kit;
 use crate::glissandos::{glissandos, Ends};
 use crate::note_type::type_and_dots;
 use crate::slurs::slur_numbers;
@@ -69,6 +70,8 @@ fn write(score: &Score, beamed: bool) -> Result<String, WriteError> {
         part_start.push_attribute(("id", part_id.as_str()));
         w.write_event(Event::Start(part_start))?;
 
+        let drums = part.sound().is_some_and(Sound::is_drums);
+        let kit = drums.then(|| Kit::of(part, &part_id));
         let mut key = Key::c_major();
         let mut time = Time::common();
         let lines = Lines {
@@ -80,7 +83,7 @@ fn write(score: &Score, beamed: bool) -> Result<String, WriteError> {
             time = measure.attributes().time.unwrap_or(time);
             write_measure(
                 &mut w,
-                part,
+                (part, kit.as_ref()),
                 measure_index,
                 divisions,
                 key,
@@ -141,6 +144,9 @@ fn write_part_list(w: &mut XmlWriter<Cursor<Vec<u8>>>, score: &Score) -> Result<
         w.write_event(Event::Start(BytesStart::new("part-name")))?;
         w.write_event(Event::Text(BytesText::new(part.name())))?;
         w.write_event(Event::End(quick_xml::events::BytesEnd::new("part-name")))?;
+        if let Some(sound) = part.sound() {
+            write_instruments(w, part, sound, &part_id)?;
+        }
         w.write_event(Event::End(quick_xml::events::BytesEnd::new("score-part")))?;
     }
     w.write_event(Event::End(quick_xml::events::BytesEnd::new("part-list")))?;
@@ -155,9 +161,50 @@ struct Lines {
     slurs: BTreeMap<SpanId, usize>,
 }
 
-fn write_measure(
+/// What the part is played on. A drum kit is an instrument for each drum
+/// and cymbal that is played.
+fn write_instruments(
     w: &mut XmlWriter<Cursor<Vec<u8>>>,
     part: &Part,
+    sound: &Sound,
+    part_id: &str,
+) -> Result<(), WriteError> {
+    if !sound.short_name.is_empty() {
+        write_text_element(w, "part-abbreviation", &sound.short_name)?;
+    }
+    let kit = sound.is_drums().then(|| Kit::of(part, part_id));
+    let drums = kit.iter().flat_map(Kit::drums).collect::<Vec<_>>();
+    let mut ids: Vec<(String, &str)> = drums.iter().map(|d| (d.0.clone(), d.1)).collect();
+    if ids.is_empty() {
+        ids.push((format!("{part_id}-I1"), &sound.instrument));
+    }
+    for (id, name) in &ids {
+        let mut instrument = BytesStart::new("score-instrument");
+        instrument.push_attribute(("id", id.as_str()));
+        w.write_event(Event::Start(instrument))?;
+        write_text_element(w, "instrument-name", name)?;
+        write_text_element(w, "instrument-sound", &sound.id)?;
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new(
+            "score-instrument",
+        )))?;
+    }
+    for (id, _, number) in &drums {
+        let mut midi = BytesStart::new("midi-instrument");
+        midi.push_attribute(("id", id.as_str()));
+        w.write_event(Event::Start(midi))?;
+        write_text_element(w, "midi-channel", "10")?;
+        // Counted from 1.
+        write_text_element(w, "midi-unpitched", &(number + 1).to_string())?;
+        w.write_event(Event::End(quick_xml::events::BytesEnd::new(
+            "midi-instrument",
+        )))?;
+    }
+    Ok(())
+}
+
+fn write_measure(
+    w: &mut XmlWriter<Cursor<Vec<u8>>>,
+    (part, kit): (&Part, Option<&Kit>),
     measure_index: usize,
     divisions: i64,
     key: Key,
@@ -293,6 +340,7 @@ fn write_measure(
                         beams: beams.as_ref().map(|b| &b[event_index]),
                         glissandos: &lines.glissandos[measure_index][voice_index][event_index],
                         slurs: &lines.slurs,
+                        kit,
                     },
                     EventIndex {
                         measure: measure_index,
@@ -804,6 +852,8 @@ struct Engraving<'a> {
     glissandos: &'a Ends,
     /// Their numbers.
     slurs: &'a BTreeMap<SpanId, usize>,
+    /// In a drum part, whose notes are drums rather than pitches.
+    kit: Option<&'a Kit>,
 }
 
 fn write_event(
@@ -868,7 +918,10 @@ fn write_event(
                 if note_index > 0 {
                     w.write_event(Event::Empty(BytesStart::new("chord")))?;
                 }
-                write_pitch(w, note_head.pitch)?;
+                match engraving.kit {
+                    Some(_) => write_unpitched(w, note_head.pitch)?,
+                    None => write_pitch(w, note_head.pitch)?,
+                }
                 write_text_element(w, "duration", &ticks.to_string())?;
                 if note_head.tie_start.is_some() {
                     let mut tie = BytesStart::new("tie");
@@ -880,12 +933,18 @@ fn write_event(
                     tie.push_attribute(("type", "stop"));
                     w.write_event(Event::Empty(tie))?;
                 }
+                if let Some(kit) = engraving.kit {
+                    let mut instrument = BytesStart::new("instrument");
+                    instrument.push_attribute(("id", kit.id_of(note_head).as_str()));
+                    w.write_event(Event::Empty(instrument))?;
+                }
                 write_text_element(w, "voice", voice_number)?;
                 write_text_element(w, "type", type_name)?;
                 for _ in 0..dots {
                     w.write_event(Event::Empty(BytesStart::new("dot")))?;
                 }
-                if let Some(accidental) = engraving.accidentals[note_index] {
+                let accidental = engraving.accidentals[note_index];
+                if let Some(accidental) = accidental.filter(|_| engraving.kit.is_none()) {
                     write_text_element(w, "accidental", accidental)?;
                 }
                 write_time_modification(w, tuplet)?;
@@ -1151,6 +1210,18 @@ fn write_pitch(
     }
     write_text_element(w, "octave", &pitch.octave().to_string())?;
     w.write_event(Event::End(quick_xml::events::BytesEnd::new("pitch")))?;
+    Ok(())
+}
+
+/// Where a drum or cymbal is drawn, as if in the treble clef.
+fn write_unpitched(
+    w: &mut XmlWriter<Cursor<Vec<u8>>>,
+    pitch: transcribr_ir::Pitch,
+) -> Result<(), WriteError> {
+    w.write_event(Event::Start(BytesStart::new("unpitched")))?;
+    write_text_element(w, "display-step", &format!("{:?}", pitch.step()))?;
+    write_text_element(w, "display-octave", &pitch.octave().to_string())?;
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new("unpitched")))?;
     Ok(())
 }
 

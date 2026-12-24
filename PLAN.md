@@ -14,13 +14,31 @@ broken measures, is worse than useless.
 
 | Option | Pros | Cons |
 |---|---|---|
-| **MusicXML 4.0** (`.musicxml` / `.mxl`) | Published standard with an XSD, so we can validate it ourselves. MuseScore's importer is mature and tolerant. Every other notation program reads it too. | A few MuseScore-specific layout details are lost. |
+| **MusicXML 4.0** (`.musicxml` / `.mxl`) | Published standard with an XSD, so we can validate it ourselves. MuseScore's importer is mature and tolerant. Every other notation program reads it too. | MuseScore's importer drops or guesses some of it (below), and layout details are lost. |
 | Native `.mscx`/`.mscz` | Exact control over the file. | Undocumented, changes between MuseScore versions (3 → 4 → 4.x). We can't validate it except by opening it in MuseScore. High risk of exactly the corruption we want to avoid. |
 
 **Decision:** write MusicXML. If the user wants a `.mscz`, have **MuseScore
 itself** do the conversion (`mscore -o out.mscz in.musicxml`). MuseScore then
 writes its own file, so it can't be malformed from our side. The same command
 works as an automated "does MuseScore accept this?" check in CI.
+
+**What that loses, and how it's put back.** Compared with a score of every
+instrument, mark, chord and jump, MuseScore 4.7's importer keeps the notes,
+marks, dynamics, tempos, chords, repeats and endings as they are. It loses:
+
+- *Instruments.* It goes by the part's name, so "Alto Saxophone 1" became a
+  piano and "Bass" a singer. The MusicXML now names the instrument and its sound
+  (`<score-instrument>`, `<instrument-sound>`), gives short names, and writes
+  drums as a kit.
+- *Signs.* Segno, coda, "D.S. al Coda", "To Coda" and "Fine" became plain text,
+  which isn't played. The arranger was dropped, and wavy glissandos were
+  straight.
+
+The signs, the arranger and the glissandos are put right in the finished `.mscz`
+(`crates/transcribr-pipeline/src/mscz.rs`): small edits in the text of the file
+MuseScore wrote, which leave all the rest of it as it was. The look of a
+template, if one is set, is applied by MuseScore (`-S`), and its title frame is
+copied over the same way. Instruments never come from the template.
 
 ## 2. How we guarantee "not corrupt"
 

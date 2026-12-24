@@ -24,10 +24,30 @@ pub enum PartError {
     MultiRestCoversContent { measure_index: usize },
 }
 
+/// What a part sounds like, for the program that opens the score to pick
+/// the same instrument: by its name alone, it may take another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sound {
+    /// MusicXML's name for it ("wind.reed.saxophone.alto").
+    pub id: String,
+    /// The instrument, whatever the part is called.
+    pub instrument: String,
+    /// What the part is called from its second line on ("A. Sax. 1").
+    pub short_name: String,
+}
+
+impl Sound {
+    /// Its notes are drums and cymbals rather than pitches.
+    pub fn is_drums(&self) -> bool {
+        self.id.starts_with("drum.")
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Part {
     name: String,
     transpose: Option<Transpose>,
+    sound: Option<Sound>,
     measures: Vec<Measure>,
 }
 
@@ -49,6 +69,16 @@ impl Part {
     ) -> Part {
         self.name = name.into();
         self.transpose = transpose;
+        self
+    }
+
+    /// `None` if it isn't known.
+    pub fn sound(&self) -> Option<&Sound> {
+        self.sound.as_ref()
+    }
+
+    pub fn with_sound(mut self, sound: Option<Sound>) -> Part {
+        self.sound = sound;
         self
     }
 
@@ -88,6 +118,7 @@ impl PartBuilder {
         Ok(Part {
             name: name.into(),
             transpose: None,
+            sound: None,
             measures,
         })
     }

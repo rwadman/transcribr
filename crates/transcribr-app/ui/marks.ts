@@ -61,9 +61,6 @@ const LOOKS: Record<Mark, [string, string]> = {
 export const USUAL: Mark[] = ["staccato", "tenuto", "accent", "marcato", "fermata", "trill", "fall", "glissando"];
 export const OTHERS: Mark[] = (Object.keys(LOOKS) as Mark[]).filter((m) => !USUAL.includes(m));
 
-/// MuseScore's keys for them.
-export const MARK_KEYS: Record<string, Mark> = { S: "staccato", N: "tenuto", V: "accent", O: "marcato" };
-
 /// Marks of which a note has one at most.
 const EITHER: Mark[][] = [
   ["staccato", "staccatissimo"],

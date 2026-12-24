@@ -27,3 +27,22 @@ checkpoints.
 Checkpoints and models are trained on the corpus, which can't be
 redistributed (see `ml/README.md`): keep them local, never commit them, and
 publish a model only when the user asks.
+
+## Try the app headless
+
+**Don't take over the user's computer to test or look at the app.** No computer
+use, no clicking, typing or taking screenshots on their screen, unless they ask
+for it. Everything needed runs in the background, also while the screen is
+locked. In `crates/transcribr-app`, after `npm run build`:
+
+- **The window**: `npm run smoke`, headless Chrome with a stand-in for the Rust
+  side. Extend it with what you add. To see a screen, have headless Chrome save
+  a picture (`--screenshot=file.png`) and look at that.
+- **The real app**, with its webview, commands, windows and files (macOS):
+  `npm run trial -- steps.js [file…]`. It uses a build and settings of its own.
+  Keep the steps in your scratch directory.
+- **MuseScore**: its command line (`mscore -o out.musicxml in.mscz`), not its
+  window.
+
+Say plainly what can't be checked that way, such as the system's open and save
+dialogs, and leave it to the user. Stop only processes you started.

@@ -328,7 +328,19 @@ fn number_same_names(parts: &mut [Part]) {
         if part.score_part.text_of("part-name") == Some(part.name.as_str()) {
             continue;
         }
-        // The shown forms of the old name would hide the new one.
+        // A number put after the name goes after the short one too; else
+        // the shown forms of the old name would hide the new one.
+        let number = part
+            .score_part
+            .text_of("part-name")
+            .and_then(|old| part.name.strip_prefix(old))
+            .filter(|rest| !rest.trim().is_empty())
+            .map(str::to_string);
+        let short = part
+            .score_part
+            .text_of("part-abbreviation")
+            .zip(number)
+            .map(|(short, number)| format!("{short}{number}"));
         part.score_part.children.retain(|c| {
             !matches!(
                 c.name.as_str(),
@@ -347,6 +359,12 @@ fn number_same_names(parts: &mut [Part]) {
                     .count();
                 part.score_part.children.insert(at, name);
             }
+        }
+        if let Some(short) = short {
+            let children = &mut part.score_part.children;
+            let at = children.iter().position(|c| c.is("part-name"));
+            let short = Element::with_text("part-abbreviation", short);
+            children.insert(at.map_or(0, |i| i + 1), short);
         }
     }
 }

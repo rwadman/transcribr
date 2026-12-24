@@ -74,10 +74,11 @@ impl Doc {
     pub fn new(inputs: Vec<PathBuf>, recognized: &[RecognizedPage]) -> Doc {
         let raw: Vec<RawPage> = recognized.iter().map(|p| p.layout.to_raw_page()).collect();
         let structure = Structure::of(&raw);
-        let mut session = Session::from_pages(&raw);
-        session.link_lookalikes();
-        session.instrument =
-            transcribr_pipeline::guess_instrument(&session, &inputs).map(|i| i.name.to_string());
+        let mut session = transcribr_pipeline::session(recognized);
+        if session.parts.len() == 1 {
+            session.instrument = transcribr_pipeline::guess_instrument(&session, &inputs)
+                .map(|i| i.name.to_string());
+        }
         let pages = recognized.iter().map(|p| png(&p.display)).collect();
         let sizes = recognized
             .iter()
@@ -197,7 +198,7 @@ impl Doc {
     pub fn set_structure(&mut self, structure: Structure) {
         let mut session = self.session_of(&structure);
         session.link_lookalikes();
-        session.instrument = self.session.instrument.take();
+        session.keep_players(&self.session, 0..);
         self.session = session;
         self.structure = structure;
         self.bars_checked = true;
@@ -353,7 +354,8 @@ impl Doc {
             .map(of_used)
             .map(|(key, clef)| (key.flatten(), clef.flatten()))
             .unzip();
-        self.structure.drop_unused_parts(&mut self.raw);
+        let before = self.session.clone();
+        let own = self.structure.drop_unused_parts(&mut self.raw);
         let read = Structure::of(&structure.without_removed(&raw));
         if let Some(read) = read.systems.first().and_then(|s| s.bars.first()) {
             time = read.time.or(time);
@@ -381,8 +383,8 @@ impl Doc {
             }
         }
         // The choices made: as if they were made in its own pages.
-        let mut before = self.session.clone();
-        for measure in before.parts.iter_mut().flat_map(|p| &mut p.measures) {
+        let mut choices = before.clone();
+        for measure in choices.parts.iter_mut().flat_map(|p| &mut p.measures) {
             measure.location = measure.location.and_then(|mut at| {
                 at.page = at.page.checked_sub(page)?;
                 Some(at)
@@ -396,7 +398,7 @@ impl Doc {
             reread,
             structure,
             bars_checked: self.bars_checked,
-            session: before,
+            session: choices,
             pages,
             sizes,
             instrument_picked: false,
@@ -407,12 +409,22 @@ impl Doc {
         rest.refresh();
         // Played on something else, most likely: what its page says.
         let printed = rest.session.heading.part.as_deref();
-        rest.session.instrument = printed
+        let printed = printed
             .and_then(transcribr_pipeline::instrument::parse)
             .map(|i| i.name.to_string());
+        if before.parts.len() > 1 {
+            rest.session.keep_players(&before, used);
+        }
+        if rest.session.parts.len() == 1 && (printed.is_some() || before.parts.len() == 1) {
+            rest.session.instrument = printed;
+            rest.session.parts[0].label = None;
+        }
         self.first_page = self.first_page.or(Some(0));
         self.stale = true;
         self.refresh();
+        if before.parts.len() > 1 {
+            self.session.keep_players(&before, own);
+        }
         Ok(rest)
     }
 
@@ -454,16 +466,39 @@ impl Doc {
     /// Sets what the part is played on (`None`: unnamed, concert pitch).
     /// Returns the instrument's name as stored.
     pub fn set_instrument(&mut self, name: Option<&str>) -> Result<Option<&'static str>, String> {
-        let instrument: Option<Instrument> = match name {
-            Some(name) => Some(
-                transcribr_pipeline::instrument::parse(name)
-                    .ok_or_else(|| format!("unknown instrument {name:?}"))?,
-            ),
-            None => None,
-        };
+        let instrument = known(name)?;
         self.session.instrument = instrument.map(|i| i.name.to_string());
         self.instrument_picked = true;
         Ok(instrument.map(|i| i.name))
+    }
+
+    /// Sets what `part` is played on, and what it's called (`None`: after
+    /// its instrument).
+    pub fn set_player(
+        &mut self,
+        part: usize,
+        instrument: Option<&str>,
+        label: Option<&str>,
+    ) -> Result<(), String> {
+        let instrument = known(instrument)?.map(|i| i.name);
+        if part >= self.session.parts.len() {
+            return Err("no such part".into());
+        }
+        let mut label = label.map(str::trim).filter(|l| !l.is_empty());
+        if self.session.instrument_of(part) != instrument {
+            self.instrument_picked = true;
+            // "Alto Sax 1" no longer fits what is now a flute part.
+            let says = label.and_then(transcribr_pipeline::instrument::parse);
+            label = label.filter(|_| says.is_none_or(|i| Some(i.name) == instrument));
+        }
+        let instrument = instrument.map(str::to_string);
+        self.session.set_instrument_of(part, instrument);
+        self.session.parts[part].label = None;
+        // A name it would have anyway goes on following the instrument.
+        let own = transcribr_pipeline::part_name(&self.session, part);
+        let label = label.filter(|l| own.as_deref() != Some(l));
+        self.session.parts[part].label = label.map(str::to_string);
+        Ok(())
     }
 
     /// The score with the choices made, written and verified, as
@@ -473,6 +508,15 @@ impl Doc {
         let (score, _) = transcribr_pipeline::output_score(&self.session);
         transcribr_pipeline::write(&score, mxl)
     }
+}
+
+/// The instrument called `name`; an error if there is none.
+fn known(name: Option<&str>) -> Result<Option<Instrument>, String> {
+    name.map(|name| {
+        transcribr_pipeline::instrument::parse(name)
+            .ok_or_else(|| format!("unknown instrument {name:?}"))
+    })
+    .transpose()
 }
 
 /// An id no other document has had.

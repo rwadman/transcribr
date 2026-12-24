@@ -5234,6 +5234,7 @@ name = "transcribr-pipeline"
 version = "0.2.0"
 dependencies = [
  "image",
+ "quick-xml 0.36.2",
  "serde",
  "serde_json",
  "transcribr-detector",
@@ -5243,6 +5244,7 @@ dependencies = [
  "transcribr-omr",
  "transcribr-sanitize",
  "transcribr-vector",
+ "zip",
 ]
 
 [[package]]

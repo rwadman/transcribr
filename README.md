@@ -76,10 +76,14 @@ should work, but aren't tested.
 3. Export the score, or open it in MuseScore.
 
 "Save progress" keeps unfinished work in a `.transcribr` file, which you can
-open later to go on.
+open later to go on. Each window has a piece of its own: open another in a new
+window from the ☰ menu.
 
-If the app can't find MuseScore, set the environment variable `MSCORE_BIN` to
-the full path of its program file.
+The instruments are found in the sheet, and can be changed when you export.
+In Settings (⌘, or Ctrl+,) you can choose a light or dark window, a MuseScore
+file as the template for the look of your scores, where MuseScore is if the app
+can't find it, and the keys. The command line finds MuseScore by the
+environment variable `MSCORE_BIN`, the full path of its program file.
 
 ## Using the command line
 

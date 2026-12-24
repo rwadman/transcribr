@@ -8,6 +8,7 @@ use serde::Serialize;
 use transcribr_musicxml::{common_prefix, own_part, MergeInput};
 use transcribr_pipeline::compare::{self, Disagreement, Outline};
 use transcribr_pipeline::instrument::{names, parse, score_order};
+use transcribr_sanitize::Session;
 
 use crate::doc::Doc;
 use crate::work;
@@ -50,6 +51,19 @@ pub struct PartView {
     /// How many things about it the other parts contradict.
     pub disagreements: usize,
     pub current: bool,
+}
+
+/// A part of the score and who plays it: a file can hold several.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct PlayerView {
+    /// Which of the files' parts it is in, and which staff there.
+    pub doc: usize,
+    pub part: usize,
+    /// What it is called in the score.
+    pub name: String,
+    /// That was printed or given, and isn't just the instrument's name.
+    pub named: bool,
+    pub instrument: Option<String>,
 }
 
 /// The score, written out.
@@ -293,6 +307,34 @@ impl Project {
             .collect()
     }
 
+    /// Every part of the score, from the top.
+    pub fn players(&self) -> Vec<PlayerView> {
+        let (titles, common) = self.titles();
+        let mut players = Vec::new();
+        for (index, doc) in self.docs.iter().enumerate() {
+            let session = &doc.session;
+            for part in 0..session.parts.len() {
+                let name = transcribr_pipeline::part_name(session, part);
+                let label = own_part(&titles[index], common);
+                let name = match (name, session.instrument_of(part)) {
+                    (Some(name), Some(instrument)) => numbered(name, session, instrument, &label),
+                    (Some(name), None) => name,
+                    // As the merged score names it.
+                    (None, _) if session.parts.len() == 1 && self.docs.len() > 1 => label,
+                    (None, _) => session.parts[part].name.clone(),
+                };
+                players.push(PlayerView {
+                    doc: index,
+                    part,
+                    name,
+                    named: session.parts[part].label.is_some(),
+                    instrument: session.instrument_of(part).map(str::to_string),
+                });
+            }
+        }
+        players
+    }
+
     /// Where the selected part differs from what the others say.
     pub fn disagreements(&self) -> Vec<Disagreement> {
         let outlines: Vec<Outline> = self.docs.iter().map(Doc::outline).collect();
@@ -313,8 +355,12 @@ impl Project {
             }
             let mut musicxml =
                 String::from_utf8(written.bytes).map_err(|e| format!("{label}: {e}"))?;
-            if let (false, Some(name)) = (alone, &doc.session.instrument) {
-                musicxml = with_desk(musicxml, name, &label);
+            if let (false, Some(name)) = (alone, doc.session.instrument_of(0)) {
+                musicxml = with_desk(
+                    musicxml,
+                    name,
+                    &numbered(name.into(), &doc.session, name, &label),
+                );
             }
             inputs.push(MergeInput {
                 name: title,
@@ -339,21 +385,40 @@ impl Project {
     }
 }
 
-/// Names the part "Alto Saxophone 2" if its file is called "Alto Sax 2":
-/// which of several alike it is, the instrument alone doesn't say.
-fn with_desk(musicxml: String, instrument: &str, label: &str) -> String {
+/// `name`, or "Alto Saxophone 2" if that is just the instrument's and the
+/// part's file is called "Alto Sax 2" (`label`): which of several alike it
+/// is, the instrument alone doesn't say.
+fn numbered(name: String, session: &Session, instrument: &str, label: &str) -> String {
+    let given = session.parts.iter().any(|p| p.label.is_some());
+    if given || session.parts.len() != 1 || name != instrument {
+        return name;
+    }
     let numbers: Vec<&str> = label
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.len() == 1 && w.chars().all(|c| ('1'..='9').contains(&c)))
         .collect();
     match (numbers.as_slice(), parse(label)) {
-        ([number], Some(_)) => musicxml.replacen(
-            &format!("<part-name>{instrument}</part-name>"),
-            &format!("<part-name>{instrument} {number}</part-name>"),
-            1,
-        ),
-        _ => musicxml,
+        ([number], Some(_)) => format!("{name} {number}"),
+        _ => name,
     }
+}
+
+/// Calls the part named after its `instrument` alone `name` instead.
+fn with_desk(musicxml: String, instrument: &str, name: &str) -> String {
+    let named = |name: &str| format!("<part-name>{name}</part-name>");
+    let (old, new) = (named(instrument), named(name));
+    if name == instrument || !musicxml.contains(&old) {
+        return musicxml;
+    }
+    let musicxml = musicxml.replacen(&old, &new, 1);
+    let Some(instrument) = parse(instrument) else {
+        return musicxml;
+    };
+    let short = |name| {
+        let short = instrument.sound_as(name).short_name;
+        format!("<part-abbreviation>{short}</part-abbreviation>")
+    };
+    musicxml.replacen(&short(instrument.name), &short(name), 1)
 }
 
 #[cfg(test)]
@@ -477,6 +542,43 @@ mod tests {
         // Bars not finished with count too, and the bass gets a fourth.
         assert_eq!(output.musicxml.matches("<measure ").count(), 12);
         assert!(output.warnings.iter().any(|w| w.starts_with("Bass")));
+    }
+
+    #[test]
+    fn who_plays_can_be_changed_and_named() {
+        let mut p = project(&["Song-Alto_Sax_1", "Song-Alto_Sax_2", "Song-Reeds"]);
+        let names =
+            |p: &Project| -> Vec<String> { p.players().into_iter().map(|v| v.name).collect() };
+        assert_eq!(names(&p), ["Alto Saxophone 1", "Alto Saxophone 2", "Reeds"]);
+        let reeds = p.part(2).unwrap();
+        reeds
+            .set_player(0, Some("Flute"), Some(" Reed 3 "))
+            .unwrap();
+        assert!(reeds.set_player(1, None, None).is_err());
+        assert!(reeds.set_player(0, Some("kazoo"), None).is_err());
+        p.part(1)
+            .unwrap()
+            .set_player(0, Some("Clarinet in B♭"), None)
+            .unwrap();
+        assert_eq!(
+            names(&p),
+            ["Alto Saxophone 1", "Clarinet in B♭ 2", "Reed 3"]
+        );
+        let xml = p.write().unwrap().musicxml;
+        for wanted in [
+            "<part-name>Reed 3</part-name>",
+            "<instrument-sound>wind.flutes.flute</instrument-sound>",
+            "<part-abbreviation>A. Sax. 1</part-abbreviation>",
+            "<part-name>Clarinet in B♭ 2</part-name>",
+        ] {
+            assert!(xml.contains(wanted), "{wanted}");
+        }
+        // The name it would have anyway isn't one that stays.
+        p.part(0)
+            .unwrap()
+            .set_player(0, Some("Trombone"), Some("Trombone"))
+            .unwrap();
+        assert_eq!(p.part(0).unwrap().session.parts[0].label, None);
     }
 
     #[test]

@@ -208,7 +208,8 @@ fn run(cli: Cli) -> Result<(), CliError> {
 fn merge(inputs: &[PathBuf], output: &std::path::Path, mxl: bool) -> Result<(), CliError> {
     transcribr_pipeline::merge::check_output(inputs, output).map_err(CliError::Merge)?;
     let merged = transcribr_pipeline::merge::merge(inputs).map_err(CliError::Merge)?;
-    transcribr_pipeline::merge::save(&merged.musicxml, output, mxl).map_err(CliError::Merge)?;
+    transcribr_pipeline::merge::save(&merged.musicxml, output, mxl, None)
+        .map_err(CliError::Merge)?;
     for warning in &merged.warnings {
         eprintln!("warning: {warning}");
     }
@@ -244,7 +245,7 @@ fn write_score(
     }
     let musicxml = String::from_utf8(written.bytes)
         .map_err(|e| CliError::Save(format!("{}: {e}", output.display())))?;
-    transcribr_pipeline::merge::save(&musicxml, output, mxl).map_err(CliError::Save)
+    transcribr_pipeline::merge::save(&musicxml, output, mxl, None).map_err(CliError::Save)
 }
 
 /// Recognizes every page, logging each and writing an overlay per page
