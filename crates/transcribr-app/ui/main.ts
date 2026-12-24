@@ -17,7 +17,7 @@ import {
 import { el } from "./dom.js";
 import { closeMenu, Menu, openMenu } from "./menu.js";
 import { PlacedBox, PlacedSnippet, renderSnippet, Snippet } from "./notation.js";
-import { drawPages } from "./rendering.js";
+import { drawPages, PlacedText } from "./rendering.js";
 import { face, hairpin, movable, strip, chordFace } from "./strip.js";
 import {
   Clef,
@@ -118,6 +118,9 @@ interface Measure {
 interface Session {
   parts: { name: string; measures: Measure[] }[];
   instrument: string | null;
+  /// What is printed over the music. Without anything there it's left out,
+  /// as its lines are in work saved before they were kept.
+  heading?: { lines?: PlacedText[] };
 }
 
 interface Opened {
@@ -765,10 +768,13 @@ function renderScore() {
       drawPages([]);
       return;
     }
+    // It is on the first page with music.
+    const first = Math.min(...doc.structure.systems.map((s) => s.page));
     const placed = doc.pages.map(({ width, height }, i) => ({
       element: pageElement(i),
       width,
       height,
+      heading: (i === first && doc!.session.heading?.lines) || [],
       bars: doc!.session.parts.flatMap((part, p) =>
         part.measures.flatMap((m, measure) =>
           m.location?.page === i

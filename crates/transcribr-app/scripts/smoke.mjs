@@ -75,9 +75,15 @@ const structure = {
     })),
   })),
 };
+// What is printed over the music.
+const HEADING = [
+  { text: "Smoke", x0: 400, y0: 40, x1: 600, y1: 90 },
+  { text: "Trombone", x0: 100, y0: 60, x1: 200, y1: 85 },
+  { text: "Music by A. Bee", x0: 740, y0: 110, x1: 900, y1: 135 },
+];
 const opened = {
   pages: [{ width: 1000, height: 1400 }],
-  session: { parts: [{ name: "Part 1", measures }], instrument: null },
+  session: { parts: [{ name: "Part 1", measures }], instrument: null, heading: { title: "Smoke", composer: "A. Bee", part: "Trombone", lines: HEADING } },
   flagged: [[0, 3]],
   instruments: [],
   structure,
@@ -539,7 +545,7 @@ const mouse = (target, type, x, y) =>
     // The score over the scan.
     {
       const over = () => ['--scan', '--rendered'].map((v) => $('#pages').style.getPropertyValue(v)).join();
-      const bars = () => $$('.rendering > *');
+      const bars = () => $$('.rendering > :not(.heading)');
       check(!$('#blend').hidden && over() === '1,0' && bars().length === 0, 'rendered: the scan alone at first: ' + over());
       key('r');
       check(over() === '0,1' && $('#pages').classList.contains('only-rendered'), 'rendered: R shows the score alone: ' + over());
@@ -590,6 +596,13 @@ const mouse = (target, type, x, y) =>
       }));
       check(ties.length === 8 && crossing.length === 4,
         'rendered: a tie over a barline is one curve: ' + crossing.length + ' over barlines, ' + ties.length + ' in all');
+      const heading = $$('.rendering > .heading > text');
+      check(heading.map((t) => t.textContent).join() === 'Smoke,Trombone,Music by A. Bee', 'rendered: the heading: ' + heading.map((t) => t.textContent));
+      const fits = heading.every((t, i) => {
+        const [is, box] = [t.getBBox(), opened.session.heading.lines[i]];
+        return is.x >= box.x0 - 2 && is.x + is.width <= box.x1 + 2 && is.y < box.y1 && is.y + is.height > box.y0 && is.height > 10;
+      });
+      check(fits, 'rendered: the heading is where it is printed');
       $('#blend-amount').value = 50;
       $('#blend-amount').dispatchEvent(new Event('input'));
       check(over() === '1,1' && !$('#pages').classList.contains('only-rendered'), 'rendered: both in the middle: ' + over());

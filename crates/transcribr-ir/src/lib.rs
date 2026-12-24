@@ -24,7 +24,7 @@ pub use attributes::{
 pub use direction::{Direction, DirectionKind};
 pub use event::{Event, NoteHead};
 pub use harmony::{ChordKind, ChordNote, Degree, DegreeKind, Harmony};
-pub use heading::Heading;
+pub use heading::{Heading, HeadingLine};
 pub use mark::Mark;
 pub use measure::{Measure, MeasureAttributes, MeasureError, Tuplet, Voice, VoiceError};
 pub use part::{Part, PartBuilder, PartError};
