@@ -381,6 +381,7 @@ mod tests {
                     .map(|i| Bar {
                         x0: i * 20,
                         x1: i * 20 + 19,
+                        columns: Vec::new(),
                         time: (i == 0).then_some((4, 4)),
                         keys: vec![(i == 0).then_some(key)],
                         clefs: Vec::new(),

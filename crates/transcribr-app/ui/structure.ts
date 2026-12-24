@@ -32,6 +32,9 @@ function formPart(form: BarForm, start: boolean): BarForm {
 export interface Bar {
   x0: number;
   x1: number;
+  /// Its columns on each staff whose barlines were set apart from the
+  /// line's. Missing or empty: on none.
+  columns?: ([number, number] | null)[];
   /// The time signature, where it changes.
   time: [number, number] | null;
   /// Each part's key (sharps positive, flats negative), where it changes.
@@ -44,6 +47,56 @@ export interface Bar {
   structure: BarForm;
   /// Why recognition was unsure of it; cleared once it's been edited.
   flags: string[];
+}
+
+/// A bar's first and last column on staff `staff`.
+export const columnsOn = (bar: Bar, staff: number): [number, number] => bar.columns?.[staff] ?? [bar.x0, bar.x1];
+
+/// Sets a bar's columns on each staff: those like the line's follow it.
+function setColumns(bar: Bar, columns: [number, number][]) {
+  const own = columns.map((c) => (c[0] === bar.x0 && c[1] === bar.x1 ? null : c));
+  if (own.some((c) => c)) bar.columns = own;
+  else delete bar.columns;
+}
+
+/// Moves the barline closing bar `j` of a line, or (`start`) the one opening
+/// bar `j`, to column `x`: on staff `staff` alone, else on all, those with
+/// one of their own as far beside it as before. Every bar keeps at least a
+/// couple of columns, up to the page's `width`.
+export function moveBarline(line: SystemBars, j: number, edge: "start" | "end", x: number, width: number, staff?: number) {
+  const bar = line.bars[j];
+  const next = edge === "end" ? line.bars[j + 1] : undefined;
+  const count = line.staves.length;
+  const on = (b: Bar) => Array.from({ length: count }, (_, k) => columnsOn(b, k));
+  const [own, after] = [on(bar), next && on(next)];
+  /// Where it is and how far it can go, given a bar's columns there.
+  const reach = ([a, b]: [number, number], n?: [number, number]): [number, number, number] =>
+    edge === "start" ? [a, 0, b - 2] : [n ? n[0] : b, a + 2, n ? n[1] - 1 : width - 1];
+  const put = (b: [number, number], n: [number, number] | undefined, to: number) => {
+    if (edge === "start") b[0] = to;
+    else if (n) [n[0], b[1]] = [to, to - 1];
+    else b[1] = to;
+  };
+  // Copies, as staves like the line share its columns.
+  const columns = own.map((c): [number, number] => [...c]);
+  const following = after?.map((c): [number, number] => [...c]);
+  if (staff !== undefined) {
+    const lines = reach([bar.x0, bar.x1], next && [next.x0, next.x1])[0];
+    const [, min, max] = reach(columns[staff], following?.[staff]);
+    // Near the line's, it is that one again.
+    const to = Math.abs(x - lines) <= (line.staves[staff][1] - line.staves[staff][0]) / 16 ? lines : x;
+    put(columns[staff], following?.[staff], Math.max(min, Math.min(max, to)));
+  } else {
+    const all: [number, number][] = [[bar.x0, bar.x1], ...columns];
+    const allNext = next && ([[next.x0, next.x1], ...following!] as [number, number][]);
+    const spans = all.map((c, k) => reach(c, allNext?.[k]));
+    const by = Math.max(...spans.map(([at, min]) => min - at), Math.min(...spans.map(([at, , max]) => max - at), x - spans[0][0]));
+    all.forEach((c, k) => put(c, allNext?.[k], spans[k][0] + by));
+    [bar.x0, bar.x1] = all[0];
+    if (next) [next.x0, next.x1] = allNext![0];
+  }
+  setColumns(bar, columns);
+  if (next) setColumns(next, following!);
 }
 
 /// A clef as recognition names it (transcribr_sanitize::RawClef).
@@ -224,10 +277,12 @@ export function dropStaff(s: Structure, line: number, staff: number) {
   const signs = signsOf(s);
   const without = <T>(all: T[]) => all.filter((_, k) => k !== staff);
   const [parts, sources] = [without(partsOf(l)), without(sourcesOf(l))];
+  const columns = l.bars.map((bar) => without(l.staves.map((_, k) => columnsOn(bar, k))));
   noting(s, () => {
     l.staves = without(l.staves);
     l.parts = parts;
     setSources(l, sources);
+    l.bars.forEach((bar, j) => setColumns(bar, columns[j]));
   });
   signs.set(l, signs.get(l)!.map((b) => ({ ...b, keys: without(b.keys), clefs: without(b.clefs) })));
   restate(s, signs, true);
@@ -291,6 +346,12 @@ export function group(s: Structure, base: number, other: number): number {
       clefs: staves.map((x) => of(x.l)?.clefs[x.k] ?? null),
     };
   });
+  // Each keeps its own barlines, if they are as many.
+  const same = to.bars.length === from.bars.length;
+  const columns = to.bars.map((bar, j) =>
+    staves.map((x) => columnsOn(x.l === from && same ? from.bars[j] : bar, x.l === from && !same ? -1 : x.k)),
+  );
+  to.bars.forEach((bar, j) => setColumns(bar, columns[j]));
   noting(s, () => {
     to.staves = staves.map((x) => x.at);
     to.parts = parts;
@@ -317,6 +378,7 @@ export function splitLine(s: Structure, line: number, staff: number) {
     l.staves = l.staves.slice(from, to);
     l.parts = [...as];
     setSources(l, sources.slice(from, to));
+    for (const bar of l.bars) if (bar.columns) setColumns(bar, l.staves.map((_, k) => columnsOn(bar, k + from)));
     signs.set(l, own.map((b) => ({ ...b, keys: b.keys.slice(from, to), clefs: b.clefs.slice(from, to) })));
   };
   share(upper, 0, staff, parts.slice(0, staff));
@@ -522,7 +584,8 @@ export function barOn(s: Structure, page: number, part: number, x0: number, y0: 
   return (
     keys(s).find(([i, j]) => {
       const line = s.systems[i];
-      return line.page === page && line.staves[partsOf(line).indexOf(part)]?.[0] === y0 && line.bars[j].x0 === x0;
+      const staff = partsOf(line).indexOf(part);
+      return line.page === page && line.staves[staff]?.[0] === y0 && columnsOn(line.bars[j], staff)[0] === x0;
     }) ?? null
   );
 }
@@ -591,6 +654,9 @@ export function inForce(s: Structure, [i, j]: BarKey) {
 export function split(s: Structure, [i, j]: BarKey, x: number): BarKey | null {
   const bar = barAt(s, [i, j]);
   if (x <= bar.x0 || x >= bar.x1) return null;
+  // As far across the bar on staves with barlines of their own.
+  const own = s.systems[i].staves.map((_, k) => columnsOn(bar, k));
+  const middles = own.map(([a, b]) => Math.round(a + ((x - bar.x0) * (b - a)) / (bar.x1 - bar.x0)));
   const second: Bar = {
     x0: x,
     x1: bar.x1,
@@ -602,6 +668,10 @@ export function split(s: Structure, [i, j]: BarKey, x: number): BarKey | null {
     flags: [],
   };
   Object.assign(bar, { x1: x - 1, structure: formPart(bar.structure, true), multi_rest: null, flags: [] });
+  if (bar.columns) {
+    setColumns(bar, own.map(([a], k) => [a, middles[k] - 1]));
+    setColumns(second, own.map(([, b], k) => [middles[k], b]));
+  }
   s.systems[i].bars.splice(j + 1, 0, second);
   return [i, j + 1];
 }
@@ -612,7 +682,9 @@ export function join(s: Structure, [i, j]: BarKey): boolean {
   if (j + 1 >= bars.length) return false;
   const [bar, next] = [bars[j], bars[j + 1]];
   const structure = { ...formPart(bar.structure, true), ...formPart(next.structure, false) };
+  const columns = s.systems[i].staves.map((_, k): [number, number] => [columnsOn(bar, k)[0], columnsOn(next, k)[1]]);
   Object.assign(bar, { x1: next.x1, structure, multi_rest: null, flags: [] });
+  setColumns(bar, columns);
   bars.splice(j + 1, 1);
   return true;
 }

@@ -388,6 +388,24 @@ const mouse = (target, type, x, y) =>
         'group: the next ones like them: ' + all() + keysAt(1));
       splitLine(g, 1, 1);
       check(all().endsWith('[[300],[0],[[2,0]]],[[400],[0],[[3,0]]]]') && keysAt(2) === '-1', 'group: and apart again: ' + all());
+      // Barlines of a staff's own.
+      const { moveBarline, columnsOn, join, split } = await import('/structure.js');
+      const [one, two] = g.systems[0].bars;
+      const cols = () => JSON.stringify([one, two].map((b) => [columnsOn(b, 0), columnsOn(b, 1)]));
+      moveBarline(g.systems[0], 0, 'end', 110, 1000, 1);
+      check(cols() === '[[[0,99],[0,109]],[[100,199],[110,199]]]' && one.x1 === 99, 'own barlines: on one staff: ' + cols());
+      moveBarline(g.systems[0], 0, 'end', 90, 1000);
+      check(cols() === '[[[0,89],[0,99]],[[90,199],[100,199]]]', 'own barlines: moved with the others: ' + cols());
+      const h = structuredClone(g);
+      join(h, [0, 0]);
+      check(!h.systems[0].bars[0].columns, 'own barlines: joined, none is left');
+      split(h, [0, 0], 100);
+      check(h.systems[0].bars.length === 2 && !h.systems[0].bars[1].columns, 'own barlines: a new barline is on all staves');
+      splitLine(g, 0, 1);
+      check(columnsOn(g.systems[1].bars[0], 0)[1] === 99 && group(g, 0, 1) === 0 && cols() === '[[[0,89],[0,99]],[[90,199],[100,199]]]',
+        'own barlines: kept when separated and grouped: ' + cols());
+      moveBarline(g.systems[0], 0, 'end', 91, 1000, 1);
+      check(!one.columns && !two.columns, 'own barlines: near those of the line, it is one of them again: ' + cols());
       dropStaff(g, 0, 0);
       check(all().startsWith('[[[100],[1],[[1,0]]]') && JSON.stringify(g.removed) === '[[0,0]]' && keysAt(0) === '-1',
         'group: a staff taken out stays out: ' + all() + JSON.stringify(g.removed));
@@ -1311,6 +1329,17 @@ const mouse = (target, type, x, y) =>
     pickSign('#bar-signatures .own .key', '-2');
     await wait(50);
     check(staffMarks() === 'Staff 1♮,Staff 22♭*', 'group: each in its own key: ' + staffMarks());
+    // Its barlines move alone, by the handles on it.
+    check($$('.staff-barline').length === 5, 'own barlines: a handle on each: ' + $$('.staff-barline').length);
+    const grip = $('.staff-barline').getBoundingClientRect();
+    const from = [grip.x + grip.width / 2, grip.y + grip.height / 2];
+    const boxes = () => $$('.bar-box').map((b) => b.style.left + b.style.width).join();
+    const [were, apart] = [boxes(), $$('.own-barline').length];
+    mouse($('.staff-barline'), 'mousedown', ...from);
+    mouse(document, 'mousemove', from[0] + 20, from[1]);
+    mouse(document, 'mouseup', from[0] + 20, from[1]);
+    await wait(50);
+    check($$('.own-barline').length === apart + 1 && boxes() === were, 'own barlines: dragged on one staff, the line stays');
     key('ArrowUp');
     check(staffMarks().startsWith('Staff 1♮*'), 'group: the arrows go between staves: ' + staffMarks());
     button('#line-parts', 'Separate here').click();

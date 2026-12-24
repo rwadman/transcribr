@@ -57,6 +57,8 @@ import {
   addLine,
   betterBars,
   canGroup,
+  columnsOn,
+  moveBarline,
   clefPicture,
   dropLine,
   dropStaff,
@@ -704,7 +706,7 @@ const pageElement = (page: number) => $("pages").querySelector<HTMLElement>(`[da
 /// The boxes over the pages: bars in the bars step, measures to pick
 /// readings for in the notes step.
 function renderOverlay() {
-  document.querySelectorAll(".box, .split-guide, .barline-handle, .line-handle, .line-mark, .bracket").forEach((box) => box.remove());
+  document.querySelectorAll(".box, .split-guide, .barline-handle, .line-handle, .line-mark, .bracket, .own-barline").forEach((box) => box.remove());
   showBlend();
   renderScore();
   if (step === "bars") {
@@ -1225,6 +1227,7 @@ function renderBarBoxes() {
     const pad = margin(system);
     renderLineHandles(i);
     renderBracket(i);
+    renderOwnBarlines(i);
     system.bars.forEach((bar, j) => {
       const b = lineBounds(i, bar);
       const box = el("div", { className: "box bar-box" });
@@ -1303,6 +1306,41 @@ function renderBracket(line: number) {
   overLine(bracket, line, system.staves[0][0], system.staves[system.staves.length - 1][1]);
 }
 
+/// Where a staff has the barline closing bar `j` of a line, or the one
+/// opening it.
+function barlineOn(system: SystemBars, j: number, edge: "start" | "end", staff: number): number {
+  const next = system.bars[j + 1];
+  if (edge === "start") return columnsOn(system.bars[j], staff)[0];
+  return next ? columnsOn(next, staff)[0] : columnsOn(system.bars[j], staff)[1];
+}
+
+/// Puts an element over a barline on one staff.
+function staffBarline(className: string, line: number, j: number, edge: "start" | "end", staff: number) {
+  const system = bars.systems[line];
+  const size = doc!.pages[system.page];
+  const [y0, y1] = system.staves[staff];
+  const mark = el("div", { className });
+  Object.assign(mark.style, {
+    left: `${(barlineOn(system, j, edge, staff) / size.width) * 100}%`,
+    top: `${(y0 / size.height) * 100}%`,
+    height: `${((y1 - y0 + 1) / size.height) * 100}%`,
+  });
+  pageElement(system.page).append(mark);
+  return mark;
+}
+
+/// Shows the barlines that aren't where the line's are.
+function renderOwnBarlines(line: number) {
+  const system = bars.systems[line];
+  system.bars.forEach((bar, j) => {
+    const next = system.bars[j + 1];
+    system.staves.forEach((_, k) => {
+      if (barlineOn(system, j, "end", k) !== (next ? next.x0 : bar.x1)) staffBarline("own-barline", line, j, "end", k);
+      if (j === 0 && columnsOn(bar, k)[0] !== bar.x0) staffBarline("own-barline", line, j, "start", k);
+    });
+  });
+}
+
 /// Marks the selected bar's line, and on it each staff, with the key it is
 /// in at that bar: the staves of a line can be in different ones.
 function markLine() {
@@ -1327,6 +1365,15 @@ function markLine() {
     });
   }
   overLine(el("div", { className: "line-mark whole-line" }), line, ...lineEdges(system));
+  if (count < 2) return;
+  // The selected staff's own barlines, to drag apart from the others'.
+  system.bars.forEach((_, j) => {
+    for (const edge of j === 0 ? (["end", "start"] as const) : (["end"] as const)) {
+      const handle = staffBarline("line-mark staff-barline", line, j, edge, currentStaff);
+      handle.title = "Drag to move this barline on this staff only";
+      handle.addEventListener("mousedown", (e) => dragBarline([line, j], edge, e, currentStaff));
+    }
+  });
 }
 
 /// Handles along the top and bottom of a line, to drag for its height.
@@ -1484,31 +1531,19 @@ function barlineMark(side: "start" | "end", kind: string) {
 /// Drags a barline of a bar sideways, between its neighbours: the one
 /// closing it, or (`start`, for a line's first bar) the one opening the
 /// line. A click that doesn't move it selects the bar.
-function dragBarline(key: BarKey, edge: "start" | "end", e: MouseEvent) {
+/// With `staff`, only on that one.
+function dragBarline(key: BarKey, edge: "start" | "end", e: MouseEvent, staff?: number) {
   if (e.button !== 0) return;
   e.preventDefault();
   e.stopPropagation();
   const system = bars.systems[key[0]];
   const bar = system.bars[key[1]];
   const next = edge === "end" ? system.bars[key[1] + 1] : undefined;
-  // Every bar keeps at least a couple of columns.
-  const [min, max] =
-    edge === "start"
-      ? [0, bar.x1 - 2]
-      : [bar.x0 + 2, next ? next.x1 - 1 : doc!.pages[system.page].width - 1];
   let moved = false;
   document.body.classList.add("dragging-barline");
   const move = (ev: MouseEvent) => {
-    const x = Math.max(min, Math.min(max, pageX(system.page, ev)));
     moved = true;
-    if (edge === "start") {
-      bar.x0 = x;
-    } else if (next) {
-      next.x0 = x;
-      bar.x1 = x - 1;
-    } else {
-      bar.x1 = x;
-    }
+    moveBarline(system, key[1], edge, pageX(system.page, ev), doc!.pages[system.page].width, staff);
     renderOverlay();
   };
   const up = () => {

@@ -102,9 +102,11 @@ staff with the key it is in. Any line can be removed. "Staves on this line"
 removes one staff, adds one that was missed, and separates the staves from
 one down into a line of their own; "Group with line above" or "below" makes
 two lines one, with the bars of one of them. Removing, separating and grouping
-can be undone until the next change. All staves of a line share its barlines:
-they can't be moved on one staff alone. A staff grouped with others keeps its
-notes in their own bars even if its barlines are a little off.
+can be undone until the next change. On a page that
+is tilted or written by hand, a staff's barlines can be beside the others': the
+handles on the selected staff move one there alone, the line's own handles move
+it on all staves. Near the line's, it is that one again. Lines grouped keep
+theirs, if they have as many bars.
 
 The app is its own Cargo workspace, so the library crates' CI doesn't
 need a webview. It builds into the main `target/` directory, where
@@ -120,7 +122,7 @@ needed again and nothing is recognized anew. A score of one part is saved
 as version 1, which older versions of the app can open; several parts are
 version 2. If some lines leave out the staves of some parts, they are
 versions 3 and 4, and 4 more than that if lines or staves were removed or
-regrouped; older versions refuse those. A change to those types that an older file can't be read with
+regrouped, or a staff has barlines of its own; older versions refuse those. A change to those types that an older file can't be read with
 needs a new version in `src/work.rs`, and a way to read the old one.
 
 Closing the window, quitting and opening another sheet ask first if there
