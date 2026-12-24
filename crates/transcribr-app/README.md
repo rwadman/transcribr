@@ -110,6 +110,44 @@ The app is its own Cargo workspace, so the library crates' CI doesn't
 need a webview. It builds into the main `target/` directory, where
 `transcribr --review sheet.pdf` finds it next to the CLI.
 
+## Windows
+
+Each window has a piece of its own (`Work` in `src/main.rs`; the command's
+window says which), and what is sent to a window has to be sent to its label
+and listened for on that window, or all of them get it. "New window" (⌘N) opens
+an empty one. "Open…" (⌘O) opens a piece in this window if it is empty, else in
+a new one. Saved work is open in one window at a time: opening it again shows
+that one, as two would save over each other's changes. Quitting asks in each
+window with unsaved work in turn, and Cancel in one stops it.
+
+## Settings
+
+"Settings…" (⌘,) has them; they hold for all windows and are kept in
+`settings.json` in the app's folder for settings (`src/settings.rs`).
+
+- **Appearance**: as the system, light or dark.
+- **Save as**: the kind of file offered first when a score is saved.
+- **MuseScore template**: a `.mscz`, `.mscx` or `.mss` file. MuseScore files
+  get its style (page size, fonts, spacing) and the title frame of its first
+  page, with the score's own title and names in it. Its instruments aren't used.
+- **MuseScore**: where it is, if it isn't found by itself.
+- **Keys**: those in `ui/keys.ts`. A key two things would share is refused.
+  Those that go with what they write (note letters, digits, arrows, Esc, Enter,
+  ⌫ and the tuplets') can't be changed.
+
+## Exporting
+
+Who plays each part is found in the names beside the staves, the heading or the
+file's name. The Export screen lists every part of the score with its name and
+instrument, to change either. A name that was printed or given stays when the
+instrument changes, unless it's another instrument's.
+
+A MuseScore file is made by MuseScore from the MusicXML, then finished by
+transcribr: `PLAN.md`, section 1, has what and why. "Open in MuseScore" opens
+the saved score. If it hasn't been saved since it last changed, it first asks
+where to: MuseScore saves to the file it has open, so a temporary one could be
+lost.
+
 ## Saved work
 
 "Save progress" (⌘S) writes a `.transcribr` file, which opens like a
@@ -123,7 +161,7 @@ versions 3 and 4, and 4 more than that if lines or staves were removed or
 regrouped; older versions refuse those. A change to those types that an older file can't be read with
 needs a new version in `src/work.rs`, and a way to read the old one.
 
-Closing the window, quitting and opening another sheet ask first if there
+Closing the window, quitting and opening another sheet in it ask first if there
 is unsaved work (`src/quit.rs` has why quitting takes more on macOS).
 
 ## Running
@@ -143,7 +181,7 @@ command-line tool too.
 `transcribr --review sheet.pdf` opens a sheet in the app. It looks for
 the app in `TRANSCRIBR_APP`, next to the `transcribr` binary, on the
 `PATH`, and where it is installed on macOS and Windows. "Open in MuseScore"
-looks for MuseScore in `MSCORE_BIN`, as `mscore` on the `PATH`, then in the
+looks for MuseScore where the settings say, in `MSCORE_BIN`, as `mscore` on the `PATH`, then in the
 default MuseScore 4 install location.
 
 ## Releasing
@@ -225,4 +263,10 @@ publishes it and updates its `.toml`; commit that.
 
 ```bash
 npm run build && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+npm run smoke                       # the window in headless Chrome, with a stand-in for the Rust side
+npm run trial -- steps.js [file…]   # the real app, driven by a script (macOS)
 ```
+
+`npm run trial` builds a copy of the app with settings of its own and has its
+page run the steps, without taking the screen: `scripts/trial.mjs` says what
+the steps can do.

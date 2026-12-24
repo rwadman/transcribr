@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::RwLock;
 
 /// Where MuseScore 4's installers put the binary.
 const INSTALLED: &[&str] = &[
@@ -11,9 +12,38 @@ const INSTALLED: &[&str] = &[
     "/usr/bin/mscore4portable",
 ];
 
+/// Where a person says it is, before anywhere else.
+static CHOSEN: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Takes the MuseScore at `path`, its program or on macOS its app, rather
+/// than one that is looked for.
+pub fn choose(path: Option<PathBuf>) {
+    if let Ok(mut chosen) = CHOSEN.write() {
+        *chosen = path.map(program);
+    }
+}
+
+/// Whether [`choose`] would find a program at `path`.
+pub fn is_there(path: &Path) -> bool {
+    is_file(&program(path.to_path_buf()))
+}
+
+/// The program in a macOS app; any other path as it is.
+fn program(path: PathBuf) -> PathBuf {
+    let inside = path.join("Contents/MacOS/mscore");
+    if is_file(&inside) {
+        inside
+    } else {
+        path
+    }
+}
+
 pub fn find() -> Option<PathBuf> {
+    let chosen = CHOSEN.read().ok().and_then(|c| c.clone());
     find_in(
-        std::env::var_os("MSCORE_BIN").map(PathBuf::from),
+        chosen
+            .filter(|b| is_file(b))
+            .or_else(|| std::env::var_os("MSCORE_BIN").map(PathBuf::from)),
         std::env::var_os("PATH"),
     )
 }
@@ -34,10 +64,11 @@ fn is_file(path: &Path) -> bool {
     path.metadata().is_ok_and(|m| m.is_file())
 }
 
-fn installed() -> Result<PathBuf, String> {
+fn find_or_say() -> Result<PathBuf, String> {
     find().ok_or_else(|| {
         "MuseScore 4 isn't installed where transcribr looks for it. \
-         Install it from musescore.org, or set MSCORE_BIN to its mscore binary."
+         Install it from musescore.org, or say where it is in the app's settings \
+         or in MSCORE_BIN."
             .to_string()
     })
 }
@@ -47,10 +78,19 @@ fn installed() -> Result<PathBuf, String> {
 /// list of jobs. MuseScore sometimes aborts after writing its output, so
 /// what counts is the files, not the exit code.
 pub fn convert(jobs: &[(PathBuf, PathBuf)], scratch: &Path) -> Result<(), String> {
+    convert_styled(jobs, None, scratch)
+}
+
+/// [`convert`], with scores given the style in the file `style`, if any.
+pub fn convert_styled(
+    jobs: &[(PathBuf, PathBuf)],
+    style: Option<&Path>,
+    scratch: &Path,
+) -> Result<(), String> {
     if jobs.is_empty() {
         return Ok(());
     }
-    let bin = installed()?;
+    let bin = find_or_say()?;
     let list: Vec<_> = jobs
         .iter()
         .map(|(from, to)| serde_json::json!({ "in": from, "out": to }))
@@ -59,6 +99,7 @@ pub fn convert(jobs: &[(PathBuf, PathBuf)], scratch: &Path) -> Result<(), String
     std::fs::write(&path, serde_json::Value::from(list).to_string())
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let output = Command::new(&bin)
+        .args(style.iter().flat_map(|s| ["-S".as_ref(), s.as_os_str()]))
         .arg("-j")
         .arg(&path)
         .stdin(Stdio::null())
@@ -78,7 +119,7 @@ pub fn convert(jobs: &[(PathBuf, PathBuf)], scratch: &Path) -> Result<(), String
 
 /// Opens `score` in MuseScore without waiting for it.
 pub fn open(score: &Path) -> Result<(), String> {
-    let bin = installed()?;
+    let bin = find_or_say()?;
     Command::new(&bin)
         .arg(score)
         .spawn()

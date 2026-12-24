@@ -27,7 +27,7 @@ pub use harmony::{ChordKind, ChordNote, Degree, DegreeKind, Harmony};
 pub use heading::{Heading, HeadingLine};
 pub use mark::Mark;
 pub use measure::{Measure, MeasureAttributes, MeasureError, Tuplet, Voice, VoiceError};
-pub use part::{Part, PartBuilder, PartError};
+pub use part::{Part, PartBuilder, PartError, Sound};
 pub use pitch::{Pitch, PitchError, Step};
 pub use rational::Rational;
 pub use score::{skeleton, Score, ScoreError};

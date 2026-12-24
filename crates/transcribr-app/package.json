@@ -5,7 +5,8 @@
   "description": "The transcribr app's frontend: plain TypeScript, no framework or bundler.",
   "scripts": {
     "build": "tsc -p . && node scripts/copy-assets.mjs",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "trial": "node scripts/trial.mjs"
   },
   "dependencies": {
     "verovio": "6.3.0"

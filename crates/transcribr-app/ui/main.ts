@@ -22,6 +22,7 @@ import {
   slurStart,
 } from "./markings.js";
 import { el } from "./dom.js";
+import { ActionId, actionOf, keyOf, labelKeys, shown } from "./keys.js";
 import { closeMenu, Menu, openMenu } from "./menu.js";
 import { PlacedBox, PlacedSnippet, renderSnippet, Snippet } from "./notation.js";
 import { drawPages, PlacedText } from "./rendering.js";
@@ -40,7 +41,7 @@ import {
   ReadingError,
   VALUES,
 } from "./rhythm.js";
-import { fits, MARK_KEYS, markIcon, markName, OTHERS, USUAL, type Mark } from "./marks.js";
+import { fits, markIcon, markName, OTHERS, USUAL, type Mark } from "./marks.js";
 import {
   applyDifference,
   differenceText,
@@ -49,10 +50,13 @@ import {
   inPart,
   instrumentSelect,
   PartView,
+  Players,
+  PlayerView,
   progressOf,
   ProjectView,
   warningNote,
 } from "./parts.js";
+import { baseName, Settings, showSettings, startSettings, takeSettings } from "./settings.js";
 import {
   addLine,
   betterBars,
@@ -156,7 +160,6 @@ interface Opened {
   structure: Structure;
   /// The bars have been checked and the notes read into them.
   bars_checked: boolean;
-  instrument_picked: boolean;
   /// Where to go on, in work saved earlier.
   place: Place | null;
 }
@@ -184,6 +187,8 @@ interface Exported {
   blank: string[];
   /// Where the parts don't agree.
   warnings: string[];
+  /// What else didn't go as set.
+  note: string | null;
 }
 
 type Key = [part: number, measure: number];
@@ -193,6 +198,11 @@ type Key = [part: number, measure: number];
 interface TauriGlobal {
   core: { invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> };
   event: { listen<T>(name: string, f: (e: { payload: T }) => void): Promise<unknown> };
+  webviewWindow: {
+    /// What is sent to this window alone; `event.listen` hears what is sent
+    /// to any.
+    getCurrentWebviewWindow(): { listen<T>(name: string, f: (e: { payload: T }) => void): Promise<unknown> };
+  };
   webview: {
     getCurrentWebview(): {
       onDragDropEvent(
@@ -232,8 +242,6 @@ let project: ProjectView = { title: "", parts: [] };
 let differences: Difference[] = [];
 /// Going to another part, or changing the list of them.
 let switching: Promise<void> | null = null;
-/// The instrument was picked by hand rather than guessed.
-let instrumentPicked = false;
 let flagged: Key[] = [];
 let current: Key | null = null;
 /// Page images, loaded for drawing crops.
@@ -407,10 +415,52 @@ async function pickAndOpen(add: boolean) {
   if (paths) await openFiles(paths, add);
 }
 
+/// Opens files here if there's nothing here yet, else in a window of
+/// their own.
+async function openSomewhere(paths: string[]) {
+  if (!$("start").hidden) await openFiles(paths);
+  else await newWindow(paths);
+}
+
+async function newWindow(paths: string[] = []) {
+  try {
+    await invoke("new_window", { paths });
+  } catch (e) {
+    toast(`Couldn't open a window: ${e}`);
+  }
+}
+
+/// What can be done anywhere, by its key or from a menu.
+const APP_ACTIONS: Partial<Record<ActionId, () => unknown>> = {
+  new_window: () => newWindow(),
+  open: async () => {
+    const paths = await invoke<string[] | null>("pick_files");
+    if (paths?.length) await openSomewhere(paths);
+  },
+  save: () => saveWork(),
+  settings: showSettings,
+};
+
+function showRecent({ recent }: Settings) {
+  $("recent").hidden = recent.length === 0;
+  $("recent-list").replaceChildren(
+    ...recent.map((path) => {
+      const folder = path.slice(0, -baseName(path).length - 1);
+      const button = el(
+        "button",
+        { title: path },
+        el("span", { className: "part-name" }, baseName(path).replace(/\.transcribr$/i, "")),
+        el("span", { className: "hint" }, baseName(folder)),
+      );
+      button.addEventListener("click", () => openFiles([path]));
+      return el("li", {}, button);
+    }),
+  );
+}
+
 /// Shows the part the Rust side has selected.
 async function load(opened: Opened) {
   closeEditor();
-  instrumentPicked = opened.instrument_picked;
   pageImages.forEach((img) => URL.revokeObjectURL(img.src));
   staffStarts.clear();
   pageImages = await Promise.all(opened.pages.map((_, i) => loadPage(i)));
@@ -553,7 +603,6 @@ const removePart = (index: number) =>
 const setPartInstrument = (part: number, name: string) =>
   changeParts("change the instrument", async () => {
     doc!.session.instrument = await invoke<string | null>("set_instrument", { part, name: name || null });
-    instrumentPicked = true;
     markChanged();
     await refreshParts();
     showDifferences();
@@ -671,10 +720,6 @@ async function loadPage(index: number): Promise<HTMLImageElement> {
   img.src = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
   await img.decode();
   return img;
-}
-
-function baseName(path: string) {
-  return path.split(/[\\/]/).pop() ?? path;
 }
 
 // ---- Page view ----
@@ -2221,9 +2266,10 @@ function removeLine(line: number) {
 }
 
 function barKey(e: KeyboardEvent): boolean {
+  const action = actionOf(e, "bars");
   if (drawing && e.key === "Escape") {
     setDrawing(false);
-  } else if (e.key === "l") {
+  } else if (action === "draw_line") {
     setDrawing(!drawing);
   } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
     const k = nextBar(e.key === "ArrowRight" ? 1 : -1);
@@ -2239,11 +2285,11 @@ function barKey(e: KeyboardEvent): boolean {
     } else {
       selectBar(null);
     }
-  } else if (e.key === "b" && currentBar) {
+  } else if (action === "split" && currentBar) {
     splitting = !splitting;
     updateBarBoxes();
     showBar(currentBar);
-  } else if (e.key === "j") {
+  } else if (action === "join") {
     joinBars(currentBar);
   } else {
     return false;
@@ -2326,11 +2372,14 @@ function barChip(p: number, m: number, label: string, title: string, onclick: ()
 
 /// The button to pick a link on the page, on while doing so.
 function pickButton(mode: "source" | "followers") {
-  const [label, title, key] =
+  const [label, tip, key] =
     mode === "source"
-      ? ["Copy another bar", "This bar plays the same as another: click that one on the page (S)", "S"]
-      : ["Reuse in other bars", "Other bars play the same as this one: click them on the page (A)", "A"];
-  const b = el("button", { className: `link-tool${picking === mode ? " on" : ""}`, title }, label, el("kbd", {}, key));
+      ? (["Copy another bar", "This bar plays the same as another: click that one on the page", "copy"] as const)
+      : (["Reuse in other bars", "Other bars play the same as this one: click them on the page", "reuse"] as const);
+  const kbd = el("kbd", {}, shown(keyOf(key)));
+  kbd.dataset.key = key;
+  const b = el("button", { className: `link-tool${picking === mode ? " on" : ""}`, title: `${tip} (${kbd.textContent})` }, label, kbd);
+  Object.assign(b.dataset, { tip, tipKey: key });
   b.addEventListener("click", () => setPicking(picking === mode ? null : mode));
   b.dataset.pick = mode;
   return b;
@@ -2446,7 +2495,7 @@ function refreshLinks() {
   if (current) showMeasure(current);
 }
 
-const pickMode = (key: string) => (key.toLowerCase() === "s" ? "source" : "followers");
+const pickMode = (id: "copy" | "reuse") => (id === "copy" ? "source" : "followers");
 
 function setPicking(mode: "source" | "followers" | null) {
   picking = mode && step === "notes" && current !== null ? mode : null;
@@ -3289,13 +3338,34 @@ function makeTuplet(actual: number, normal?: number) {
   });
 }
 
-/// Keys while writing a bar, MuseScore's where it has them: 2–7 for
-/// 32nd to whole, "." dot, W and Q twice and half as long (with Shift, to
-/// the next value, dotted ones among them), 0 rest, T or + tie, ⌘2–⌘9 a
-/// tuplet, A–G a pitch (with Shift, added to the chord), ↑↓ a semitone,
-/// ⌘↑↓ an octave, J its other spelling, ⇧S staccato, ⇧N tenuto, ⇧V accent, ⇧O marcato.
+/// What the keys that can be changed do while writing a bar.
+const WRITING: Partial<Record<ActionId, (d: Draft) => void>> = {
+  add: (d) => d.add(),
+  rest: (d) => d.toggleRest(),
+  dot: (d) => d.toggleDot(),
+  tie: (d) => d.toggleTie(),
+  respell: (d) => d.respell(),
+  longer: (d) => d.scaleValue(-1),
+  shorter: (d) => d.scaleValue(1),
+  next_longer: (d) => d.stepValue(-1),
+  next_shorter: (d) => d.stepValue(1),
+  staccato: (d) => d.toggleMark("staccato"),
+  tenuto: (d) => d.toggleMark("tenuto"),
+  accent: (d) => d.toggleMark("accent"),
+  marcato: (d) => d.toggleMark("marcato"),
+};
+
+/// Keys while writing a bar, MuseScore's where it has them: [`WRITING`]'s,
+/// and those that are always the same: 2–7 for 32nd to whole, 0 rest,
+/// + tie, ⌘2–⌘9 a tuplet, A–G a pitch (with Shift, added to the chord), ↑↓ a
+/// semitone, ⌘↑↓ an octave.
 function editorKey(e: KeyboardEvent): boolean {
   const d = draft!;
+  const act = WRITING[actionOf(e, "writing")!];
+  if (act) {
+    edit(() => act(d));
+    return true;
+  }
   const value = "765432".indexOf(e.key);
   if (e.metaKey || e.ctrlKey) {
     if (e.key === "ArrowUp" || e.key === "ArrowDown") edit(() => d.moveOctave(e.key === "ArrowUp" ? 1 : -1));
@@ -3304,21 +3374,14 @@ function editorKey(e: KeyboardEvent): boolean {
     return true;
   }
   if (value >= 0) edit(() => d.setValue(value));
-  else if (e.shiftKey && e.key.toUpperCase() in MARK_KEYS) edit(() => d.toggleMark(MARK_KEYS[e.key.toUpperCase()]));
   else if (/^[a-g]$/i.test(e.key)) {
     const step = e.key.toUpperCase();
     edit(() => (e.shiftKey ? d.addToChord(step) : d.write(step)));
   } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
     edit(() => d.transpose(e.key === "ArrowUp" ? 1 : -1));
-  } else if (/^[wq]$/i.test(e.key)) {
-    const by = e.key.toLowerCase() === "w" ? -1 : 1;
-    edit(() => (e.shiftKey ? d.stepValue(by) : d.scaleValue(by)));
   }
-  else if (e.key === ".") edit(() => d.toggleDot());
-  else if (e.key === "0" || e.key === "r") edit(() => d.toggleRest());
-  else if (e.key === "t" || e.key === "+" || e.key === "=") edit(() => d.toggleTie());
-  else if (e.key === "j") edit(() => d.respell());
-  else if (e.key === "n") edit(() => d.add());
+  else if (e.key === "0") edit(() => d.toggleRest());
+  else if (e.key === "+" || e.key === "=") edit(() => d.toggleTie());
   else if (e.key === "Backspace" || e.key === "Delete") edit(() => d.remove());
   else if (e.key === "ArrowLeft") edit(() => d.select(d.selected - 1));
   else if (e.key === "ArrowRight") edit(() => d.select(d.selected + 1));
@@ -3333,6 +3396,7 @@ function editorKey(e: KeyboardEvent): boolean {
 async function showExport() {
   try {
     await refreshParts();
+    showPlayers(await invoke<Players>("players"));
   } catch (e) {
     toast(String(e));
     return;
@@ -3377,53 +3441,59 @@ async function showExport() {
         })
       : []),
   );
-  showInstrument();
   show("export");
 }
 
-function showInstrument() {
-  const field = $("instrument-field");
-  field.hidden = doc!.instruments.length === 0 || together();
-  if (field.hidden) return;
-  const select = $<HTMLSelectElement>("instrument");
-  const current = doc!.session.instrument;
-  select.replaceChildren(
-    el("option", { value: "", selected: current === null }, "Not set (concert pitch)"),
-    ...doc!.instruments.map((name) => el("option", { value: name, selected: name === current }, name)),
+/// Who plays each part, to be changed: a name for it, and its instrument.
+function showPlayers({ players, instruments }: Players) {
+  // Where the focus is stays, though the fields are new.
+  const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.player : undefined;
+  $("players").replaceChildren(
+    ...players.map((p, i) => {
+      const name = el("input", { type: "text", value: p.name, placeholder: "Name", ariaLabel: `Name of part ${i + 1}`, spellcheck: false });
+      name.dataset.player = `${i}/name`;
+      name.addEventListener("change", () => setPlayer(p, p.instrument, name.value));
+      name.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") name.blur();
+      });
+      const select = el("select", { ariaLabel: `Instrument of part ${i + 1}` });
+      select.dataset.player = `${i}/instrument`;
+      select.append(
+        new Option("Not set (concert pitch)", "", false, p.instrument === null),
+        ...instruments.map((n) => new Option(n, n, false, n === p.instrument)),
+      );
+      select.addEventListener("change", () => setPlayer(p, select.value || null, p.named ? p.name : null));
+      return el("li", {}, name, select);
+    }),
   );
-  const why = instrumentPicked
-    ? ""
-    : current
-      ? " Guessed from the file name."
-      : " The file name didn't say.";
-  $("instrument-hint").textContent = `So a B♭ or E♭ part sounds at the right pitch in MuseScore.${why}`;
+  if (focused) document.querySelector<HTMLElement>(`[data-player="${focused}"]`)?.focus();
+  const unset = players.filter((p) => p.instrument === null).length;
+  $("players-hint").textContent =
+    (unset ? `${unset === players.length ? "The sheet didn't say who plays." : `${unset} of them couldn't be told from the sheet.`} ` : "Found in the sheet. ") +
+    "The instrument sets the sound and the transposition in MuseScore; the name is what's printed.";
 }
 
-async function setInstrument() {
-  const select = $<HTMLSelectElement>("instrument");
+/// `name`: as typed, or `null` to call it after its instrument.
+async function setPlayer({ doc: at, part }: PlayerView, instrument: string | null, name: string | null) {
   try {
-    doc!.session.instrument = await invoke<string | null>("set_instrument", {
-      part: 0,
-      name: select.value || null,
-    });
-    instrumentPicked = true;
+    showPlayers(await invoke<Players>("set_player", { doc: at, part, instrument, name }));
     markChanged();
-    showInstrument();
     $("export-result").textContent = "";
+    await refreshParts();
   } catch (e) {
     toast(String(e));
-    showInstrument();
+    showPlayers(await invoke<Players>("players"));
   }
 }
 
-function showExported(done: string, { blank, warnings }: Exported) {
+function showExported(done: string, { blank, warnings, note }: Exported) {
   const lost =
     blank.length === 0
       ? ""
       : together()
         ? ` The music of ${blank.join(", ")} didn't pass the final check, so it's blank there.`
         : " The music didn't pass the final check, so it's an empty score of the same shape.";
-  $("export-result").textContent = done + lost;
+  $("export-result").textContent = [done + lost, note].filter(Boolean).join(" ");
   $("export-warnings").replaceChildren(
     ...(warnings.length ? [el("li", { className: "hint" }, warningNote(warnings.length))] : []),
     ...warnings.map((w) => el("li", {}, w)),
@@ -3472,11 +3542,16 @@ async function saveWork(): Promise<boolean> {
 }
 
 async function openInMuseScore() {
+  const button = $<HTMLButtonElement>("musescore");
+  button.disabled = true;
   try {
-    const opened = await invoke<Exported>("open_in_musescore");
-    showExported(`Opening ${baseName(opened.path)} in MuseScore…`, opened);
+    // `null`: it had to be saved first, and they changed their mind.
+    const opened = await invoke<Exported | null>("open_in_musescore");
+    if (opened) showExported(`Opening ${baseName(opened.path)} in MuseScore…`, opened);
   } catch (e) {
     toast(String(e));
+  } finally {
+    button.disabled = false;
   }
 }
 
@@ -3537,7 +3612,6 @@ $("blend-scan").addEventListener("click", () => setBlend(0));
 $("blend-rendered").addEventListener("click", () => setBlend(1));
 $("save").addEventListener("click", save);
 $("save-work").addEventListener("click", saveWork);
-$("instrument").addEventListener("change", setInstrument);
 $("musescore").addEventListener("click", openInMuseScore);
 $("edit-rhythm").addEventListener("click", openEditor);
 $("edit-cancel").addEventListener("click", closeEditor);
@@ -3563,8 +3637,8 @@ for (const [id, change] of tools) $(id).addEventListener("click", () => edit(cha
 for (const [row, marks] of [["usual-marks", USUAL], ["mark-row", OTHERS]] as const) {
   $(row).append(
     ...marks.map((mark) => {
-      const key = Object.keys(MARK_KEYS).find((k) => MARK_KEYS[k] === mark);
-      const b = el("button", { title: markName(mark) + (key ? ` (⇧${key})` : "") });
+      const b = el("button", { title: markName(mark) });
+      if (mark in WRITING) Object.assign(b.dataset, { tip: markName(mark), tipKey: mark });
       b.dataset.mark = mark;
       b.setAttribute("aria-label", markName(mark));
       b.innerHTML = markIcon(mark);
@@ -3580,7 +3654,7 @@ $("t-marks").addEventListener("click", () => {
 $("t-triplet").addEventListener("click", () => makeTuplet(3));
 $("t-tuplet").addEventListener("click", () => ($("tuplet-row").hidden = !$("tuplet-row").hidden));
 for (const n of [2, 4, 5, 6, 7]) {
-  const b = el("button", { title: `${n} notes in this one's time (⌘${n})` }, String(n));
+  const b = el("button", { title: `${n} notes in this one's time (${shown(`Mod+${n}`)})` }, String(n));
   b.addEventListener("click", () => makeTuplet(n));
   $("tuplet-usual").append(b);
 }
@@ -3607,18 +3681,18 @@ let dropped: string[] = [];
 function dropFiles(paths: string[]) {
   // Saved work is a piece of its own; to add its parts, use Add part.
   if (!doc || paths.every((p) => /\.transcribr$/i.test(p))) {
-    openFiles(paths);
+    openSomewhere(paths);
     return;
   }
   dropped = paths;
   const what = paths.length === 1 ? baseName(paths[0]) : `these ${paths.length} files`;
-  $("drop-choice-text").textContent = `Add ${what} to “${project.title}”, or open on ${paths.length === 1 ? "its" : "their"} own?`;
+  $("drop-choice-text").textContent = `Add ${what} to “${project.title}”, or open ${paths.length === 1 ? "it" : "them"} on ${paths.length === 1 ? "its" : "their"} own?`;
   const dialog = $<HTMLDialogElement>("drop-choice");
   if (!dialog.open) dialog.showModal();
 }
 for (const [id, act] of [
   ["drop-cancel", () => {}],
-  ["drop-new", () => openFiles(dropped)],
+  ["drop-new", () => newWindow(dropped)],
   ["drop-add", () => openFiles(dropped, true)],
 ] as const) {
   $(id).addEventListener("click", () => {
@@ -3632,15 +3706,19 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     return;
   }
-  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === "s") {
+  if (document.querySelector("dialog[open]")) return;
+  const anywhere = APP_ACTIONS[actionOf(e, "app")!];
+  if (anywhere) {
     e.preventDefault();
-    saveWork();
+    if (!e.repeat) anywhere();
     return;
   }
-  if ($("review").hidden || e.altKey || $<HTMLDialogElement>("drop-choice").open) return;
+  if ($("review").hidden || e.altKey) return;
+  const action = actionOf(e, step === "bars" ? "bars" : draft ? "writing" : "notes");
   // ⌘↑↓ moves a note an octave and ⌘2–⌘9 makes a tuplet while writing a
-  // bar; other shortcuts with ⌘ or Ctrl are the system's.
-  if ((e.metaKey || e.ctrlKey) && !(draft && /^(Arrow(Up|Down)|[2-9])$/.test(e.key))) return;
+  // bar; other shortcuts with ⌘ or Ctrl, but for those set, are the
+  // system's.
+  if ((e.metaKey || e.ctrlKey) && !action && !(draft && /^(Arrow(Up|Down)|[2-9])$/.test(e.key))) return;
   // Wherever the focus is, but for a text being written.
   if (
     (e.key === "Backspace" || e.key === "Delete") &&
@@ -3664,17 +3742,17 @@ document.addEventListener("keydown", (e) => {
     if (editorKey(e)) e.preventDefault();
     return;
   }
-  if (e.key.toLowerCase() === "r") {
+  if (action === "blend") {
     setBlend(blend === 1 ? 0 : 1);
     e.preventDefault();
   } else if (picking && e.key === "Escape") {
     setPicking(null);
     e.preventDefault();
-  } else if (/^[sa]$/i.test(e.key) && document.querySelector(`[data-pick="${pickMode(e.key)}"]`)) {
-    const mode = pickMode(e.key);
+  } else if ((action === "copy" || action === "reuse") && document.querySelector(`[data-pick="${pickMode(action)}"]`)) {
+    const mode = pickMode(action);
     setPicking(picking === mode ? null : mode);
     e.preventDefault();
-  } else if (e.key.toLowerCase() === "e" && current && sourceOf(current) === current[1]) {
+  } else if (action === "write" && current && sourceOf(current) === current[1]) {
     openEditor();
     e.preventDefault();
   } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
@@ -3691,13 +3769,14 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-tauri.event.listen<{ message: string }>("progress", (e) => {
+const thisWindow = tauri.webviewWindow.getCurrentWebviewWindow();
+thisWindow.listen<{ message: string }>("progress", (e) => {
   $("loading-detail").textContent = e.payload.message;
   $("rereading-detail").textContent = e.payload.message;
 });
 
 // Closing was put off: there is unsaved work.
-tauri.event.listen("closing", async () => {
+thisWindow.listen("closing", async () => {
   if (await mayLeave()) await invoke("close_window");
 });
 
@@ -3716,6 +3795,30 @@ tauri.webview.getCurrentWebview().onDragDropEvent((e) => {
       hint.hidden = true;
   }
 });
+
+thisWindow.listen<ActionId>("menu", (e) => {
+  if ($("rereading").hidden && !document.querySelector("dialog[open]")) APP_ACTIONS[e.payload]?.();
+});
+$("app-menu").addEventListener("click", () => {
+  const items: [ActionId, string][] = [["new_window", "New window"], ["open", "Open…"], ["settings", "Settings…"]];
+  openMenu($("app-menu"), {
+    choices: items.map(([value, label]) => ({ value, drawn: "", name: label, caption: shown(keyOf(value)), wide: true })),
+    columns: 4,
+    current: "",
+    pick: (value) => APP_ACTIONS[value as ActionId]?.(),
+  });
+});
+
+// ---- Settings ----
+
+const settingsChanged = (settings: Settings) => {
+  takeSettings(settings);
+  showRecent(settings);
+};
+startSettings(invoke);
+labelKeys();
+tauri.event.listen<Settings>("settings", (e) => settingsChanged(e.payload));
+invoke<Settings>("settings").then(settingsChanged);
 
 invoke<string[]>("initial_files").then((paths) => {
   if (paths.length) openFiles(paths);

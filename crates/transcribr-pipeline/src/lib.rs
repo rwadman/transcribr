@@ -6,6 +6,7 @@ pub mod compare;
 pub mod heading;
 pub mod instrument;
 pub mod merge;
+pub mod mscz;
 pub mod musescore;
 mod reread;
 
@@ -522,20 +523,29 @@ pub fn recognize(
 fn match_parts(pages: &mut [RecognizedPage]) {
     if parts::staves_change(pages.iter().map(|p| &p.layout)) {
         for page in pages.iter_mut().filter(|p| !p.exact) {
-            read_names(&page.display, &mut page.layout);
+            read_names(&page.display, &mut page.layout, usize::MAX);
         }
     }
     let mut layouts: Vec<&mut PageLayout> = pages.iter_mut().map(|p| &mut p.layout).collect();
     parts::assign(&mut layouts);
+    // Else they only say what the parts are played on: the first line does.
+    let first = pages.iter_mut().find(|p| !p.layout.systems.is_empty());
+    if let Some(page) = first.filter(|p| !p.exact) {
+        let system = &page.layout.systems[0];
+        if system.staves.len() > 1 && system.looks.is_empty() {
+            read_names(&page.display, &mut page.layout, 1);
+        }
+    }
 }
 
-/// Reads the names printed left of the staves of a scanned `page`.
-fn read_names(page: &GrayImage, layout: &mut PageLayout) {
+/// Reads the names printed left of the staves of a scanned `page`, on its
+/// first `lines` lines of music.
+fn read_names(page: &GrayImage, layout: &mut PageLayout, lines: usize) {
     let Some(mut ocr) = ocr().and_then(|o| o.lock().ok()) else {
         return;
     };
     let staves = &layout.staves;
-    for system in &mut layout.systems {
+    for system in layout.systems.iter_mut().take(lines) {
         let own: Vec<_> = system.staves.iter().map(|&i| &staves[i]).collect();
         let (Some(first), Some(last)) = (own.first(), own.last()) else {
             continue;
@@ -590,13 +600,46 @@ fn names_beside(staves: &[(f64, f64)], lines: &[(f64, &str)], sp: f64) -> Vec<St
     names
 }
 
-/// The review session for recognized pages, with no instrument set and
+/// The review session for recognized pages, with the parts of a full score
+/// named as beside their staves, no instrument set for a single part, and
 /// the bars that surely play the same linked ([`Session::link_lookalikes`]).
 pub fn session(pages: &[RecognizedPage]) -> Session {
     let raw: Vec<_> = pages.iter().map(|p| p.layout.to_raw_page()).collect();
     let mut session = Session::from_pages(&raw);
     session.link_lookalikes();
+    name_parts(&mut session, pages);
     session
+}
+
+/// Names the parts of a full score, and what they are played on, by what is
+/// printed beside their staves the first time it is.
+fn name_parts(session: &mut Session, pages: &[RecognizedPage]) {
+    if session.parts.len() < 2 {
+        return;
+    }
+    let mut names: Vec<Option<String>> = vec![None; session.parts.len()];
+    for system in pages.iter().flat_map(|p| &p.layout.systems) {
+        for (k, look) in system.looks.iter().enumerate() {
+            let part = system.parts.get(k).copied().unwrap_or(k);
+            let label = look.label.trim();
+            if let Some(name) = names.get_mut(part).filter(|n| n.is_none()) {
+                *name = (!label.is_empty()).then(|| label.to_string());
+            }
+        }
+    }
+    let first = |p: &transcribr_sanitize::SessionPart| p.measures.first().map(|m| m.attributes);
+    let mut keys = session.parts.iter().map(|p| first(p).and_then(|a| a.key));
+    let one_key = keys.next().is_none_or(|own| keys.all(|k| k == own));
+    let played = instrument::of_staves(&names, one_key);
+    for (index, (name, instrument)) in names.into_iter().zip(played).enumerate() {
+        // As for a single part: no wind part is in the octave-down clef.
+        let in_8vb = first(&session.parts[index])
+            .and_then(|a| a.clef)
+            .is_some_and(|c| c.octave_change != 0);
+        session.parts[index].label = name;
+        let instrument = instrument.filter(|i| !(in_8vb && i.transpose.is_some()));
+        session.set_instrument_of(index, instrument.map(|i| i.name.to_string()));
+    }
 }
 
 /// The instrument that the first input's file name, the part name on the
@@ -616,30 +659,41 @@ pub fn guess_instrument(session: &Session, inputs: &[PathBuf]) -> Option<Instrum
     (!(in_8vb && guess.transpose.is_some())).then_some(guess)
 }
 
-/// The score to write: the session's chosen readings, with a single part
-/// transposed for the session's instrument, and named for it or, if the
-/// page has the same instrument's name, as printed ("Alto Sax 1").
+/// The score to write: the session's chosen readings, with each part
+/// transposed for what it is played on and named by [`part_name`]. Also what
+/// a single part is played on.
 pub fn output_score(session: &Session) -> (Score, Option<Instrument>) {
-    let score = session.score();
-    let instrument = session.instrument.as_deref().and_then(instrument::parse);
-    let printed = session.heading.part.as_deref();
-    // A full score's parts would each need their own name.
-    match (instrument, score.parts().len()) {
-        (Some(instrument), 1) => {
-            let name = printed
-                .filter(|p| instrument::parse(p).is_none_or(|i| i.name == instrument.name))
-                .unwrap_or(instrument.name);
-            (
-                score.with_instrument(0, name, instrument.transpose),
-                Some(instrument),
-            )
+    let mut score = session.score();
+    let mut only = None;
+    for part in 0..score.parts().len() {
+        let instrument = session.instrument_of(part).and_then(instrument::parse);
+        only = instrument;
+        if let Some(name) = part_name(session, part) {
+            let sound = instrument.map(|i| i.sound_as(&name));
+            score = score
+                .with_instrument(part, name, instrument.and_then(|i| i.transpose))
+                .with_sound(part, sound);
         }
-        (None, 1) => match printed {
-            Some(name) => (score.with_instrument(0, name, None), None),
-            None => (score, None),
-        },
-        _ => (score, None),
     }
+    let only = only.filter(|_| score.parts().len() == 1);
+    (score, only)
+}
+
+/// What `part` is called in the score: what a person called it or is printed
+/// beside its staff, or for a single part over the music ("Alto Sax 1") if
+/// that is the same instrument, or else what it is played on. `None` if
+/// nothing is known.
+pub fn part_name(session: &Session, part: usize) -> Option<String> {
+    let label = session.parts.get(part)?.label.clone();
+    let instrument = session.instrument_of(part).and_then(instrument::parse);
+    let printed = session.heading.part.as_deref().filter(|p| {
+        let own = instrument
+            .is_none_or(|i| instrument::parse(p).is_none_or(|printed| printed.name == i.name));
+        own && session.parts.len() == 1
+    });
+    label
+        .or_else(|| printed.map(str::to_string))
+        .or_else(|| instrument.map(|i| i.name.to_string()))
 }
 
 /// A score written out and verified.
@@ -835,6 +889,8 @@ fn snippet(session: &Session, part: usize, measure: usize, reading: &Reading) ->
             let score = Session {
                 parts: vec![transcribr_sanitize::SessionPart {
                     name: String::new(),
+                    label: None,
+                    instrument: None,
                     measures,
                 }],
                 instrument: None,

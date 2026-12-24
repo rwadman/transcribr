@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use transcribr_musicxml::{MergeInput, Merged};
 
+use crate::mscz::{self, Finish, Template};
 use crate::musescore;
 
 /// File types that can be merged.
@@ -88,15 +89,44 @@ pub fn merge(inputs: &[PathBuf]) -> Result<Merged, String> {
 }
 
 /// Writes merged MusicXML to `output`: as a MuseScore file, compressed
-/// or plain, by its extension (or compressed if `mxl` is set).
-pub fn save(musicxml: &str, output: &Path, mxl: bool) -> Result<(), String> {
+/// or plain, by its extension (or compressed if `mxl` is set). A MuseScore
+/// file gets the look of `template`.
+pub fn save(
+    musicxml: &str,
+    output: &Path,
+    mxl: bool,
+    template: Option<&Template>,
+) -> Result<(), String> {
     let failed = |e: String| format!("{}: {e}", output.display());
     if is_musescore(output) {
         let scratch = Scratch::new()?;
         let plain = scratch.0.join("merged.musicxml");
         let made = scratch.0.join(format!("merged-out.{}", extension(output)));
         std::fs::write(&plain, musicxml).map_err(|e| failed(e.to_string()))?;
-        musescore::convert(&[(plain, made.clone())], &scratch.0)?;
+        let style = match template.and_then(|t| t.style.as_deref()) {
+            Some(style) => {
+                let path = scratch.0.join("template.mss");
+                std::fs::write(&path, style).map_err(|e| failed(e.to_string()))?;
+                Some(path)
+            }
+            None => None,
+        };
+        musescore::convert_styled(&[(plain, made.clone())], style.as_deref(), &scratch.0)?;
+        let with = Finish {
+            credits: &transcribr_musicxml::credits(musicxml).map_err(failed)?,
+            wavy_glissandos: &transcribr_musicxml::wavy_glissandos(musicxml).map_err(failed)?,
+            signs: &transcribr_musicxml::signs(musicxml).map_err(failed)?,
+            template,
+        };
+        let bytes = std::fs::read(&made).map_err(|e| failed(e.to_string()))?;
+        let finished = if extension(output) == "mscz" {
+            mscz::finish(&bytes, &with).map_err(failed)?
+        } else {
+            let score = String::from_utf8(bytes).map_err(|e| failed(e.to_string()))?;
+            let score = mscz::finish_score(&score, &with).map_err(failed)?;
+            score.into_bytes()
+        };
+        std::fs::write(&made, finished).map_err(|e| failed(e.to_string()))?;
         // Only a finished file replaces one that's there.
         std::fs::copy(&made, output).map_err(|e| failed(e.to_string()))?;
         return Ok(());
@@ -175,7 +205,7 @@ mod tests {
         let merged = merge(&[flute, bass]).unwrap();
         assert_eq!(merged.parts, ["Flute", "Bass"]);
         let out = dir.0.join("out.mxl");
-        save(&merged.musicxml, &out, false).unwrap();
+        save(&merged.musicxml, &out, false, None).unwrap();
         assert_eq!(merge(&[out]).unwrap().parts, ["Flute", "Bass"]);
     }
 

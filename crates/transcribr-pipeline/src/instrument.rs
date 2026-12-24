@@ -7,12 +7,40 @@
 
 use std::path::Path;
 
-use transcribr_ir::Transpose;
+use transcribr_ir::{Sound, Transpose};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Instrument {
     pub name: &'static str,
     pub transpose: Option<Transpose>,
+    /// MusicXML's name for how it sounds. MuseScore goes by it.
+    pub sound: &'static str,
+    pub short_name: &'static str,
+}
+
+impl Instrument {
+    /// How a part called `name` sounds on it, for the score to say. A
+    /// number in the name goes after the short one too.
+    pub fn sound_as(&self, name: &str) -> Sound {
+        let number = name
+            .rsplit(' ')
+            .next()
+            .filter(|w| name.contains(' ') && w.len() < 3 && w.chars().all(|c| c.is_ascii_digit()));
+        Sound {
+            id: self.sound.to_string(),
+            // MuseScore goes by this too, and takes "Bass" for a voice and
+            // "Guitar" for one written in tablature.
+            instrument: match self.name {
+                "Bass" => "Acoustic Bass".to_string(),
+                "Guitar" => "Acoustic Guitar".to_string(),
+                name => name.to_string(),
+            },
+            short_name: match number {
+                Some(number) => format!("{} {number}", self.short_name),
+                None => self.short_name.to_string(),
+            },
+        }
+    }
 }
 
 const fn shift(diatonic: i8, chromatic: i8, octave_change: i8) -> Option<Transpose> {
@@ -49,22 +77,30 @@ const INSTRUMENTS: &[(&str, Option<Transpose>, &[&str])] = &[
         shift(-1, -2, -1),
         &["bass+clarinet", "basklarinett*"],
     ),
-    ("Bass Trombone", None, &["bass+trombone", "bastrombon*"]),
+    (
+        "Bass Trombone",
+        None,
+        &["bass+trombone", "bastrombon*", "b+tbn", "bass+tbn"],
+    ),
     (
         "Trombone",
         None,
         &["trombone*", "trombon*", "bone", "tbn", "basun"],
     ),
-    ("Soprano Saxophone", B_FLAT, &["soprano+sax*", "sopransax*"]),
+    (
+        "Soprano Saxophone",
+        B_FLAT,
+        &["soprano+sax*", "sopransax*", "s+sax*"],
+    ),
     (
         "Alto Saxophone",
         E_FLAT,
-        &["alto", "altosax*", "altsax*", "alt+sax*"],
+        &["alto", "altosax*", "altsax*", "alt+sax*", "a+sax*"],
     ),
     (
         "Tenor Saxophone",
         shift(-1, -2, -1),
-        &["tenor", "tenorsax*", "tenorsaxofon*"],
+        &["tenor", "tenorsax*", "tenorsaxofon*", "t+sax*"],
     ),
     (
         "Baritone Saxophone",
@@ -76,20 +112,19 @@ const INSTRUMENTS: &[(&str, Option<Transpose>, &[&str])] = &[
             "barisax*",
             "barytonsax*",
             "baryton",
+            "bar+sax*",
+            "b+sax*",
         ],
+    ),
+    (
+        "Flugelhorn",
+        B_FLAT,
+        &["flugelhorn*", "flygelhorn*", "flug"],
     ),
     (
         "Trumpet in B♭",
         B_FLAT,
-        &[
-            "trumpet*",
-            "trp",
-            "tpt",
-            "cornet",
-            "kornett",
-            "flugelhorn",
-            "flygelhorn",
-        ],
+        &["trumpet*", "trp", "tpt", "cornet", "kornett"],
     ),
     ("Clarinet in B♭", B_FLAT, &["clarinet*", "klarinett*"]),
     (
@@ -98,26 +133,89 @@ const INSTRUMENTS: &[(&str, Option<Transpose>, &[&str])] = &[
         &["horn", "valthorn", "horns"],
     ),
     (
+        "Electric Bass",
+        shift(0, 0, -1),
+        &["electric+bass", "elbas", "basgitarr", "bass+guitar"],
+    ),
+    (
         "Bass",
         shift(0, 0, -1),
-        &[
-            "bass",
-            "bas",
-            "basso",
-            "kontrabas",
-            "kontrabass",
-            "elbas",
-            "basgitarr",
-        ],
+        &["bass", "bas", "basso", "kontrabas", "kontrabass"],
+    ),
+    (
+        "Electric Guitar",
+        None,
+        &["electric+guitar", "elgitarr*", "e+gtr"],
     ),
     ("Guitar", None, &["guitar", "gitarr", "gtr"]),
+    ("Banjo", None, &["banjo"]),
+    ("Organ", None, &["organ", "orgel", "hammond"]),
+    ("Accordion", None, &["accordion", "dragspel", "accordeon"]),
+    ("Vibraphone", None, &["vibraphone", "vibrafon", "vibes"]),
+    ("Harp", None, &["harp", "harpa"]),
     ("Piano", None, &["piano", "keys", "keyboard", "pno"]),
     (
         "Voice",
         None,
         &["voice", "vocal", "vocals", "vox", "sang", "röst", "rost"],
     ),
-    ("Flute", None, &["flute", "flöjt", "flojt"]),
+    (
+        "Piccolo",
+        shift(0, 0, 1),
+        &["piccolo", "pickola*", "piccolaflöjt"],
+    ),
+    ("Flute", None, &["flute", "flöjt", "flojt", "fl"]),
+    ("Oboe", None, &["oboe"]),
+    ("Bassoon", None, &["bassoon", "fagott"]),
+    ("Euphonium", None, &["euphonium", "eufonium"]),
+    ("Tuba", None, &["tuba"]),
+    ("Violin", None, &["violin*", "fiol", "vln"]),
+    ("Viola", None, &["viola", "altfiol", "vla"]),
+    ("Cello", None, &["cello", "violoncello", "violoncell", "vc"]),
+];
+
+/// How each sounds (MusicXML's names), and what it is called for short.
+const SOUNDS: &[(&str, &str, &str)] = &[
+    ("Drum Set", "drum.group.set", "Dr."),
+    ("Bass Clarinet", "wind.reed.clarinet.bass", "B. Cl."),
+    ("Bass Trombone", "brass.trombone.bass", "B. Tbn."),
+    ("Trombone", "brass.trombone", "Tbn."),
+    (
+        "Soprano Saxophone",
+        "wind.reed.saxophone.soprano",
+        "S. Sax.",
+    ),
+    ("Alto Saxophone", "wind.reed.saxophone.alto", "A. Sax."),
+    ("Tenor Saxophone", "wind.reed.saxophone.tenor", "T. Sax."),
+    (
+        "Baritone Saxophone",
+        "wind.reed.saxophone.baritone",
+        "Bar. Sax.",
+    ),
+    ("Flugelhorn", "brass.flugelhorn", "Flug."),
+    ("Trumpet in B♭", "brass.trumpet.bflat", "Tpt."),
+    ("Clarinet in B♭", "wind.reed.clarinet.bflat", "Cl."),
+    ("Horn in F", "brass.french-horn", "Hn."),
+    ("Electric Bass", "pluck.bass.electric", "E. Bass"),
+    ("Bass", "pluck.bass.acoustic", "Bass"),
+    ("Electric Guitar", "pluck.guitar.electric", "E. Gtr."),
+    ("Guitar", "pluck.guitar.acoustic", "Gtr."),
+    ("Banjo", "pluck.banjo", "Bjo."),
+    ("Organ", "keyboard.organ", "Org."),
+    ("Accordion", "keyboard.accordion", "Acc."),
+    ("Vibraphone", "pitched-percussion.vibraphone", "Vib."),
+    ("Harp", "pluck.harp", "Hrp."),
+    ("Piano", "keyboard.piano", "Pno."),
+    ("Voice", "voice.vocals", "Vo."),
+    ("Piccolo", "wind.flutes.flute.piccolo", "Picc."),
+    ("Flute", "wind.flutes.flute", "Fl."),
+    ("Oboe", "wind.reed.oboe", "Ob."),
+    ("Bassoon", "wind.reed.bassoon", "Bsn."),
+    ("Euphonium", "brass.euphonium", "Euph."),
+    ("Tuba", "brass.tuba", "Tba."),
+    ("Violin", "strings.violin", "Vln."),
+    ("Viola", "strings.viola", "Vla."),
+    ("Cello", "strings.cello", "Vc."),
 ];
 
 /// Every instrument's name, in the order of the table: for a picker.
@@ -131,21 +229,37 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 /// instrument goes last.
 pub fn score_order(instrument: Option<&str>) -> usize {
     const ORDER: &[&str] = &[
+        "Piccolo",
         "Flute",
+        "Oboe",
         "Clarinet in B♭",
         "Bass Clarinet",
+        "Bassoon",
         "Soprano Saxophone",
         "Alto Saxophone",
         "Tenor Saxophone",
         "Baritone Saxophone",
         "Horn in F",
         "Trumpet in B♭",
+        "Flugelhorn",
         "Trombone",
         "Bass Trombone",
+        "Euphonium",
+        "Tuba",
         "Voice",
+        "Violin",
+        "Viola",
+        "Cello",
+        "Vibraphone",
+        "Harp",
+        "Accordion",
+        "Banjo",
         "Guitar",
+        "Electric Guitar",
+        "Organ",
         "Piano",
         "Bass",
+        "Electric Bass",
         "Drum Set",
     ];
     instrument
@@ -168,7 +282,41 @@ pub fn parse(text: &str) -> Option<Instrument> {
     INSTRUMENTS
         .iter()
         .find(|(_, _, names)| names.iter().any(|n| n.split('+').all(has)))
-        .map(|&(name, transpose, _)| Instrument { name, transpose })
+        .map(|&(name, transpose, _)| {
+            let own = SOUNDS.iter().find(|s| s.0 == name);
+            let (_, sound, short_name) = own.expect("every instrument has a sound");
+            Instrument {
+                name,
+                transpose,
+                sound,
+                short_name,
+            }
+        })
+}
+
+/// What the names beside the staves of a score say its parts are played
+/// on. "Alto" or "Bass" alone is a voice in a choir, and an instrument in a
+/// band: there, not all parts are written in the same key (`one_key`).
+pub fn of_staves(names: &[Option<String>], one_key: bool) -> Vec<Option<Instrument>> {
+    const VOICES: &[&str] = &[
+        "soprano", "sopran", "mezzo", "alto", "alt", "tenor", "baritone", "baryton", "bass", "bas",
+    ];
+    let voice = |name: &str| {
+        let lower = name.to_lowercase();
+        let mut words = lower
+            .split(|c: char| !c.is_alphabetic())
+            .filter(|w| !w.is_empty())
+            .peekable();
+        words.peek().is_some() && words.all(|w| VOICES.contains(&w))
+    };
+    let choir = one_key && names.iter().flatten().filter(|n| voice(n)).count() > 1;
+    names
+        .iter()
+        .map(|name| {
+            let name = name.as_deref()?;
+            parse(if choir && voice(name) { "voice" } else { name })
+        })
+        .collect()
 }
 
 /// The instrument named by the input file's name, or else by the part's
@@ -243,6 +391,46 @@ mod tests {
             assert!(score_order(Some(name)) < unknown, "{name}");
         }
         assert!(score_order(Some("Alto Saxophone")) < score_order(Some("Trombone")));
+    }
+
+    #[test]
+    fn abbreviations_beside_a_staff() {
+        assert_eq!(named("A. Sax. 1"), Some("Alto Saxophone"));
+        assert_eq!(named("T. Sax."), Some("Tenor Saxophone"));
+        assert_eq!(named("Bar. Sax."), Some("Baritone Saxophone"));
+        assert_eq!(named("Tpt. in B♭ 2"), Some("Trumpet in B♭"));
+        assert_eq!(named("B. Tbn."), Some("Bass Trombone"));
+        assert_eq!(named("Bass Guitar"), Some("Electric Bass"));
+    }
+
+    #[test]
+    fn voices_of_a_choir_are_not_saxophones() {
+        let names = ["Soprano", "Alto 1", "Tenor", "Bass"].map(|n| Some(n.to_string()));
+        let of = |one_key| -> Vec<_> {
+            of_staves(&names, one_key)
+                .iter()
+                .map(|i| i.map(|i| i.name))
+                .collect()
+        };
+        assert_eq!(of(true), [Some("Voice"); 4]);
+        assert_eq!(
+            of(false)[1..],
+            [
+                Some("Alto Saxophone"),
+                Some("Tenor Saxophone"),
+                Some("Bass")
+            ]
+        );
+        // One bass among instruments is a bass.
+        let band = ["Piano", "Bass"].map(|n| Some(n.to_string()));
+        assert_eq!(of_staves(&band, true)[1].map(|i| i.name), Some("Bass"));
+    }
+
+    #[test]
+    fn the_short_name_has_the_number_of_the_part() {
+        let alto = parse("alto sax").unwrap();
+        assert_eq!(alto.sound_as("Alto Sax 2").short_name, "A. Sax. 2");
+        assert_eq!(alto.sound_as("Alto Saxophone").short_name, "A. Sax.");
     }
 
     #[test]

@@ -19,13 +19,14 @@
       <div class="status" id="status"></div>
       <nav class="actions" id="review-actions" hidden>
         <button id="add-part" title="Add another part of the same piece, to make one score of them">+ Add part…</button>
-        <button id="add-line" title="Add a line of music that wasn't found, with all its staves (L)">+ Missed line</button>
+        <button id="add-line" data-tip="Add a line of music that wasn't found, with all its staves" data-tip-key="draw_line">+ Missed line</button>
         <button id="prev" title="Previous bar to check">← Previous</button>
         <button id="next" title="Next bar to check">Next →</button>
         <button id="to-export" class="primary" title="Go on to export the score">Notes look right →</button>
         <button id="bars-done" class="primary" title="Read the notes into these bars">Bars look right →</button>
       </nav>
-      <button id="save-work" title="Save your work so far, to go on with later (⌘S)" hidden>Save progress</button>
+      <button id="save-work" data-tip="Save your work so far, to go on with later" data-tip-key="save" hidden>Save progress</button>
+      <button id="app-menu" title="Windows, files and settings" aria-label="Menu" aria-haspopup="menu" aria-expanded="false">☰</button>
     </header>
 
     <main>
@@ -35,6 +36,10 @@
           <h1>Drop a PDF of a part or score here</h1>
           <p>Or scanned pages (PNG, JPEG or TIFF), or work you saved earlier. Drop several PDFs to make one score of the parts of a piece. transcribr reads the music, then you check it in two steps, first the bars and then the notes, before you export it.</p>
           <button id="open" class="primary">Choose files…</button>
+          <div class="recent" id="recent" hidden>
+            <h2>Go on with</h2>
+            <ul id="recent-list"></ul>
+          </div>
         </div>
       </section>
 
@@ -60,11 +65,11 @@
         <div class="sheet">
           <div class="sheet-bar">
             <div class="legend" id="legend" aria-label="What the highlights mean"></div>
-            <div class="blend" id="blend" title="Compare the scan with the score as read: slide between them, or press R to switch">
+            <div class="blend" id="blend" title="Compare the scan with the score as read: slide between them, or press the key to switch">
               <button id="blend-scan" class="link">Scan</button>
               <input type="range" id="blend-amount" min="0" max="100" value="0" aria-label="From the scan to the rendered score" />
               <button id="blend-rendered" class="link">Rendered</button>
-              <kbd>R</kbd>
+              <kbd data-key="blend">R</kbd>
             </div>
           </div>
           <div class="pages" id="pages"></div>
@@ -72,7 +77,7 @@
         <aside class="panel" id="panel">
           <div class="panel-empty" id="panel-empty">
             <h2>Now, check the notes</h2>
-            <p id="notes-sure">transcribr was sure of these bars, but it can be wrong. Slide from <b>Scan</b> to <b>Rendered</b> over the page (or press <kbd>R</kbd>) to compare them.</p>
+            <p id="notes-sure">transcribr was sure of these bars, but it can be wrong. Slide from <b>Scan</b> to <b>Rendered</b> over the page (or press <kbd data-key="blend">R</kbd>) to compare them.</p>
             <p id="notes-unsure">Orange bars are the ones transcribr isn't sure of.</p>
             <p>Click any bar to change it, or use <kbd>→</kbd> to go through them in order. When they match the page, go on with <b>Notes look right</b>.</p>
           </div>
@@ -124,9 +129,9 @@
               </div>
             </div>
             <div class="bar-actions">
-              <button id="bar-split" title="Add a barline in this bar (B)">Add a barline <kbd>B</kbd></button>
+              <button id="bar-split" data-tip="Add a barline in this bar" data-tip-key="split">Add a barline <kbd data-key="split">B</kbd></button>
               <button id="bar-join-prev" title="Remove the barline before this bar">Join with previous</button>
-              <button id="bar-join-next" title="Remove the barline after this bar (J)">Join with next <kbd>J</kbd></button>
+              <button id="bar-join-next" data-tip="Remove the barline after this bar" data-tip-key="join">Join with next <kbd data-key="join">J</kbd></button>
               <button id="remove-line" title="Remove this line: it isn't music, or is there twice">Remove this line</button>
             </div>
             <p class="split-hint" id="bar-split-hint" hidden>Click in the bar where the barline goes. <kbd>Esc</kbd> cancels.</p>
@@ -145,7 +150,7 @@
             <div id="choose">
               <div class="section-head">
                 <h3>Which matches the page?</h3>
-                <button id="edit-rhythm" class="link" title="None of them? Write the bar yourself (E)">Write it yourself <kbd>E</kbd></button>
+                <button id="edit-rhythm" class="link" data-tip="None of them? Write the bar yourself" data-tip-key="write">Write it yourself <kbd data-key="write">E</kbd></button>
               </div>
               <ol class="readings" id="readings"></ol>
             </div>
@@ -162,12 +167,12 @@
               <div class="tools" id="tools">
                 <div class="tool-row">
                   <span id="values"></span>
-                  <button id="t-dot" title="Dot (.)">Dot <kbd>.</kbd></button>
+                  <button id="t-dot" data-tip="Dot" data-tip-key="dot">Dot <kbd data-key="dot">.</kbd></button>
                   <button id="t-rest" title="Note or rest (0)">Rest <kbd>0</kbd></button>
-                  <button id="t-tie" title="Tie to the next note (T or +)">Tie <kbd>T</kbd></button>
-                  <button id="t-triplet" title="Make a triplet, or undo one (⌘3)">Triplet <kbd>⌘3</kbd></button>
-                  <button id="t-tuplet" title="Other tuplets (⌘2–⌘9), or a ratio of your own">Tuplet…</button>
-                  <button id="t-add" title="Add a note after this one (N)">Add <kbd>N</kbd></button>
+                  <button id="t-tie" data-tip="Tie to the next note" data-tip-key="tie">Tie <kbd data-key="tie">T</kbd></button>
+                  <button id="t-triplet" data-tip="Make a triplet, or undo one" data-tip-combo="Mod+3">Triplet <kbd data-combo="Mod+3">⌘3</kbd></button>
+                  <button id="t-tuplet" title="Other tuplets, or a ratio of your own">Tuplet…</button>
+                  <button id="t-add" data-tip="Add a note after this one" data-tip-key="add">Add <kbd data-key="add">N</kbd></button>
                   <button id="t-remove" title="Remove this note (⌫)">Remove <kbd>⌫</kbd></button>
                 </div>
                 <div class="tool-row tuplet-row" id="tuplet-row" hidden>
@@ -190,10 +195,12 @@
               <details class="editor-note">
                 <summary>Keys</summary>
                 Pitch: <kbd>A</kbd>–<kbd>G</kbd> sets it and moves on, <kbd>⇧</kbd>+letter adds to the chord,
-                <kbd>↑</kbd><kbd>↓</kbd> a semitone, <kbd>⌘↑</kbd><kbd>⌘↓</kbd> an octave, <kbd>J</kbd> spells it the other way (G♯, A♭).
-                Length: <kbd>W</kbd> doubles, <kbd>Q</kbd> halves; with <kbd>⇧</kbd>, to the next value, dots included.
-                Ties: <kbd>T</kbd> or <kbd>+</kbd>. Tuplets: <kbd>⌘2</kbd>–<kbd>⌘9</kbd>.
-                Marks: <kbd>⇧S</kbd> staccato, <kbd>⇧N</kbd> tenuto, <kbd>⇧V</kbd> accent, <kbd>⇧O</kbd> marcato.
+                <kbd>↑</kbd><kbd>↓</kbd> a semitone, <kbd data-combo="Mod+↑">⌘↑</kbd><kbd data-combo="Mod+↓">⌘↓</kbd> an octave, <kbd data-key="respell">J</kbd> spells it the other way (G♯, A♭).
+                Length: <kbd data-key="longer">W</kbd> doubles, <kbd data-key="shorter">Q</kbd> halves;
+                <kbd data-key="next_longer">⇧W</kbd> and <kbd data-key="next_shorter">⇧Q</kbd> go to the next value, dots included.
+                Ties: <kbd data-key="tie">T</kbd> or <kbd>+</kbd>. Tuplets: <kbd data-combo="Mod+2">⌘2</kbd>–<kbd data-combo="Mod+9">⌘9</kbd>.
+                Marks: <kbd data-key="staccato">⇧S</kbd> staccato, <kbd data-key="tenuto">⇧N</kbd> tenuto, <kbd data-key="accent">⇧V</kbd> accent, <kbd data-key="marcato">⇧O</kbd> marcato.
+                Most can be changed in Settings.
               </details>
               <div class="editor-actions">
                 <button id="edit-cancel">Cancel <kbd>Esc</kbd></button>
@@ -210,11 +217,11 @@
           <p id="export-summary"></p>
           <p class="note" id="export-note"></p>
           <ol class="export-parts" id="export-parts" hidden></ol>
-          <label class="field" id="instrument-field">
-            <span class="field-label">Played on</span>
-            <select id="instrument"></select>
-            <span class="field-hint" id="instrument-hint"></span>
-          </label>
+          <div class="players">
+            <h2>Instruments</h2>
+            <ul id="players"></ul>
+            <p class="field-hint" id="players-hint"></p>
+          </div>
           <div class="export-actions">
             <button id="save" class="primary">Save score…</button>
             <button id="musescore">Open in MuseScore</button>
@@ -234,9 +241,38 @@
       <p id="drop-choice-text"></p>
       <div class="dialog-actions">
         <button id="drop-cancel">Cancel</button>
-        <button id="drop-new">Open as a new piece</button>
+        <button id="drop-new">Open in a new window</button>
         <button id="drop-add" class="primary">Add to this score</button>
       </div>
+    </dialog>
+    <dialog id="settings" class="settings" aria-labelledby="settings-title">
+      <h2 id="settings-title">Settings</h2>
+      <div class="settings-body">
+        <div class="setting">
+          <span class="field-label">Appearance</span>
+          <div class="segmented" id="set-appearance"></div>
+        </div>
+        <h3>Exported scores</h3>
+        <div class="setting">
+          <span class="field-label">Save as</span>
+          <div class="segmented" id="set-save-as"></div>
+        </div>
+        <div class="setting">
+          <span class="field-label">MuseScore template</span>
+          <div class="file-field" id="set-template"></div>
+          <span class="field-hint" id="template-hint"></span>
+        </div>
+        <div class="setting">
+          <span class="field-label">MuseScore</span>
+          <div class="file-field" id="set-musescore"></div>
+          <span class="field-hint">Makes the MuseScore files, and opens them.</span>
+        </div>
+        <h3>Keys <button id="settings-reset-keys" class="link">Reset all</button></h3>
+        <p class="field-hint">Click a key to change it. Note letters, digits, arrows, Esc, Enter and ⌫ stay as they are.</p>
+        <div class="keys" id="set-keys"></div>
+      </div>
+      <p class="problem" id="settings-problem" role="status"></p>
+      <div class="dialog-actions"><button id="settings-close" class="primary" autofocus>Done</button></div>
     </dialog>
     <div class="toast" id="toast" role="alert" hidden></div>
     <div class="draw-hint" id="pick-hint" hidden><span id="pick-text"></span> <kbd>Esc</kbd> <span id="pick-done"></span></div>

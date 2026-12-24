@@ -8,7 +8,7 @@ export interface Choice {
   drawn: string;
   /// In full, for the tooltip.
   name: string;
-  /// Under the picture.
+  /// Under the picture; on a row of its own, its key.
   caption?: string;
   /// On a row of its own, with its name in full.
   wide?: boolean;
@@ -41,6 +41,7 @@ export function openMenu(anchor: HTMLElement, menu: Menu) {
       { className: `choice${c.wide ? " wide" : ""}${c.value === menu.current ? " on" : ""}`, title: c.name },
       ...(c.drawn ? [face] : []),
       el("span", { className: "caption" }, c.wide ? c.name : c.caption ?? c.name),
+      ...(c.wide && c.caption ? [el("kbd", {}, c.caption)] : []),
     );
     item.dataset.value = c.value;
     item.setAttribute("role", "menuitemradio");

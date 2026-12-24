@@ -49,6 +49,7 @@ fn verified(score: &Score, write: fn(&Score) -> Result<String, WriteError>) -> V
         .enumerate()
         .fold(fallback, |s, (i, p)| {
             s.with_instrument(i, p.name(), p.transpose())
+                .with_sound(i, p.sound().cloned())
         });
     let xml = write_musicxml(&fallback).expect("writing a skeleton never fails");
     check_musicxml(&xml).expect("a written skeleton always passes the checker");

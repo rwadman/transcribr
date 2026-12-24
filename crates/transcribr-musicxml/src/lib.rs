@@ -1,6 +1,8 @@
 mod beams;
 mod checker;
+mod credits;
 mod divisions;
+mod drums;
 mod glissandos;
 mod guarantee;
 mod merge;
@@ -11,6 +13,7 @@ mod tree;
 mod writer;
 
 pub use checker::{check_musicxml, CheckError};
+pub use credits::{credits, signs, wavy_glissandos, Sign, SignKind};
 pub use divisions::{divisions_for, duration_ticks};
 pub use guarantee::{write_beamed, write_verified, Verified};
 pub use merge::{common_prefix, merge, own_part, MergeError, MergeInput, Merged};

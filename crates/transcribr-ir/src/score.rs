@@ -78,6 +78,15 @@ impl Score {
         self
     }
 
+    /// The same score with part `index` (if there is one) sounding as
+    /// `sound`; see [`Part::with_sound`].
+    pub fn with_sound(mut self, index: usize, sound: Option<crate::Sound>) -> Score {
+        if let Some(part) = self.parts.get_mut(index) {
+            *part = part.clone().with_sound(sound);
+        }
+        self
+    }
+
     pub fn measure_count(&self) -> usize {
         self.parts.first().map(|p| p.measures().len()).unwrap_or(0)
     }

@@ -20,6 +20,7 @@ import {
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
+import { Script } from "node:vm";
 import { deflateSync } from "node:zlib";
 
 // ---- The sheet: one part, two lines of four 4/4 bars ----
@@ -219,6 +220,20 @@ const misfit = ({ voices: [voice] }) => {
   const gcd = (a, b) => (b ? gcd(b, a % b) : a);
   if (by) return { kind: total < UNIT ? 'short' : 'long', voice: 0, by: { num: by / gcd(by, UNIT), den: UNIT / gcd(by, UNIT) } };
 };
+const settings = {
+  appearance: 'system', save_as: 'musescore', template: null, musescore: null, keys: {},
+  recent: ['/work/Smoke.transcribr'], found_musescore: '/bin/mscore', template_missing: false,
+};
+const changeSettings = (change) => {
+  Object.assign(settings, change);
+  window.__settings(structuredClone(settings));
+  return structuredClone(settings);
+};
+const who = [{ instrument: null, name: null }, { instrument: 'Bass', name: null }];
+const players = () => structuredClone({
+  players: docs.map((d, i) => ({ doc: i, part: 0, name: who[i].name ?? who[i].instrument ?? d.label, named: !!who[i].name, instrument: who[i].instrument })),
+  instruments: ['Trombone', 'Bass'],
+});
 window.__calls = [];
 window.__TAURI__ = {
   core: {
@@ -232,7 +247,17 @@ window.__TAURI__ = {
             selected = 1;
           }
           return { ...show(), failed: args.add ? ['bad.pdf: not a PDF'] : [] };
-        case 'pick_files': return ['/Smoke-Bass.pdf', '/bad.pdf'];
+        case 'pick_files': return window.__pick ?? ['/Smoke-Bass.pdf', '/bad.pdf'];
+        case 'new_window': window.__opened = args.paths; return null;
+        case 'settings': return structuredClone(settings);
+        case 'set_appearance': return changeSettings({ appearance: args.appearance });
+        case 'set_save_as': return changeSettings({ save_as: args.saveAs });
+        case 'set_keys': return changeSettings({ keys: args.keys });
+        case 'pick_template': return args.clear ? changeSettings({ template: null }) : changeSettings({ template: '/t/Big band.mscz' });
+        case 'pick_musescore': throw 'that is not a program';
+        case 'players': return players();
+        case 'set_player': window.__player = args; who[args.doc] = { instrument: args.instrument, name: args.name }; return players();
+        case 'open_in_musescore': return null;
         case 'parts': return view();
         case 'disagreements': return differences();
         case 'keep_part':
@@ -313,7 +338,11 @@ window.__TAURI__ = {
       }
     },
   },
-  event: { listen: async (name, f) => { if (name === 'closing') window.__close = () => f({}); } },
+  event: { listen: async (name, f) => { if (name === 'settings') window.__settings = (payload) => f({ payload }); } },
+  webviewWindow: { getCurrentWebviewWindow: () => ({ listen: async (name, f) => {
+    if (name === 'closing') window.__close = () => f({});
+    if (name === 'menu') window.__menu = (payload) => f({ payload });
+  } }) },
   webview: { getCurrentWebview: () => ({ onDragDropEvent: async (f) => {
     window.__drop = (path) => f({ payload: { type: 'drop', paths: [path] } });
   } }) },
@@ -1171,9 +1200,21 @@ const mouse = (target, type, x, y) =>
     await wait(200);
     $('#to-export').click();
     await until(() => !$('#export').hidden);
-    check($$('#export-parts .part').length === 2 && $('#instrument-field').hidden, 'parts: both are in the export');
+    check($$('#export-parts .part').length === 2 && $$('#players li').length === 2, 'parts: both are in the export');
     check(text('#export-parts').includes('Low brass (Bass)'), 'parts: with their instruments: ' + text('#export-parts'));
     check(text('#export-summary').includes('2 parts'), 'parts: summary ' + text('#export-summary'));
+    // Who plays can be changed there, and what they are called.
+    const player = (i) => $$('#players li')[i].querySelectorAll('input, select');
+    check(player(1)[1].value === 'Bass' && player(0)[1].value === '', 'players: as found');
+    player(0)[1].value = 'Trombone';
+    player(0)[1].dispatchEvent(new Event('change'));
+    await wait(100);
+    check(window.__player.instrument === 'Trombone' && window.__player.name === null, 'players: the instrument is set: ' + JSON.stringify(window.__player));
+    check(player(0)[0].value === 'Trombone', 'players: and names the part');
+    player(0)[0].value = 'Solo';
+    player(0)[0].dispatchEvent(new Event('change'));
+    await wait(100);
+    check(window.__player.name === 'Solo' && window.__player.instrument === 'Trombone', 'players: the name is set');
     $('#save').click();
     await wait(200);
     check(text('#export-result') === 'Saved /tmp/Smoke.musicxml.', 'parts: ' + text('#export-result'));
@@ -1200,6 +1241,7 @@ const mouse = (target, type, x, y) =>
     await wait(200);
     check(called('ask_unsaved') === 1, 'leaving: asks once at a time, not ' + called('ask_unsaved'));
     check(called('close_window') === 0 && called('open_files') === opens, 'leaving: Cancel stays');
+    check(window.__opened?.[0] === '/other.pdf', 'windows: another sheet gets a window of its own');
     window.__answer = 'save';
     const saves = called('save_work');
     window.__close();
@@ -1224,14 +1266,24 @@ const mouse = (target, type, x, y) =>
     await wait(200);
     window.__answer = 'discard';
 
+    // Saved work dropped on a score gets a window too.
+    window.__drop('/work/Smoke.transcribr');
+    await wait(50);
+    check(window.__opened[0] === '/work/Smoke.transcribr', 'windows: so does saved work');
+    window.__menu('new_window');
+    await wait(50);
+    check(window.__opened.length === 0, 'windows: the menu opens an empty one');
+    window.__pick = ['/work/Smoke.transcribr'];
+    const reopen = () => $('#open-another').click();
+
     // Saved work opens where it was left, in either step.
     opened.bars_checked = true;
     opened.place = { step: 'notes', selected: [0, 5] };
-    window.__drop('/work/Smoke.transcribr');
+    reopen();
     await until(() => text('#measure-title') === 'Bar 6');
     check(text('#measure-title') === 'Bar 6', 'reopened: at bar 6, not ' + text('#measure-title'));
     opened.place = { step: 'bars', selected: [1, 2] };
-    window.__drop('/work/Smoke.transcribr');
+    reopen();
     await until(() => !$('#bars-done').hidden && !$('#panel-bar').hidden);
     check(!$('#bars-done').hidden && text('#bar-title') === 'Bar 7', 'reopened: in the bars step at bar 7, not ' + text('#bar-title'));
 
@@ -1239,7 +1291,7 @@ const mouse = (target, type, x, y) =>
     // header leads to any of them.
     measures.forEach((m, i) => (m.reviewed = i === 3));
     opened.place = { step: 'bars', selected: null };
-    window.__drop('/work/Smoke.transcribr');
+    reopen();
     await until(() => !$('#panel-bars-empty').hidden);
     const reads = called('set_structure');
     const shown = () => ['review', 'export'].filter((s) => !$('#' + s).hidden).join() + ' ' + stepAt();
@@ -1281,6 +1333,51 @@ const mouse = (target, type, x, y) =>
     $('#step-notes').click();
     await until(() => stepAt() === 'step-notes');
     check(called('set_structure') === reads + 1 && !$('#step-export').disabled, 'steps: changed bars are read again');
+
+    // Settings: a changed key works, and shows where it's named.
+    key(',', { metaKey: true });
+    check($('#settings').open, 'settings: open by their key');
+    const setKey = async (id, k, more) => { $('[data-action="' + id + '"]').click(); key(k, more); await wait(50); };
+    check($('[data-action="write"]').textContent === 'E', 'settings: the usual key');
+    await setKey('write', 'a');
+    check(text('#settings-problem').includes('Reuse in other bars'), 'settings: a key in use is refused: ' + text('#settings-problem'));
+    key('Escape');
+    await setKey('write', 'x');
+    check(settings.keys.write === 'X' && $('[data-action="write"]').textContent === 'X', 'settings: the new key ' + JSON.stringify(settings.keys));
+    await setKey('new_window', 'n');
+    check(!settings.keys.new_window && text('#settings-problem') !== '', 'settings: a letter alone is no key for everywhere');
+    key('Escape');
+    await setKey('save', 'd', { ctrlKey: true });
+    check(settings.keys.save === 'Mod+D' && $('#save-work').title.includes('D)'), 'settings: tooltips say the key: ' + $('#save-work').title);
+    button('#set-appearance', 'Dark').click();
+    button('#set-template', 'Choose').click();
+    await wait(50);
+    check(settings.appearance === 'dark' && text('#set-template').startsWith('Big band.mscz'), 'settings: appearance and template: ' + text('#set-template'));
+    button('#set-musescore', 'Choose').click();
+    await wait(50);
+    check(text('#settings-problem') === 'that is not a program', 'settings: what fails is said there');
+    $('#settings-close').click();
+    await wait(50);
+    check(text('#edit-rhythm kbd') === 'X', 'settings: the button says it too');
+    $('.box[data-key="0/2"]').click();
+    await wait(100);
+    key('e');
+    await wait(50);
+    check($('#editor').hidden, 'settings: the old key does nothing');
+    key('x');
+    await wait(100);
+    check(!$('#editor').hidden, 'settings: the new key works');
+    key('Escape');
+    const savesBefore = called('save_work');
+    key('d', { metaKey: true });
+    await wait(100);
+    check(called('save_work') === savesBefore + 1, 'settings: so does the one with a modifier');
+    $('#app-menu').click();
+    check($$('.picture-menu .choice').length === 3, 'menu: has its entries');
+    button('.picture-menu', 'New window').click();
+    await wait(50);
+    check($('.picture-menu') === null && window.__opened.length === 0, 'menu: opens a window');
+    check($$('#recent-list button').length === 1 && text('#recent-list').startsWith('Smoke'), 'start: work to go on with');
 
     // Last, as it leaves the bars otherwise.
     $('#step-bars').click();
@@ -1351,6 +1448,9 @@ const mouse = (target, type, x, y) =>
 `;
 
 // ---- Serve, run Chrome, report ----
+
+// Else the page would do nothing until the deadline.
+new Script(stub, { filename: "stub.js" });
 
 const dir = mkdtempSync(join(tmpdir(), "transcribr-smoke-"));
 /// Copies directory `from` into `to`.
