@@ -455,6 +455,12 @@ main {
   color: inherit;
 }
 
+/* What connects the staves of a line. */
+.rendering :is(.systems, .endings) path {
+  fill: none;
+  stroke: currentColor;
+}
+
 .pages.only-rendered .rendering {
   color: #000;
 }
@@ -1030,6 +1036,36 @@ main {
   border-radius: 3px 0 0 3px;
 }
 
+/* The place to click for a whole line, over its bracket if it has one. */
+.line-side {
+  position: absolute;
+  pointer-events: none;
+}
+
+.line-tab {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  left: -18px;
+  width: 12px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: rgba(47, 111, 224, 0.12);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.line-tab:hover {
+  background: rgba(47, 111, 224, 0.55);
+}
+
+.pages.drawing .line-tab,
+.pages.drawing .staff-name {
+  pointer-events: none;
+}
+
 /* The selected bar's line, and each of its staves. The page is white in
    dark mode too. */
 .line-mark {
@@ -1054,6 +1090,25 @@ main {
 .own-staff,
 .swatch.own-staff {
   background: rgba(47, 111, 224, 0.2);
+}
+
+/* With a staff or the whole line selected, that stands out and not the bar. */
+.pages:is([data-selected="staff"], [data-selected="line"]) .bar-box.current {
+  border: 1.5px dashed #2f6fe0;
+  box-shadow: none;
+}
+
+.pages[data-selected="staff"] .own-staff {
+  outline: 3px solid #2f6fe0;
+}
+
+.pages[data-selected="line"] .line-mark.whole-line {
+  outline: 3px solid #2f6fe0;
+  background: rgba(47, 111, 224, 0.12);
+}
+
+.pages[data-selected="line"] .own-staff {
+  background: none;
 }
 
 /* A barline a staff has beside the line's. */
@@ -1102,7 +1157,9 @@ main {
 
 .staff-name {
   position: absolute;
-  right: calc(100% + 12px);
+  right: calc(100% + 20px);
+  cursor: pointer;
+  pointer-events: auto;
   top: 50%;
   transform: translateY(-50%);
   display: flex;

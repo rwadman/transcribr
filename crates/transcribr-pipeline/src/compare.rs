@@ -398,6 +398,7 @@ mod tests {
             bars: bars.map(bar).collect(),
             parts: Vec::new(),
             sources: Vec::new(),
+            dropped: Vec::new(),
         };
         Structure {
             removed: Vec::new(),

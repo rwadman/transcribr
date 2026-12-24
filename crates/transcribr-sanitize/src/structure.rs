@@ -51,6 +51,10 @@ pub struct SystemBars {
     /// `system`, in order. The bars' columns are those of `system`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<Option<(usize, usize)>>,
+    /// The columns, first and last, of bars taken out: what was read there
+    /// goes with them, unless another bar has been put over it since.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<(u32, u32)>,
     /// Its bars, left to right.
     pub bars: Vec<Bar>,
 }
@@ -301,6 +305,7 @@ impl Structure {
                     staves,
                     parts: system.parts.clone(),
                     sources: Vec::new(),
+                    dropped: Vec::new(),
                     bars,
                 });
             }
@@ -1002,6 +1007,11 @@ impl SystemBars {
                 // The last bar starting at or before a column; anything
                 // before the first bar goes into the first.
                 let bar_at = |x: u32| bars.iter().rposition(|b| b.on(k).0 <= x).unwrap_or(0);
+                // Where a bar was taken out.
+                let gone = |x: u32| {
+                    let within = |(x0, x1): (u32, u32)| (x0..=x1).contains(&x);
+                    self.dropped.iter().any(|&d| within(d)) && !bars.iter().any(|b| within(b.on(k)))
+                };
                 // Each event as (measure it was read in, its place there),
                 // and the bar it goes to.
                 let events: Vec<((usize, usize), &RawEvent, usize)> = staff
@@ -1015,9 +1025,10 @@ impl SystemBars {
                             .enumerate()
                             .map(move |(j, e)| ((m, j), e))
                     })
-                    .map(|(at, e)| {
-                        let bar = same_bar(&staff.measures[at.0]);
-                        (at, e, bar.unwrap_or_else(|| bar_at(e.x)))
+                    .filter_map(|(at, e)| {
+                        let bar = same_bar(&staff.measures[at.0])
+                            .or_else(|| (!gone(e.x)).then(|| bar_at(e.x)))?;
+                        Some((at, e, bar))
                     })
                     .collect();
                 for &(_, event, bar) in &events {
@@ -1037,8 +1048,13 @@ impl SystemBars {
                         b.x0 as f64 + at.clamp(0.0, 1.0) * (b.x1 - b.x0) as f64
                     })
                 };
-                let place = |m: usize, before: usize, at: f64| -> (usize, usize, usize, f64) {
+                // Those of a bar taken out go nowhere.
+                type Placed = Option<(usize, usize, usize, f64)>;
+                let place = |m: usize, before: usize, at: f64| -> Placed {
                     let column = column(m, at);
+                    if gone(column.round() as u32) && same_bar(&staff.measures[m]).is_none() {
+                        return None;
+                    }
                     let bar = events
                         .iter()
                         .find(|(at, _, _)| *at == (m, before))
@@ -1064,11 +1080,15 @@ impl SystemBars {
                     let (x0, x1) = bars[bar].on(k);
                     let width = (x1.saturating_sub(x0)).max(1) as f64;
                     let across = ((column - x0 as f64) / width).clamp(0.0, 1.0);
-                    (bar, earlier.len(), upper, across)
+                    Some((bar, earlier.len(), upper, across))
                 };
                 for (m, measure) in staff.measures.iter().enumerate() {
                     for chord in &measure.chords {
-                        let (bar, before, before_upper, at) = place(m, chord.before, chord.at);
+                        let Some((bar, before, before_upper, at)) =
+                            place(m, chord.before, chord.at)
+                        else {
+                            continue;
+                        };
                         measures[bar].chords.push(RawChord {
                             before,
                             before_upper,
@@ -1077,7 +1097,11 @@ impl SystemBars {
                         });
                     }
                     for marking in &measure.markings {
-                        let (bar, before, before_upper, at) = place(m, marking.before, marking.at);
+                        let Some((bar, before, before_upper, at)) =
+                            place(m, marking.before, marking.at)
+                        else {
+                            continue;
+                        };
                         // A bar moved, cut or read again: how far a hairpin's end is
                         // between its notes there.
                         let past = match staff.measures[m].bounds {
@@ -1229,6 +1253,33 @@ mod tests {
             xml(&after.score()).matches("<type>quarter</type>").count(),
             4
         );
+    }
+
+    #[test]
+    fn a_bar_taken_out_goes_with_its_notes() {
+        let pages = page(&[4, 4, 4]);
+        for at in 0..3 {
+            let mut structure = Structure::of(&pages);
+            let line = &mut structure.systems[0];
+            let bar = line.bars.remove(at);
+            if at == 0 {
+                line.bars[0].time = bar.time;
+                line.bars[0].keys = bar.keys;
+                line.bars[0].clefs = bar.clefs;
+            }
+            line.dropped = vec![(bar.x0, bar.x1)];
+            let after = session(&structure, &pages);
+            assert_eq!(after.parts[0].measures.len(), 2);
+            assert!(after.flagged().is_empty());
+            let quarters = |s: &Session| xml(&s.score()).matches("<type>quarter</type>").count();
+            assert_eq!(quarters(&after), 8);
+
+            // A bar put over it has what was read there again.
+            let mut again = structure.systems[0].bars[1].clone();
+            (again.x0, again.x1) = (bar.x0, bar.x1);
+            structure.systems[0].bars.insert(at, again);
+            assert_eq!(quarters(&session(&structure, &pages)), 12);
+        }
     }
 
     #[test]
@@ -1484,6 +1535,7 @@ mod tests {
                 bars: vec![bar(0, 119), bar(120, 199)],
                 parts: Vec::new(),
                 sources: Vec::new(),
+                dropped: Vec::new(),
             },
         );
         assert_eq!(structure.bar_count(), 6);
@@ -1980,6 +2032,7 @@ mod tests {
                             bars,
                             parts: Vec::new(),
                             sources: Vec::new(),
+                            dropped: Vec::new(),
                         };
                         structure.systems.insert(target % systems + 1, line);
                     }

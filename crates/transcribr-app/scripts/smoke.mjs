@@ -3,7 +3,8 @@
 // made-up sheet, drives the Bars step and the notes step in headless
 // Chrome, and fails if anything that should render doesn't, or a script
 // error or error toast shows up. Usage: `npm run smoke` (Chrome from
-// $CHROME, else found where it's usually installed).
+// $CHROME, else found where it's usually installed). $SMOKE_PICTURE: a file to
+// write two staves drawn over the scan to, as SVG.
 
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -120,6 +121,22 @@ const SNIPPET_BACK = {
 <measure number="3">${half("G", "stop")}${half("E")}</measure></part></score-partwise>`,
 };
 
+// Three bars under one slur and one hairpin, each with its piece of them
+// as the Rust side writes it; and a plain one.
+const whole = (inside) => `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0"><part-list><score-part id="P1"><part-name></part-name></score-part></part-list>
+<part id="P1">${inside.map((m, i) => `<measure number="${i + 1}">${i ? "" : ATTRIBUTES}${m}</measure>`).join("")}</part></score-partwise>`;
+const slurred = (step, octave, type = "") => `<note><pitch><step>${step}</step><octave>${octave}</octave></pitch>
+<duration>2</duration><voice>1</voice><type>half</type>${type && `<notations><slur number="1" type="${type}"/></notations>`}</note>`;
+const wedge = (type) => `<direction placement="below"><direction-type><wedge type="${type}" number="1"/></direction-type></direction>`;
+const growing = (notes) => wedge("crescendo") + notes + wedge("stop");
+const ACROSS = [
+  whole([growing(slurred("C", 5, "start") + slurred("D", 5)), slurred("D", 5, "stop") + slurred("D", 5)]),
+  whole([slurred("C", 5, "start") + slurred("D", 5), growing(slurred("C", 6) + slurred("E", 6)), slurred("E", 6, "stop") + slurred("E", 6)]),
+  whole([slurred("C", 5, "start") + slurred("D", 5), growing(slurred("D", 5) + slurred("C", 5, "stop"))]),
+];
+const PLAIN = whole([slurred("G", 4) + slurred("A", 4)]);
+
 // A bar's rest with a text over it, after an opening repeat.
 const REST = `<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="4.0"><part-list><score-part id="P1"><part-name></part-name></score-part></part-list>
@@ -177,6 +194,8 @@ const PNG = Uint8Array.from(atob('${PAGE.toString("base64")}'), (c) => c.charCod
 const SNIPPET = ${JSON.stringify(SNIPPET)};
 const SNIPPET_BACK = ${JSON.stringify(SNIPPET_BACK)};
 const REST = ${JSON.stringify(REST)};
+const ACROSS = ${JSON.stringify(ACROSS)};
+const PLAIN = ${JSON.stringify(PLAIN)};
 const measures = opened.session.parts[0].measures;
 const source = (i) => (measures[i].same_as ?? null) === null ? i : source(measures[i].same_as);
 const shape = (i) => JSON.stringify(measures[i].readings[0].voices.map((v) => v.events.map((e) => e.pitches)));
@@ -303,7 +322,7 @@ window.__TAURI__ = {
         case 'placed_musicxml': {
           // Bar 7 is a rest of four bars, and bar 8 can't be drawn.
           if (args.measure === 7) throw 'a bar that fails';
-          const bar = { ...(args.measure % 2 ? SNIPPET_BACK : SNIPPET), bars: 1, clef: args.measure % 4 === 0, key: args.measure % 4 === 0, time: args.measure === 0 };
+          const bar = { ...(args.measure % 2 ? SNIPPET_BACK : SNIPPET), bars: 1, clef: args.measure % 4 === 0, key: args.measure % 4 === 0, time: args.measure === 0, hairpins: [false, false] };
           return args.measure === 6 ? { ...bar, bars: 4, measure: 1, musicxml: REST } : bar;
         }
         case 'draft_musicxml': {
@@ -417,6 +436,23 @@ const mouse = (target, type, x, y) =>
         'group: the next ones like them: ' + all() + keysAt(1));
       splitLine(g, 1, 1);
       check(all().endsWith('[[300],[0],[[2,0]]],[[400],[0],[[3,0]]]]') && keysAt(2) === '-1', 'group: and apart again: ' + all());
+      // A bar taken out: its time and its repeat stay with the next one,
+      // its ending is shorter, and its columns are noted.
+      const { dropBar, endings, setEnding } = await import('/structure.js');
+      const d = { systems: [own(0, 0, [2], 4)] };
+      const [first, second] = d.systems[0].bars;
+      first.time = [4, 4];
+      Object.assign(second, { time: [3, 4], structure: { repeat_start: true } });
+      d.systems[0].bars[2].structure = { repeat_end: true };
+      setEnding(d, 1, '1');
+      check(dropBar(d, [0, 1], 1000) && d.systems[0].bars.map((b) => b.x0 + (b.time ? ':' + b.time.join('/') : '')).join() === '0:4/4,200:3/4,300',
+        'drop: a bar goes, its time stays: ' + JSON.stringify(d.systems[0].bars));
+      check(d.systems[0].bars[1].structure.repeat_start && JSON.stringify(endings(d)) === '[{"from":1,"to":1,"numbers":"1","hook":true}]',
+        'drop: and its repeat and ending: ' + JSON.stringify(endings(d)));
+      dropBar(d, [0, 0], 1000);
+      dropBar(d, [0, 1], 1000);
+      check(JSON.stringify(d.systems[0].dropped) === '[[100,199],[0,199],[300,999]]' && inForce(d, [0, 0]).keys.join() === '2' && !dropBar(d, [0, 0], 1000),
+        'drop: the first, the last, but not the only one: ' + JSON.stringify(d.systems[0]));
       // Barlines of a staff's own.
       const { moveBarline, columnsOn, join, split } = await import('/structure.js');
       const [one, two] = g.systems[0].bars;
@@ -676,7 +712,7 @@ const mouse = (target, type, x, y) =>
     // The score over the scan.
     {
       const over = () => ['--scan', '--rendered'].map((v) => $('#pages').style.getPropertyValue(v)).join();
-      const bars = () => $$('.rendering > :not(.heading)');
+      const bars = () => $$('.rendering > :not(.heading, .systems, .endings)');
       check(!$('#blend').hidden && over() === '1,0' && bars().length === 0, 'rendered: the scan alone at first: ' + over());
       key('r');
       check(over() === '0,1' && $('#pages').classList.contains('only-rendered'), 'rendered: R shows the score alone: ' + over());
@@ -1463,16 +1499,99 @@ const mouse = (target, type, x, y) =>
     window.__findBars = false;
     check(text('#status').startsWith('4 bars on 1 line') && staffMarks().includes('Staff 2') && staffMarks().endsWith('*') && !$('.ghost'),
       'staff: it is on that line: ' + text('#status') + staffMarks());
+    // Backspace takes out what is selected: a bar, a staff or the line.
+    const what = () => $('#pages').dataset.selected;
+    const undo = async () => { $('#toast .undo').click(); await wait(50); };
+    $('.bar-box[data-key="0/1"]').click();
+    await wait(50);
+    check(what() === 'bar' && $('#bar-remove kbd') && !$('#remove-line kbd'), 'backspace: a bar is selected: ' + what());
+    key('Backspace');
+    await wait(50);
+    check(text('#status').startsWith('3 bars on 1 line') && $$('.bar-box').length === 3, 'backspace: it goes: ' + text('#status'));
+    key('Backspace', { repeat: true });
+    check($$('.bar-box').length === 3, 'backspace: held, it takes one only');
+    await undo();
+    check(text('#status').startsWith('4 bars on 1 line') && what() === 'bar', 'backspace: and is back: ' + text('#status'));
+    $$('.staff-name')[1].click();
+    await wait(50);
+    check(what() === 'staff' && staffMarks().endsWith('*'), 'backspace: a staff is selected by its name: ' + what() + staffMarks());
+    key('Delete');
+    await wait(50);
+    check(text('#status').startsWith('4 bars on 1 line') && !$('.bracket') && what() === 'line', 'backspace: the staff goes: ' + text('#status') + what());
+    await undo();
+    check($$('.bracket').length === 1 && what() === 'staff', 'backspace: the staff is back');
     // All as it was: two lines again.
     button('#line-parts', 'Separate here').click();
     await wait(50);
     check(text('#status').startsWith('8 bars on 2 lines'), 'staff: two lines again: ' + text('#status'));
+    check($$('.line-tab').length === 2, 'backspace: a place to click beside each line: ' + $$('.line-tab').length);
+    $$('.line-tab')[1].click();
+    await wait(50);
+    check(what() === 'line' && $('#remove-line kbd'), 'backspace: a line is selected beside it: ' + what());
+    key('Backspace');
+    await wait(50);
+    check(text('#status').startsWith('4 bars on 1 line') && !$('.line-mark'), 'backspace: the line goes: ' + text('#status'));
+    await undo();
+    check(text('#status').startsWith('8 bars on 2 lines'), 'backspace: the line is back: ' + text('#status'));
+
+    // Two staves drawn over the scan: connected, with a slur and a hairpin
+    // over all three bars on the upper one.
+    {
+      const { drawPages, alignStaves } = await import('/rendering.js');
+      // Staves whose barlines are beside each other's are made to line up.
+      const box = (x0, x1, head = null) => ({ x0, x1, y0: 0, y1: 40, head });
+      const uneven = [[box(200, 299, 90), box(205, 304, 95), box(260, 399, 0)], [box(300, 499), null, box(400, 500)]];
+      check(alignStaves(uneven) === 90 && JSON.stringify(uneven.map((b) => b.map((s) => s && [s.x0, s.x1, s.head])))
+        === '[[[205,304,90],[205,304,90],[205,304,90]],[[400,500,null],null,[400,500,null]]]', 'system: staves line up: ' + JSON.stringify(uneven));
+      const page = document.createElement('div');
+      page.className = 'page';
+      page.append(document.createElement('img'));
+      page.style.cssText = 'position: relative; width: 1000px; height: 400px';
+      $('#pages').prepend(page);
+      $('#pages').scrollTop = 0;
+      const boxes = [0, 1, 2].map((i) => ({ x0: 100 + 250 * i, x1: 349 + 250 * i }));
+      const staves = [100, 240].map((y0) => ({ x0: 100, y0, y1: y0 + 40 }));
+      const bars = staves.flatMap(({ y0, y1 }, k) => boxes.map((b, i) => ({
+        id: k + '/' + i,
+        box: { ...b, y0, y1, head: null },
+        next: i < 2 ? k + '/' + (i + 1) : null,
+        music: async () => ({ musicxml: k ? PLAIN : ACROSS[i], measure: k || i === 0 ? 1 : 2, bars: 1, clef: i === 0, key: i === 0, time: i === 0,
+          hairpins: k ? [false, false] : [i > 0, i < 2] }),
+      })));
+      drawPages([{ element: page, width: 1000, height: 400, heading: [], bars, systems: [{ staves, bars: boxes.map((_, i) => ['0/' + i, '1/' + i]) }],
+        endings: [{ line: 0, bars: ['0/0', '0/1'], text: '1.', hook: true }, { line: 0, bars: ['0/2'], text: '2.', hook: false }] }]);
+      const seen = (sel) => [...page.querySelectorAll(sel)].filter((e) => e.getAttribute('display') !== 'none').map((e) => e.getBoundingClientRect());
+      await until(() => seen('.through').length === 3 && seen('.slur > path').length === 1, 10000);
+      const { left, top } = page.getBoundingClientRect();
+      const px = page.querySelector('.rendering').getBoundingClientRect().width / 1000;
+      const through = seen('.through');
+      check(through.length === 3 && through.every((r, i) => Math.abs(r.left - left - boxes[i].x1 * px) < 3 && Math.abs(r.top - top - 140 * px) < 2 && Math.abs(r.bottom - top - 240 * px) < 2),
+        'system: each barline goes through to the next staff: ' + px + ' ' + through.map((r) => [r.left - left, r.top - top, r.bottom - top].map(Math.round)));
+      check(seen('.bracket-line').length === 1 && seen('.bracket-line')[0].left < left + 100 * px, 'system: a bracket beside it');
+      for (const [name, sel] of [['slur', '.slur > path'], ['hairpin', '.hairpin > polyline']]) {
+        const lines = seen(sel);
+        check(lines.length === 1 && lines[0].left < left + 350 * px && lines[0].right > left + 600 * px, 'system: one ' + name + ' over the barlines: '
+          + lines.map((r) => [r.left - left, r.right - left].map(Math.round)));
+      }
+      // It is clear of the high note in the middle bar.
+      const high = Math.min(...seen('.stem path, .notehead').map((r) => r.top));
+      const slur = seen('.slur > path')[0];
+      check(slur && slur.top < high, 'system: the slur is over the notes: ' + slur?.top + ' ' + high);
+      const volta = seen('.endings > path');
+      check(volta.length === 2 && volta[0].left < left + 105 * px && Math.abs(volta[0].right - left - 599 * px) < 10 * px
+        && volta[1].left >= volta[0].right && Math.abs(volta[0].top - volta[1].top) < 1 && volta[0].bottom <= slur.top,
+        'system: an ending is one bracket over its bars, clear of the slur: ' + volta.map((r) => [r.left - left, r.right - left, r.top - top].map(Math.round)));
+      check([...page.querySelectorAll('.endings > text')].map((t) => t.textContent).join() === '1.,2.' && !page.querySelector('.voltaBracket'), 'system: with its number, once');
+      window.__picture = page.querySelector('.rendering').outerHTML;
+      drawPages([]);
+      page.remove();
+    }
 
   } catch (e) {
     failures.push('the steps stopped: ' + (e.stack || e));
   }
   check(!/Couldn't|Can't/.test(text('#toast')), 'an error toast: ' + text('#toast'));
-  await fetch('/result', { method: 'POST', body: JSON.stringify({ failures, errors: __errors }) });
+  await fetch('/result', { method: 'POST', body: JSON.stringify({ failures, errors: __errors, picture: window.__picture }) });
 })();
 `;
 
@@ -1559,7 +1678,9 @@ if (!outcome) {
   console.error(`smoke: the steps didn't finish in ${DEADLINE / 1000} s`);
   process.exit(1);
 }
-const { failures, errors } = outcome;
+const { failures, errors, picture } = outcome;
+// The two staves drawn, to look at.
+if (process.env.SMOKE_PICTURE && picture) writeFileSync(process.env.SMOKE_PICTURE, picture);
 for (const f of failures) console.error("✗ " + f);
 for (const e of errors) console.error("✗ " + e);
 if (failures.length || errors.length) process.exit(1);

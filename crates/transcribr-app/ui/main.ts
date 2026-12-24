@@ -25,7 +25,7 @@ import { el } from "./dom.js";
 import { ActionId, actionOf, keyOf, labelKeys, shown } from "./keys.js";
 import { closeMenu, Menu, openMenu } from "./menu.js";
 import { PlacedBox, PlacedSnippet, renderSnippet, Snippet } from "./notation.js";
-import { drawPages, PlacedText } from "./rendering.js";
+import { alignStaves, drawPages, PlacedEnding, PlacedSystem, PlacedText } from "./rendering.js";
 import { face, hairpin, movable, slur, strip, chordFace } from "./strip.js";
 import {
   Clef,
@@ -64,6 +64,7 @@ import {
   columnsOn,
   moveBarline,
   clefPicture,
+  dropBar,
   dropLine,
   dropStaff,
   group,
@@ -272,6 +273,9 @@ let drawing = false;
 let drawingOnto: number | null = null;
 /// The staff selected on the current bar's line, counting from the top.
 let currentStaff = 0;
+/// What of those is selected, to remove with ⌫: the bar, the staff or the
+/// whole line.
+let selected: "bar" | "staff" | "line" = "bar";
 /// The bars that look like the current one, highlighted on the page.
 let lookalikesOfCurrent: number[] = [];
 
@@ -751,7 +755,7 @@ const pageElement = (page: number) => $("pages").querySelector<HTMLElement>(`[da
 /// The boxes over the pages: bars in the bars step, measures to pick
 /// readings for in the notes step.
 function renderOverlay() {
-  document.querySelectorAll(".box, .split-guide, .barline-handle, .line-handle, .line-mark, .bracket, .own-barline").forEach((box) => box.remove());
+  document.querySelectorAll(".box, .split-guide, .barline-handle, .line-handle, .line-mark, .line-side, .bracket, .own-barline").forEach((box) => box.remove());
   showBlend();
   renderScore();
   if (step === "bars") {
@@ -849,6 +853,55 @@ function staffStart(page: number, { x0, y0, y1 }: Bounds): number {
 }
 const staffStarts = new Map<string, number>();
 
+/// Finds the measure on staff `k` of a line's bar: its id and its place.
+type FindMeasure = (line: SystemBars, bar: Bar, k: number) => [string, PlacedBox] | null;
+
+function measuresIn(boxes: Map<string, PlacedBox>): FindMeasure {
+  const at = new Map<string, [string, PlacedBox]>();
+  for (const [id, box] of boxes) {
+    const [p, i] = id.split("/").map(Number);
+    const { x0, y0 } = doc!.session.parts[p].measures[i].location!.bounds;
+    at.set([p, x0, y0].join(), [id, box]);
+  }
+  return (line, bar, k) => at.get([partsOf(line)[k], columnsOn(bar, k)[0], line.staves[k][0]].join()) ?? null;
+}
+
+/// The endings (voltas) on a page: a piece for each line one is on, over
+/// its top staff.
+function endingsOn(page: number, find: FindMeasure): PlacedEnding[] {
+  const all = allBars(doc!.structure);
+  return endings(doc!.structure).flatMap(({ from, to, numbers, hook }) => {
+    const lines = new Map<number, string[]>();
+    for (const [i, j] of all.slice(from, to + 1)) {
+      const line = doc!.structure.systems[i];
+      const found = line.page === page && find(line, line.bars[j], 0);
+      if (found) lines.set(i, [...(lines.get(i) ?? []), found[0]]);
+    }
+    return [...lines].map(([line, bars]) => ({
+      line,
+      bars,
+      text: line === all[from][0] ? endingName(numbers) : null,
+      hook: hook && line === all[to][0],
+    }));
+  });
+}
+
+/// The lines on a page with several staves: the staves, from where each
+/// starts, and the measures on them, by their ids. Their
+/// places are made to line up.
+function systemsOn(page: number, find: FindMeasure): PlacedSystem[] {
+  return doc!.structure.systems
+    .filter((line) => line.page === page && line.staves.length > 1)
+    .map((line) => {
+      const placed = line.bars.map((bar) => line.staves.map((_, k) => find(line, bar, k)));
+      const start = alignStaves(placed.map((staves) => staves.map((found) => found?.[1] ?? null)));
+      return {
+        staves: line.staves.map(([y0, y1]) => ({ x0: start ?? line.bars[0]?.x0 ?? 0, y0, y1 })),
+        bars: placed.map((staves) => staves.map((found) => found?.[0] ?? null)),
+      };
+    });
+}
+
 let scoreTimer = 0;
 /// Draws the score over the scan, if it shows, or what has changed in it:
 /// once, after all the changes being made.
@@ -861,18 +914,29 @@ function renderScore() {
     }
     // It is on the first page with music.
     const first = Math.min(...doc.structure.systems.map((s) => s.page));
+    const boxesOn = (page: number) =>
+      new Map(
+        doc!.session.parts.flatMap((part, p) =>
+          part.measures.flatMap((m, i): [string, PlacedBox][] =>
+            m.location?.page === page ? [[`${p}/${i}`, placeOfMeasure(part.measures, i)]] : [],
+          ),
+        ),
+      );
+    const all = doc.pages.map((_, i) => boxesOn(i));
     const placed = doc.pages.map(({ width, height }, i) => ({
       element: pageElement(i),
       width,
       height,
       heading: (i === first && doc!.session.heading?.lines) || [],
+      systems: systemsOn(i, measuresIn(all[i])),
+      endings: endingsOn(i, measuresIn(all[i])),
       bars: doc!.session.parts.flatMap((part, p) =>
         part.measures.flatMap((m, measure) =>
           m.location?.page === i
             ? [
                 {
                   id: `${p}/${measure}`,
-                  box: placeOfMeasure(part.measures, measure),
+                  box: all[i].get(`${p}/${measure}`)!,
                   next: nextOnLine(part.measures, measure) ? `${p}/${measure + 1}` : null,
                   music: () => invoke<PlacedSnippet>("placed_musicxml", { part: p, measure }),
                 },
@@ -936,12 +1000,12 @@ function updateLegend() {
   const kinds: [string, string][] = [
     ["flagged", "To check"],
     ["reviewed", "Checked"],
-    ["current", "Selected"],
+    ["current", step === "bars" && selected !== "bar" ? "The bar shown" : "Selected"],
     ["linked", "Plays the same as the selected bar"],
     ["lookalike", "Looks similar to it"],
     ["differs", "Unlike the other parts"],
-    ["whole-line", "Its line, all staves"],
-    ["own-staff", "Its staff"],
+    ["whole-line", selected === "line" ? "Selected line" : "Its line, all staves"],
+    ["own-staff", selected === "staff" ? "Selected staff" : "Its staff"],
   ];
   $("legend").replaceChildren(
     ...kinds
@@ -1272,6 +1336,7 @@ function renderBarBoxes() {
     const pad = margin(system);
     renderLineHandles(i);
     renderBracket(i);
+    renderLineTab(i);
     renderOwnBarlines(i);
     system.bars.forEach((bar, j) => {
       const b = lineBounds(i, bar);
@@ -1351,6 +1416,16 @@ function renderBracket(line: number) {
   overLine(bracket, line, system.staves[0][0], system.staves[system.staves.length - 1][1]);
 }
 
+/// The place to click for the whole line, left of it.
+function renderLineTab(line: number) {
+  const system = bars.systems[line];
+  if (system.bars.length === 0) return;
+  const tab = el("button", { className: "line-tab", title: "Select the whole line", ariaLabel: "Select the whole line", tabIndex: -1 });
+  tab.addEventListener("click", () => selectLine(line));
+  const over = el("div", { className: "line-side" }, tab);
+  overLine(over, line, system.staves[0][0], system.staves[system.staves.length - 1][1]);
+}
+
 /// Where a staff has the barline closing bar `j` of a line, or the one
 /// opening it.
 function barlineOn(system: SystemBars, j: number, edge: "start" | "end", staff: number): number {
@@ -1401,11 +1476,9 @@ function markLine() {
       // As far as halfway to the next staff.
       const gaps = [system.staves[k - 1] && y0 - system.staves[k - 1][1], system.staves[k + 1] && system.staves[k + 1][0] - y1];
       const pad = Math.max(0, Math.min(margin(system), ...gaps.filter((g) => g !== undefined).map((g) => g / 2 - 1)));
-      const strip = el(
-        "div",
-        { className: `line-mark staff-mark${k === currentStaff ? " own-staff" : ""}` },
-        el("span", { className: "staff-name" }, `Staff ${k + 1}`, el("b", {}, keySign(keys[parts[k]] ?? 0))),
-      );
+      const name = el("span", { className: "staff-name", title: "Select this staff" }, `Staff ${k + 1}`, el("b", {}, keySign(keys[parts[k]] ?? 0)));
+      name.addEventListener("click", () => selectStaff(k));
+      const strip = el("div", { className: `line-mark staff-mark${k === currentStaff ? " own-staff" : ""}` }, name);
       overLine(strip, line, y0 - pad, y1 + pad);
     });
   }
@@ -1602,6 +1675,7 @@ function dragBarline(key: BarKey, edge: "start" | "end", e: MouseEvent, staff?: 
     bar.flags = [];
     if (next) next.flags = [];
     currentBar = key;
+    selected = "bar";
     changed();
   };
   document.addEventListener("mousemove", move);
@@ -1609,6 +1683,7 @@ function dragBarline(key: BarKey, edge: "start" | "end", e: MouseEvent, staff?: 
 }
 
 function updateBarBoxes() {
+  $("pages").dataset.selected = currentBar ? selected : "";
   document.querySelectorAll<HTMLElement>(".bar-box").forEach((box) => {
     const [i, j] = box.dataset.key!.split("/").map(Number);
     box.classList.toggle("flagged", barAt(bars, [i, j]).flags.length > 0);
@@ -1672,6 +1747,7 @@ function moveGuide(key: BarKey, e: MouseEvent) {
 
 function selectBar(key: BarKey | null) {
   currentBar = key;
+  selected = "bar";
   if (key) currentStaff = Math.min(currentStaff, bars.systems[key[0]].staves.length - 1);
   splitting = false;
   $("pages").querySelector(".split-guide")?.remove();
@@ -1682,6 +1758,14 @@ function selectBar(key: BarKey | null) {
     const box = document.querySelector<HTMLElement>(`.bar-box[data-key="${key[0]}/${key[1]}"]`);
     box?.scrollIntoView({ block: "center", behavior: "smooth" });
   }
+}
+
+/// Selects a whole line, at the bar selected on it, if any.
+function selectLine(line: number) {
+  selectBar(currentBar?.[0] === line ? currentBar : [line, 0]);
+  selected = "line";
+  updateBarBoxes();
+  showBar(currentBar);
 }
 
 /// After a change to the bars: redraw them and the current one.
@@ -1863,7 +1947,13 @@ function showBar(key: BarKey | null) {
   showEnding(key);
 
   $("remove-line").hidden = bars.systems.length < 2;
-  $("remove-line").textContent = staves > 1 ? `Remove the whole line (${staves} staves)` : "Remove this line";
+  const removes = (what: typeof selected) => (selected === what ? [" ", el("kbd", {}, "⌫")] : []);
+  $("remove-line").replaceChildren(
+    staves > 1 ? `Remove the whole line (${staves} staves)` : "Remove this line",
+    ...removes("line"),
+  );
+  $("bar-remove").hidden = system.bars.length < 2 && bars.systems.length < 2;
+  $("bar-remove").replaceChildren("Remove this bar", ...removes("bar"));
   ($("bar-join-prev") as HTMLButtonElement).disabled = j === 0;
   ($("bar-join-next") as HTMLButtonElement).disabled = j + 1 >= system.bars.length;
   $("bar-split").classList.toggle("on", splitting);
@@ -1894,8 +1984,8 @@ function showStaves(line: number) {
         row.append(select);
       }
       if (own.length === 1) return [row];
-      const remove = el("button", { className: "staff-remove", title: "Remove this staff", ariaLabel: `Remove staff ${staff + 1}` }, "×");
-      remove.addEventListener("click", () => regroup(`Staff ${staff + 1} removed.`, () => (dropStaff(bars, line, staff), line)));
+      const remove = el("button", { className: "staff-remove", title: `Remove this staff${staff === currentStaff && selected === "staff" ? " (⌫)" : ""}`, ariaLabel: `Remove staff ${staff + 1}` }, "×");
+      remove.addEventListener("click", () => removeStaff(line, staff));
       row.append(remove);
       if (staff === 0) return [row];
       const title = "The staves from here down are a line of their own, played after those above";
@@ -1926,6 +2016,8 @@ function showStaves(line: number) {
 function selectStaff(staff: number) {
   if (!currentBar || !bars.systems[currentBar[0]].staves[staff]) return;
   currentStaff = staff;
+  // The only one is the line.
+  selected = bars.systems[currentBar[0]].staves.length > 1 ? "staff" : "line";
   updateBarBoxes();
   showBar(currentBar);
 }
@@ -1934,15 +2026,16 @@ function selectStaff(staff: number) {
 /// index `f` returns, if any. It can be undone.
 function regroup(message: string, f: () => number | null) {
   const before = structuredClone(bars);
-  const [at, staff] = [currentBar, currentStaff];
+  const [at, staff, what] = [currentBar, currentStaff, selected];
   const line = f();
   currentBar = line === null ? null : [line, Math.min(at?.[1] ?? 0, bars.systems[line].bars.length - 1)];
   currentStaff = line === null ? 0 : Math.min(staff, bars.systems[line].staves.length - 1);
+  if (selected === "staff" && line !== null && bars.systems[line].staves.length < 2) selected = "line";
   splitting = false;
   changed();
   toastUndo(message, () => {
     bars = before;
-    [currentBar, currentStaff] = [at, staff];
+    [currentBar, currentStaff, selected] = [at, staff, what];
     changed();
   });
 }
@@ -1967,7 +2060,7 @@ function showLines() {
         ),
         el("span", { className: "hint" }, first === last ? `bar ${first}` : `bars ${first}–${last}`),
       );
-      item.addEventListener("click", () => selectBar([i, 0]));
+      item.addEventListener("click", () => selectLine(i));
       const remove = el("button", { className: "line-remove", title: "Remove this line", ariaLabel: "Remove this line" }, "×");
       remove.addEventListener("click", () => removeLine(i));
       return bars.systems.length > 1 ? el("li", {}, item, remove) : el("li", {}, item);
@@ -1998,6 +2091,7 @@ function nextBar(direction: 1 | -1): BarKey | null {
 function joinBars(key: BarKey | null) {
   if (key && join(bars, key)) {
     currentBar = key;
+    selected = "bar";
     barAt(bars, key).flags = [];
     changed();
   }
@@ -2296,8 +2390,34 @@ function drawLine(e: MouseEvent) {
 }
 
 function removeLine(line: number) {
-  if (bars.systems.length < 2) return;
+  if (bars.systems.length < 2) {
+    toast("The only line can't be removed.");
+    return;
+  }
   regroup("Line removed.", () => (dropLine(bars, line), null));
+}
+
+function removeStaff(line: number, staff: number) {
+  if (bars.systems[line].staves.length < 2) removeLine(line);
+  else regroup(`Staff ${staff + 1} removed.`, () => (dropStaff(bars, line, staff), line));
+}
+
+/// Takes a bar out, and its line with its last one.
+function removeBar([line, j]: BarKey) {
+  const system = bars.systems[line];
+  if (system.bars.length < 2) {
+    removeLine(line);
+    return;
+  }
+  const { width } = doc!.pages[system.page];
+  regroup(`Bar ${numberBars(bars)[line][j]} removed.`, () => (dropBar(bars, [line, j], width), line));
+}
+
+function removeSelected() {
+  if (!currentBar) return;
+  if (selected === "line") removeLine(currentBar[0]);
+  else if (selected === "staff") removeStaff(currentBar[0], currentStaff);
+  else removeBar(currentBar);
 }
 
 function barKey(e: KeyboardEvent): boolean {
@@ -2324,6 +2444,9 @@ function barKey(e: KeyboardEvent): boolean {
     splitting = !splitting;
     updateBarBoxes();
     showBar(currentBar);
+  } else if ((e.key === "Backspace" || e.key === "Delete") && currentBar) {
+    // One at a time, however long it's held.
+    if (!e.repeat) removeSelected();
   } else if (action === "join") {
     joinBars(currentBar);
   } else {
@@ -3632,6 +3755,7 @@ $("bar-split").addEventListener("click", () => {
 });
 $("bar-join-next").addEventListener("click", () => joinBars(currentBar));
 $("add-line").addEventListener("click", () => setDrawing(!drawing));
+$("bar-remove").addEventListener("click", () => currentBar && removeBar(currentBar));
 $("remove-line").addEventListener("click", () => currentBar && removeLine(currentBar[0]));
 $("add-staff").addEventListener("click", () => {
   if (currentBar) setDrawing(!(drawing && drawingOnto !== null), currentBar[0]);

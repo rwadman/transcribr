@@ -66,7 +66,11 @@ R switches between them. Each bar is drawn by itself, by Verovio, exactly as
 wide and high as on the scan, so barlines and staff lines coincide, and the
 notes nearly do: within the bar they are spaced as Verovio does it. Changes
 show at once. The title, the names of who made it and the part's name are drawn
-too, as they were read and where they are printed.
+too, as they were read and where they are printed. The staves of a line are
+connected by a bracket and by their barlines, and are made to line up, with each
+barline where most of them have it on the scan (the bars step shows it where it
+is on each). A slur, tie or hairpin over several bars is one, as far as the line
+goes. So is the bracket of a first or second ending, over the top staff.
 
 A bar's chord symbols, dynamics, hairpins, slurs, tempo and rehearsal marks and
 other text are under its readings when checking the notes, drawn at their
@@ -101,8 +105,10 @@ outlined, and the staff clicked on it shaded (↑ and ↓ go to the others), eac
 staff with the key it is in. Any line can be removed. "Staves on this line"
 removes one staff, adds one that was missed, and separates the staves from
 one down into a line of their own; "Group with line above" or "below" makes
-two lines one, with the bars of one of them. Removing, separating and grouping
-can be undone until the next change. On a page that
+two lines one, with the bars of one of them. Backspace removes what is
+selected and stands out: the bar clicked on, with its notes; a staff, by its
+name on the page or ↑ and ↓; or the whole line, by the strip to the left of
+it. Removing, separating and grouping can be undone until the next change. On a page that
 is tilted or written by hand, a staff's barlines can be beside the others': the
 handles on the selected staff move one there alone, the line's own handles move
 it on all staves. Near the line's, it is that one again. Lines grouped keep

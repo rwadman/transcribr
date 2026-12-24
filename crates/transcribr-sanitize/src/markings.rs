@@ -666,6 +666,22 @@ impl Session {
         out
     }
 
+    /// Whether a hairpin goes on into `measure` from the one before, and
+    /// whether one goes on from it into the next: where they are cut in
+    /// [`Session::markings_alone`].
+    pub fn hairpins_across(&self, part: usize, measure: usize) -> (bool, bool) {
+        let lines = self.parts.get(part).map(SessionPart::lines);
+        let lines = lines.unwrap_or_default();
+        let over = |next: usize| {
+            lines.iter().any(|l| {
+                matches!(l.kind, LineKind::Hairpin { .. })
+                    && l.start.measure < next
+                    && l.stop.at() > (next, Rational::ZERO)
+            })
+        };
+        (over(measure), over(measure + 1))
+    }
+
     /// The voices with a slur into `measure` from an earlier one, and those
     /// with one on to a later one.
     pub fn slurs_across(&self, part: usize, measure: usize) -> (Vec<usize>, Vec<usize>) {
@@ -1062,6 +1078,8 @@ mod tests {
         assert_eq!(shown(0), pairs(&[("1/2", "<"), ("1", "|")]));
         assert_eq!(shown(1), pairs(&[("0", "<"), ("1", "|")]));
         assert_eq!(shown(2), pairs(&[("0", "<"), ("1/4", "|")]));
+        let across: Vec<_> = (0..3).map(|m| s.hairpins_across(0, m)).collect();
+        assert_eq!(across, [(false, true), (true, true), (true, false)]);
     }
 
     #[test]
