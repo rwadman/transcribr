@@ -176,6 +176,22 @@ turns what it reads into chord symbols, rehearsal marks, tempo marks and
 words, using the same rules as the vector PDF reader (`transcribr-omr`'s
 `text.rs`).
 
+What has no music signs in it is read better by the pretrained PaddleOCR
+model that also reads titles and names: words, rehearsal marks, and the
+number in the gap of a tuplet's bracket ("4:7", "11"), which the detector
+only knows as single digits. That one can't read ♭ or ♩, so chord symbols and
+tempo marks stay with the model here, and so does everything where the other
+isn't sure. Lines of held-out titles read exactly, but for spaces (clean /
+degraded, %, 40 to 300 lines each; the ratios are of scores made up for it):
+
+| | the model here | PaddleOCR |
+|---|---|---|
+| chord symbols | 97 / 97 | 66 / 67 |
+| text with ♭ or ♩ | 87 / 80 | 0 / 0 |
+| rehearsal marks | 91 / 92 | 96 / 98 |
+| other words | 85 / 81 | 98 / 97 |
+| tuplet ratios | 51 / 51 | 100 / 100 |
+
 `cargo xtask dataset` writes what each text box says, taken from the vector
 PDF's glyphs (`texts` in the jsonl), with music-font accidentals, chord
 signs and metronome notes as ♭, ♯, △, ø, ♩ and so on. Training cuts the

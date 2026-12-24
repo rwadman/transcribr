@@ -429,6 +429,39 @@ pub fn with_barlines(
     grouped
 }
 
+/// The class of a tuplet's number read as text, in the gap
+/// of its bracket: one of [`bracket_gaps`]. The detector itself only knows
+/// single digits.
+pub const TUPLET_TEXT: &str = "tupletText";
+
+/// The gaps in the middle of the tuplet brackets among `found`, where their
+/// numbers are: for each, where it begins and ends and how high it can be
+/// (the ends of a bracket point up or down, and the box of each side has
+/// its line at the other edge). `sp` is the staff space.
+pub fn bracket_gaps(found: &[Found], sp: f64) -> Vec<(f64, f64, [f64; 2])> {
+    let sides: Vec<&Found> = found
+        .iter()
+        .filter(|f| f.class == "tuplet" && f.score >= TUPLET_SURE && f.x1 - f.x0 > 0.5 * sp)
+        .collect();
+    let mut gaps = Vec::new();
+    for left in &sides {
+        let right = sides
+            .iter()
+            .filter(|r| {
+                let gap = r.x0 - left.x1;
+                gap > 0.6 * sp && gap < 5.0 * sp && (r.y() - left.y()).abs() < 1.5 * sp
+            })
+            // The two sides are as long.
+            .filter(|r| ((r.x1 - r.x0) - (left.x1 - left.x0)).abs() < 1.5 * sp)
+            .min_by(|a, b| a.x0.total_cmp(&b.x0));
+        if let Some(right) = right {
+            let edges = [(left.y0 + right.y0) / 2.0, (left.y1 + right.y1) / 2.0];
+            gaps.push((left.x1, right.x0, edges));
+        }
+    }
+    gaps
+}
+
 /// How sure the detector must be of a tuplet number: they are rare, and
 /// one that isn't there spoils its whole measure.
 const TUPLET_SURE: f32 = 0.5;
@@ -437,16 +470,43 @@ const TUPLET_SURE: f32 = 0.5;
 /// left to right, with their brackets.
 pub fn tuplet_numbers(staff: &Staff, found: &[&Found], x0: u32, x1: u32) -> Vec<TupletNumber> {
     let sp = staff.staff_space;
-    let mut sure: Vec<(&Found, u8)> = found
-        .iter()
-        .filter(|f| f.score >= TUPLET_SURE && f.x() >= x0 as f64 && f.x() <= x1 as f64)
-        .filter_map(|f| Some((*f, f.class.strip_prefix("tuplet")?.parse().ok()?)))
-        .collect();
-    sure.sort_by(|a, b| b.0.score.total_cmp(&a.0.score));
+    let here = || {
+        found
+            .iter()
+            .filter(|f| f.score >= TUPLET_SURE && f.x() >= x0 as f64 && f.x() <= x1 as f64)
+    };
+    let read = here().filter_map(|f| {
+        let text = f.text.as_deref().filter(|_| f.class == TUPLET_TEXT)?;
+        let (n, normal) = crate::text::tuplet_ratio(text)?;
+        Some((*f, n, normal))
+    });
+    let digits =
+        here().filter_map(|f| Some((*f, f.class.strip_prefix("tuplet")?.parse().ok()?, None)));
+    let mut sure: Vec<(&Found, u8, Option<u8>)> = read.chain(digits).collect();
+    // Two numbers read together say more than either digit of them; a
+    // single digit the detector knows better.
+    let rank = |n: u8, normal: Option<u8>| match (normal, n) {
+        (Some(_), _) | (None, 10..) => 0,
+        _ => 1,
+    };
+    sure.sort_by(|a, b| {
+        let digit = |f: &Found| f.class != TUPLET_TEXT;
+        (rank(a.1, a.2).cmp(&rank(b.1, b.2)))
+            .then(digit(b.0).cmp(&digit(a.0)))
+            .then(b.0.score.total_cmp(&a.0.score))
+    });
     // One number in one place: the surest.
     let mut marks: Vec<TupletNumber> = Vec::new();
-    for (f, n) in sure {
-        let taken = |m: &TupletNumber| (m.x - f.x()).abs() < sp && (m.y - f.y()).abs() < sp;
+    for (f, n, normal) in sure {
+        // (The digits of a ratio are inside it, further from its middle.)
+        let taken = |m: &TupletNumber| {
+            let reach = if m.normal.is_some() || m.n >= 10 {
+                2.0
+            } else {
+                1.0
+            };
+            (m.x - f.x()).abs() < reach * sp && (m.y - f.y()).abs() < sp
+        };
         if marks.iter().any(taken) {
             continue;
         }
@@ -464,6 +524,7 @@ pub fn tuplet_numbers(staff: &Staff, found: &[&Found], x0: u32, x1: u32) -> Vec<
             }
         }
         marks.push(TupletNumber {
+            normal,
             left,
             right,
             ..TupletNumber::lone(f.x(), f.y(), n)
@@ -853,6 +914,50 @@ mod tests {
         let marks = tuplet_numbers(&staff, &refs, 0, 400);
         assert_eq!(marks.len(), 1);
         assert_eq!((marks[0].left, marks[0].right), (Some(104.0), Some(296.0)));
+    }
+
+    #[test]
+    fn a_ratio_read_in_a_bracket_is_one_number() {
+        let staff = staff();
+        let mut all = vec![
+            found("tuplet", 148.0, 82.0, 80.0, 8.0),
+            found("tuplet", 252.0, 82.0, 80.0, 8.0),
+            // The next one's, and a line too far away.
+            found("tuplet", 352.0, 82.0, 80.0, 8.0),
+            found("tuplet", 252.0, 182.0, 80.0, 8.0),
+        ];
+        let gaps = bracket_gaps(&all, 11.0);
+        assert_eq!(
+            gaps,
+            [(188.0, 212.0, [78.0, 86.0]), (292.0, 312.0, [78.0, 86.0])]
+        );
+        let mut text = found(TUPLET_TEXT, 200.0, 80.0, 22.0, 12.0);
+        text.text = Some("4:7".into());
+        all.push(text);
+        all.push(found("tuplet4", 192.0, 80.0, 6.0, 12.0));
+        all.push(found("tuplet7", 208.0, 80.0, 6.0, 12.0));
+        let refs: Vec<&Found> = all.iter().collect();
+        let marks = tuplet_numbers(&staff, &refs, 0, 400);
+        assert_eq!(marks.len(), 1);
+        assert_eq!((marks[0].n, marks[0].normal), (4, Some(7)));
+        assert_eq!((marks[0].left, marks[0].right), (Some(108.0), Some(292.0)));
+    }
+
+    #[test]
+    fn the_detector_s_own_digit_goes_before_the_reader_s() {
+        let staff = staff();
+        let mut text = found(TUPLET_TEXT, 200.0, 80.0, 8.0, 12.0);
+        text.text = Some("5".into());
+        let read = [text, found("tuplet3", 200.0, 80.0, 8.0, 12.0)];
+        let numbers = |all: &[Found]| -> Vec<u8> {
+            let refs: Vec<&Found> = all.iter().collect();
+            tuplet_numbers(&staff, &refs, 0, 400)
+                .iter()
+                .map(|m| m.n)
+                .collect()
+        };
+        assert_eq!(numbers(&read), [3]);
+        assert_eq!(numbers(&read[..1]), [5]);
     }
 
     /// The marks read among `more`, at black heads at 100 and 200 on the

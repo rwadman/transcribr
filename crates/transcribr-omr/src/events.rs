@@ -49,6 +49,9 @@ pub struct TupletNumber {
     pub x: f64,
     pub y: f64,
     pub n: u8,
+    /// In the time of how many, where that is printed too ("4:7") and read
+    /// along with `n`.
+    pub normal: Option<u8>,
     pub left: Option<f64>,
     pub right: Option<f64>,
 }
@@ -60,6 +63,7 @@ impl TupletNumber {
             x,
             y,
             n,
+            normal: None,
             left: None,
             right: None,
         }
@@ -384,11 +388,16 @@ fn ratios(tuplet_marks: &[TupletNumber], sp: f64) -> Vec<(TupletNumber, u8)> {
     let mut i = 0;
     while let Some(&first) = tuplet_marks.get(i) {
         i += 1;
+        if let Some(normal) = first.normal {
+            all.push((first, normal));
+            continue;
+        }
         let second = tuplet_marks.get(i).filter(|second| {
             (second.x - first.x).abs() <= 2.0 * sp
                 && (second.y - first.y).abs() < 0.6 * sp
                 && second.n != first.n
                 && second.n > 1
+                && second.normal.is_none()
         });
         if let Some(second) = second {
             i += 1;

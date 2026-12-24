@@ -1,6 +1,7 @@
 //! Ordinary text on a scan (titles, names, credits), found and read with
-//! PaddleOCR's PP-OCRv5 models: [`crate::TextReader`] is made for chord
-//! symbols and short marks, and is no good at names in unusual lettering.
+//! PaddleOCR's PP-OCRv5 models; words, rehearsal marks and tuplet numbers
+//! that the detector found are read with them too. They don't know music's
+//! signs: chord symbols and tempo marks are for [`crate::TextReader`].
 //!
 //! The finder says for every pixel whether it is in a line of text; the
 //! reader reads one line at a time, as Latin letters.
@@ -92,6 +93,27 @@ impl Ocr {
         }
         lines.sort_by(|a, b| a.y0.total_cmp(&b.y0));
         Ok(lines)
+    }
+
+    /// What the line in the box `x0, y0, x1, y1` of `image` says, and how
+    /// sure the reader is of it. The box is right around the ink.
+    pub fn read_box(
+        &mut self,
+        image: &GrayImage,
+        (x0, y0, x1, y1): (f32, f32, f32, f32),
+    ) -> Result<(String, f32), Error> {
+        let (side, pad) = (0.15 * (y1 - y0), 0.1 * (y1 - y0));
+        let (w, h) = (image.width() as f32, image.height() as f32);
+        let around = (
+            (x0 - side).max(0.0),
+            (y0 - pad).max(0.0),
+            (x1 + side).min(w),
+            (y1 + pad).min(h),
+        );
+        if around.2 - around.0 < 2.0 || around.3 - around.1 < 2.0 {
+            return Ok((String::new(), 0.0));
+        }
+        self.read_line(image, around)
     }
 
     fn find(&mut self, image: &GrayImage) -> Result<Vec<(f32, f32, f32, f32)>, Error> {
