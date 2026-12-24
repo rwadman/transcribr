@@ -601,6 +601,7 @@ mod tests {
             heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![RawStaff { measures }],
+                parts: Vec::new(),
             }],
         }]
     }

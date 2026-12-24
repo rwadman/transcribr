@@ -12,6 +12,7 @@ pub mod learned;
 mod markings;
 mod multirest;
 mod notes;
+pub mod parts;
 mod rests;
 mod signatures;
 mod staff;
@@ -29,6 +30,7 @@ pub use layout::{
 pub use markings::{Dynamic, Hairpin};
 pub use multirest::MultiRest;
 pub use notes::{detect_heads, Head, HeadKind, Stem};
+pub use parts::StaffLook;
 pub use rests::{detect_rests, Rest, RestKind};
 pub use signatures::{
     read_header, shapes_in, time_halves, with_attachments, HeaderReading, Sample, Shape,

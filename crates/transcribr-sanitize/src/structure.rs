@@ -14,8 +14,8 @@ use transcribr_ir::Key;
 
 use crate::session::{Bounds, Flag};
 use crate::{
-    consensus_time, past, time_by_rhythm, RawChord, RawClef, RawEvent, RawMarking, RawMeasure,
-    RawPage, RawStaff, RawStructure, RawSystem,
+    consensus_time, known_parts, past, time_by_rhythm, RawChord, RawClef, RawEvent, RawMarking,
+    RawMeasure, RawPage, RawStaff, RawStructure, RawSystem,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -38,6 +38,9 @@ pub struct SystemBars {
     pub added: bool,
     /// Each staff's top and bottom line in pixels, top staff first.
     pub staves: Vec<(u32, u32)>,
+    /// The part each staff belongs to, as in [`RawSystem::parts`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<usize>,
     /// Its bars, left to right.
     pub bars: Vec<Bar>,
 }
@@ -52,10 +55,10 @@ pub struct Bar {
     /// The time signature, where it changes (always on the first bar of
     /// the piece).
     pub time: Option<(u8, u8)>,
-    /// Each staff's key signature where it changes (always on the first
+    /// Each part's key signature where it changes (always on the first
     /// bar of the piece), in sharps (positive) or flats (negative).
     pub keys: Vec<Option<i8>>,
-    /// Each staff's clef where it changes; on the first bar of the piece,
+    /// Each part's clef where it changes; on the first bar of the piece,
     /// the clef it starts in (`None` there: none was read). Empty in bars
     /// saved before clefs could be set: those keep the clefs read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -114,7 +117,7 @@ impl Structure {
     /// measures has no place on the page.
     pub fn of(pages: &[RawPage]) -> Structure {
         let all: Vec<&RawSystem> = pages.iter().flat_map(|p| &p.systems).collect();
-        let parts = all.iter().map(|s| s.staves.len()).max().unwrap_or(0);
+        let parts = all.iter().map(|s| s.part_count()).max().unwrap_or(0);
         // As in the session: each part starts in the first key read for
         // it anywhere, and the piece, if no time is read first, in the one
         // its rhythm tells, else 4/4.
@@ -122,7 +125,7 @@ impl Structure {
         let mut keys: Vec<Option<i8>> = (0..parts)
             .map(|part| {
                 all.iter()
-                    .filter_map(|s| s.staves.get(part))
+                    .filter_map(|s| s.staff_of(part))
                     .flat_map(|s| &s.measures)
                     .filter_map(|m| m.key)
                     .find(|&k| Key::new(k).is_ok())
@@ -132,7 +135,7 @@ impl Structure {
         let mut clefs: Vec<Option<RawClef>> = (0..parts)
             .map(|part| {
                 all.iter()
-                    .filter_map(|s| s.staves.get(part))
+                    .filter_map(|s| s.staff_of(part))
                     .flat_map(|s| &s.measures)
                     .find_map(|m| m.clef)
             })
@@ -178,7 +181,7 @@ impl Structure {
                 let mut bars = Vec::with_capacity(positions);
                 for (position, column) in columns.iter().enumerate() {
                     let raws: Vec<Option<&RawMeasure>> = (0..parts)
-                        .map(|k| system.staves.get(k).and_then(|s| s.measures.get(position)))
+                        .map(|k| system.staff_of(k).and_then(|s| s.measures.get(position)))
                         .collect();
                     let mut flags = Vec::new();
                     let mut flag = |f: Flag| {
@@ -243,9 +246,9 @@ impl Structure {
                         .filter(|&c| c >= 2)
                         .max();
                     let shared = count.is_some()
-                        && raws
-                            .iter()
-                            .all(|r| r.is_some_and(|r| r.multi_rest == count));
+                        && raws.iter().enumerate().all(|(k, r)| {
+                            system.leaves_out(k) || r.is_some_and(|r| r.multi_rest == count)
+                        });
                     if present.iter().any(|r| r.count_uncertain)
                         || (present.iter().any(|r| r.multi_rest.is_some()) && !shared)
                     {
@@ -273,6 +276,7 @@ impl Structure {
                     system: index,
                     added: false,
                     staves,
+                    parts: system.parts.clone(),
                     bars,
                 });
             }
@@ -294,10 +298,10 @@ impl Structure {
     /// [`Structure::apply`], with the music of changed bars as in `reread`
     /// where they have been read again and anything was found.
     pub fn apply_with(&self, pages: &[RawPage], reread: &[Reread]) -> Vec<RawPage> {
-        // Each staff's key so far: every system starts by stating it, as
+        // Each part's key so far: every system starts by stating it, as
         // on the page.
         let mut keys: Vec<Option<i8>> = Vec::new();
-        // Each staff's clef so far.
+        // Each part's clef so far.
         let mut clefs: Vec<Option<RawClef>> = Vec::new();
         // Each page's systems, with the recognized system each was.
         let mut placed: Vec<Vec<(Option<usize>, RawSystem)>> = vec![Vec::new(); pages.len()];
@@ -450,6 +454,8 @@ impl Structure {
         let end = self.in_force(line + 1);
 
         let mut read = read.clone();
+        read.parts = drawn.parts.clone();
+        let placed: Vec<usize> = (0..read.staves.len()).map(|k| read.part_of(k)).collect();
         let unread = |m: Option<&RawMeasure>| m.is_none_or(|m| m.time.is_none());
         let no_time = read.staves.iter().all(|s| unread(s.measures.first()));
         for (k, staff) in read.staves.iter_mut().enumerate() {
@@ -458,8 +464,8 @@ impl Structure {
                     m.time = start.time.map(|(b, t)| (b as u32, t as u32));
                 }
                 m.key = m.key.filter(|&key| Key::new(key).is_ok());
-                m.key = m.key.or(start.key(k)).or(Some(0));
-                m.clef = m.clef.or(start.clef(k));
+                m.key = m.key.or(start.key(placed[k])).or(Some(0));
+                m.clef = m.clef.or(start.clef(placed[k]));
             }
         }
         let found = Structure::of(&[RawPage {
@@ -471,6 +477,12 @@ impl Structure {
         };
         found.page = page;
         found.added = true;
+        // Nothing is read for the parts that have no staff there.
+        let bar = &mut found.bars[0];
+        for k in (0..bar.keys.len()).filter(|k| !placed.contains(k)) {
+            bar.keys[k] = start.key(k);
+            bar.clefs[k] = start.clef(k);
+        }
         if !first {
             let bar = &mut found.bars[0];
             bar.time = bar.time.filter(|&t| t != start.time.unwrap_or((4, 4)));
@@ -517,6 +529,53 @@ impl Structure {
         now
     }
 
+    /// Leaves out the parts that no staff belongs to, here or in the
+    /// systems of `pages` that aren't here, and numbers the rest anew. The
+    /// systems recognized get the parts these bars say. Returns the numbers
+    /// the parts left had.
+    pub fn drop_unused_parts(&mut self, pages: &mut [RawPage]) -> Vec<usize> {
+        for line in self.systems.iter().filter(|s| !s.added) {
+            let page = pages.get_mut(line.page);
+            if let Some(system) = page.and_then(|p| p.systems.get_mut(line.system)) {
+                system.parts.clone_from(&line.parts);
+            }
+        }
+        let lines = self.systems.iter();
+        let mut used: Vec<usize> = lines
+            .flat_map(|s| (0..s.staves.len()).map(|k| s.part_of(k)))
+            .collect();
+        for system in pages.iter().flat_map(|p| &p.systems) {
+            used.extend((0..system.staves.len()).map(|k| system.part_of(k)));
+        }
+        used.sort_unstable();
+        used.dedup();
+        let mut bars = self.systems.iter().flat_map(|s| &s.bars);
+        let fit = bars.all(|b| b.keys.len().max(b.clefs.len()) <= used.len());
+        if fit && used.iter().copied().eq(0..used.len()) {
+            return used;
+        }
+        let now = |part: usize| used.binary_search(&part).unwrap_or(part);
+        for system in pages.iter_mut().flat_map(|p| &mut p.systems) {
+            system.parts = (0..system.staves.len())
+                .map(|k| now(system.part_of(k)))
+                .collect();
+        }
+        for line in &mut self.systems {
+            line.parts = (0..line.staves.len())
+                .map(|k| now(line.part_of(k)))
+                .collect();
+            for bar in &mut line.bars {
+                let keys = used.iter().map(|&p| bar.keys.get(p).copied().flatten());
+                bar.keys = keys.collect();
+                if !bar.clefs.is_empty() {
+                    let clefs = used.iter().map(|&p| bar.clefs.get(p).copied().flatten());
+                    bar.clefs = clefs.collect();
+                }
+            }
+        }
+        used
+    }
+
     /// How many bars of music this stands for, counting each multi-bar
     /// rest in full.
     pub fn bar_count(&self) -> u32 {
@@ -528,7 +587,7 @@ impl Structure {
     }
 }
 
-/// The time and each staff's key and clef at some point of the piece.
+/// The time and each part's key and clef at some point of the piece.
 #[derive(Default)]
 struct InForce {
     time: Option<(u8, u8)>,
@@ -537,16 +596,21 @@ struct InForce {
 }
 
 impl InForce {
-    fn key(&self, staff: usize) -> Option<i8> {
-        self.keys.get(staff).copied().flatten()
+    fn key(&self, part: usize) -> Option<i8> {
+        self.keys.get(part).copied().flatten()
     }
 
-    fn clef(&self, staff: usize) -> Option<RawClef> {
-        self.clefs.get(staff).copied().flatten()
+    fn clef(&self, part: usize) -> Option<RawClef> {
+        self.clefs.get(part).copied().flatten()
     }
 }
 
 impl SystemBars {
+    /// The part of staff `staff`.
+    pub fn part_of(&self, staff: usize) -> usize {
+        known_parts(&self.parts, self.staves.len()).map_or(staff, |p| p[staff])
+    }
+
     /// Whether `bar` of staff `staff` isn't as recognized in `system`, so
     /// that its notes may not have been read, or not rightly: the line was
     /// drawn in or its staff's height corrected, no bar was recognized
@@ -576,8 +640,9 @@ impl SystemBars {
         }
     }
 
-    /// `system` with these bars, keeping `keys` and `clefs` (each staff's
-    /// key and clef so far) up to date.
+    /// `system` with these bars, keeping `keys` and `clefs` (each part's
+    /// key and clef so far) up to date. Its staves are the parts these bars
+    /// say they are.
     fn cut(
         &self,
         system: &RawSystem,
@@ -592,21 +657,29 @@ impl SystemBars {
         } else {
             system.staves.len()
         };
-        let staves = count.max(bars.iter().map(|b| b.keys.len()).max().unwrap_or(0));
-        keys.resize(keys.len().max(staves), None);
-        clefs.resize(clefs.len().max(staves), None);
+        // The part of each staff.
+        let placed: Vec<usize> = match known_parts(&self.parts, count) {
+            Some(parts) => parts.to_vec(),
+            None => (0..count).collect(),
+        };
+        let stated = bars.iter().map(|b| b.keys.len().max(b.clefs.len())).max();
+        let parts = placed.iter().map(|p| p + 1).max().max(stated).unwrap_or(0);
+        keys.resize(keys.len().max(parts), None);
+        clefs.resize(clefs.len().max(parts), None);
         // A line saved before clefs could be set keeps the clefs read.
         let as_read = self.bars.iter().all(|b| b.clefs.is_empty());
-        // Each bar's clef per staff: where it changes, and at the start
+        // Each bar's clef per part: where it changes, and at the start
         // of the line, as on the page.
         let bar_clefs: Vec<Vec<Option<RawClef>>> = bars
             .iter()
             .enumerate()
             .map(|(i, bar)| {
-                (0..staves)
+                (0..parts)
                     .map(|k| {
                         if as_read {
-                            let first = system.staves.get(k).and_then(|s| s.measures.first());
+                            let staff = placed.iter().position(|&p| p == k);
+                            let staff = staff.and_then(|s| system.staves.get(s));
+                            let first = staff.and_then(|s| s.measures.first());
                             let read = first.and_then(|m| m.clef).filter(|_| i == 0);
                             clefs[k] = read.or(clefs[k]);
                             return read;
@@ -622,12 +695,12 @@ impl SystemBars {
                     .collect()
             })
             .collect();
-        // Each bar's key per staff: where it changes, and at the start.
+        // Each bar's key per part: where it changes, and at the start.
         let bar_keys: Vec<Vec<Option<i8>>> = bars
             .iter()
             .enumerate()
             .map(|(i, bar)| {
-                (0..staves)
+                (0..parts)
                     .map(|k| {
                         let change = bar.keys.get(k).copied().flatten();
                         keys[k] = change.or(keys[k]);
@@ -680,8 +753,8 @@ impl SystemBars {
                             x1: bar.x1,
                             y1,
                         }),
-                        clef: bar_clefs[i][k],
-                        key: bar_keys[i][k],
+                        clef: bar_clefs[i][placed[k]],
+                        key: bar_keys[i][placed[k]],
                         time: bar.time.map(|(b, t)| (b as u32, t as u32)),
                         structure: bar.structure.clone(),
                         repeat: music[i]
@@ -821,7 +894,10 @@ impl SystemBars {
                 RawStaff { measures }
             })
             .collect();
-        RawSystem { staves }
+        RawSystem {
+            staves,
+            parts: self.parts.clone(),
+        }
     }
 }
 
@@ -880,6 +956,7 @@ mod tests {
             heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![RawStaff { measures }],
+                parts: Vec::new(),
             }],
         }]
     }
@@ -1179,6 +1256,7 @@ mod tests {
                 added: true,
                 staves: vec![(140, 180)],
                 bars: vec![bar(0, 119), bar(120, 199)],
+                parts: Vec::new(),
             },
         );
         assert_eq!(structure.bar_count(), 6);
@@ -1671,8 +1749,7 @@ mod tests {
                             system: 0,
                             added: true,
                             staves: vec![(500, 540)],
-                            bars,
-                        };
+                            bars, parts: Vec::new(), };
                         structure.systems.insert(target % systems + 1, line);
                     }
                     3 => bars[i].multi_rest = Some(n),
@@ -1689,5 +1766,127 @@ mod tests {
             xml(&score);
             prop_assert_eq!(score.measure_count() as u32, structure.bar_count());
         }
+    }
+
+    /// Two bars by a soloist (part 0), then two by two others (parts 1 and
+    /// 2) without the soloist, the second a repeat's end.
+    fn solo_then_two() -> Vec<RawPage> {
+        let mut pages = page(&[4, 4]);
+        let mut solo = pages[0].systems.remove(0);
+        solo.parts = vec![0];
+        let mut upper = solo.staves[0].clone();
+        for m in &mut upper.measures {
+            m.bounds = m.bounds.map(|b| Bounds {
+                y0: 140,
+                y1: 180,
+                ..b
+            });
+        }
+        upper.measures[1].structure.repeat_end = true;
+        let mut lower = upper.clone();
+        for m in &mut lower.measures {
+            m.bounds = m.bounds.map(|b| Bounds {
+                y0: 240,
+                y1: 280,
+                ..b
+            });
+        }
+        lower.measures[0].clef = Some(RawClef::Bass);
+        lower.measures[0].key = Some(-2);
+        let others = RawSystem {
+            staves: vec![upper, lower],
+            parts: vec![1, 2],
+        };
+        pages[0].systems = vec![solo, others];
+        pages
+    }
+
+    #[test]
+    fn parts_without_a_staff_rest_unflagged() {
+        let pages = solo_then_two();
+        let structure = Structure::of(&pages);
+        assert_eq!(structure.systems.len(), 2);
+        assert_eq!(structure.systems[1].parts, [1, 2]);
+        // Each part starts in the clef and key read once it plays.
+        let first = &structure.systems[0].bars[0];
+        assert_eq!(first.keys, [Some(0), Some(0), Some(-2)]);
+        assert_eq!(first.clefs[2], Some(RawClef::Bass));
+        assert_eq!(structure.systems[1].bars[0].keys, [None; 3]);
+
+        for session in [Session::from_pages(&pages), session(&structure, &pages)] {
+            assert_eq!(session.parts.len(), 3);
+            assert!(session.flagged().is_empty());
+            let plays = |p: usize| -> Vec<bool> {
+                let measures = session.parts[p].measures.iter();
+                measures.map(|m| !m.reading().voices.is_empty()).collect()
+            };
+            assert_eq!(plays(0), [true, true, false, false]);
+            assert_eq!(plays(1), [false, false, true, true]);
+            assert_eq!(plays(2), [false, false, true, true]);
+            // The resting part has the repeat too.
+            assert!(session.parts[0].measures[3].structure.repeat_end);
+            xml(&session.score());
+        }
+    }
+
+    #[test]
+    fn a_rest_of_several_bars_is_shared_by_those_left_out() {
+        let mut pages = solo_then_two();
+        let bar = &mut pages[0].systems[0].staves[0].measures[1];
+        bar.events.clear();
+        bar.multi_rest = Some(8);
+        let session = Session::from_pages(&pages);
+        assert!(session.flagged().is_empty());
+        assert!(session.parts.iter().all(|p| p.measures[1].multi_rest));
+        assert!(Structure::of(&pages).systems[0].bars[1].flags.is_empty());
+    }
+
+    #[test]
+    fn a_staff_given_to_another_part_keeps_what_was_chosen() {
+        let pages = solo_then_two();
+        let mut structure = Structure::of(&pages);
+        let mut before = session(&structure, &pages);
+        let empty = before.parts[1].measures[2].readings.len() - 1;
+        before.choose(1, 2, empty).unwrap();
+        // The soloist is the upper of the two after all.
+        structure.systems[1].parts = vec![0, 2];
+        let mut raw = pages.clone();
+        assert_eq!(structure.drop_unused_parts(&mut raw), [0, 2]);
+        assert_eq!(structure.systems[1].parts, [0, 1]);
+        assert_eq!(structure.systems[0].bars[0].keys, [Some(0), Some(-2)]);
+        let mut after = session(&structure, &raw);
+        after.keep_choices(&before);
+        assert_eq!(after.parts.len(), 2);
+        assert!(after.parts[0].measures[2].reviewed);
+        assert_eq!(after.parts[0].measures[2].chosen, empty);
+    }
+
+    #[test]
+    fn nonsense_parts_are_ignored() {
+        for parts in [vec![1], vec![3, 3], vec![0, usize::MAX]] {
+            let mut pages = solo_then_two();
+            pages[0].systems[1].parts = parts;
+            assert_eq!(Session::from_pages(&pages).parts.len(), 2);
+            let mut structure = Structure::of(&pages);
+            structure.systems[1].parts = vec![7, 7];
+            assert_eq!(session(&structure, &pages).parts.len(), 2);
+        }
+    }
+
+    #[test]
+    fn a_line_filled_in_leaves_the_parts_not_on_it_alone() {
+        let pages = solo_then_two();
+        let mut structure = Structure::of(&pages);
+        let read = pages[0].systems[1].clone();
+        structure.systems[1].added = true;
+        assert!(structure.fill_line(1, &read));
+        assert_eq!(structure.systems[1].parts, [1, 2]);
+        assert_eq!(structure.systems[1].bars[0].keys, [None; 3]);
+        // The first line, by the soloist.
+        structure.systems[0].added = true;
+        assert!(structure.fill_line(0, &pages[0].systems[0]));
+        assert_eq!(structure.systems[0].parts, [0]);
+        assert!(!structure.systems[0].bars[0].keys.contains(&Some(5)));
+        assert_eq!(structure.in_force(2).keys, [Some(0), Some(0), Some(-2)]);
     }
 }

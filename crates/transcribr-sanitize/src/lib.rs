@@ -44,10 +44,53 @@ pub struct RawPage {
 }
 
 /// One line of music: the staves that are played together, top to
-/// bottom. Staff `i` of every system belongs to part `i`.
+/// bottom.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct RawSystem {
     pub staves: Vec<RawStaff>,
+    /// The part each staff belongs to, where that's known: who plays can
+    /// change through a piece (a soloist, then a choir), and a part with
+    /// no staff here rests. Empty, or not one part for each staff: staff
+    /// `i` belongs to part `i`, and a part without one is missing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<usize>,
+}
+
+/// More parts than any score has: numbers past it are damage.
+const MOST_PARTS: usize = 512;
+
+/// `parts` if it names a part for each of `staves` staves, all different.
+pub(crate) fn known_parts(parts: &[usize], staves: usize) -> Option<&[usize]> {
+    let distinct = |(i, p): (usize, &usize)| *p < MOST_PARTS && !parts[..i].contains(p);
+    (staves > 0 && parts.len() == staves && parts.iter().enumerate().all(distinct)).then_some(parts)
+}
+
+impl RawSystem {
+    /// The part of staff `staff`.
+    pub fn part_of(&self, staff: usize) -> usize {
+        known_parts(&self.parts, self.staves.len()).map_or(staff, |p| p[staff])
+    }
+
+    /// The staff of part `part`, if it has one here.
+    pub fn staff_of(&self, part: usize) -> Option<&RawStaff> {
+        match known_parts(&self.parts, self.staves.len()) {
+            Some(parts) => self.staves.get(parts.iter().position(|&p| p == part)?),
+            None => self.staves.get(part),
+        }
+    }
+
+    /// Whether part `part` is known to have no staff here, so it rests.
+    pub fn leaves_out(&self, part: usize) -> bool {
+        known_parts(&self.parts, self.staves.len()).is_some_and(|p| !p.contains(&part))
+    }
+
+    /// How many parts there must be for this system's staves.
+    pub fn part_count(&self) -> usize {
+        match known_parts(&self.parts, self.staves.len()) {
+            Some(parts) => parts.iter().max().map_or(0, |p| p + 1),
+            None => self.staves.len(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -264,7 +307,8 @@ impl RawClef {
 
 /// Builds a score from recognized pages. Repairs, each flagged:
 /// - a system with fewer staves than the score has parts gets measure
-///   rests for the missing parts;
+///   rests for the missing parts (not flagged where it's known which
+///   parts its staves are: the others rest);
 /// - a staff with fewer measures than the longest staff in its system is
 ///   padded with measure rests;
 /// - a multi-bar rest whose count is 0 or 1, or that other staves of its
@@ -455,9 +499,11 @@ mod tests {
             systems: vec![
                 RawSystem {
                     staves: vec![staff(&[None, None, None])],
+                    parts: Vec::new(),
                 },
                 RawSystem {
                     staves: vec![staff(&[None, Some(8), None])],
+                    parts: Vec::new(),
                 },
             ],
         };
@@ -488,6 +534,7 @@ mod tests {
                 staves: vec![RawStaff {
                     measures: vec![measure; count],
                 }],
+                parts: Vec::new(),
             }
         };
         assert_eq!(time_by_rhythm(&[&bars(3, 8)]), Time::new(3, 4).ok());
@@ -502,6 +549,7 @@ mod tests {
             heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![staff(&[None, None, None]), staff(&[None])],
+                parts: Vec::new(),
             }],
         };
         let score = sanitize(&[page]);
@@ -532,6 +580,7 @@ mod tests {
                     },
                 ],
             }],
+            parts: Vec::new(),
         };
         let page = RawPage {
             heading: Default::default(),
@@ -578,6 +627,7 @@ mod tests {
                     staves: vec![RawStaff {
                         measures: vec![note.clone()],
                     }],
+                    parts: Vec::new(),
                 },
                 RawSystem {
                     staves: vec![RawStaff {
@@ -586,6 +636,7 @@ mod tests {
                             ..note
                         }],
                     }],
+                    parts: Vec::new(),
                 },
             ],
         };
@@ -610,6 +661,7 @@ mod tests {
             heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![staff((3, 4)), staff((3, 4)), staff((2, 4))],
+                parts: Vec::new(),
             }],
         };
         let score = sanitize(&[page]);
@@ -630,6 +682,7 @@ mod tests {
                 staves: vec![RawStaff {
                     measures: vec![headed(RawClef::Treble, 0, Some((12, 20)))],
                 }],
+                parts: Vec::new(),
             }],
         };
         let score = sanitize(&[page]);
@@ -673,6 +726,7 @@ mod tests {
             heading: Default::default(),
             systems: vec![RawSystem {
                 staves: vec![RawStaff { measures }],
+                parts: Vec::new(),
             }],
         };
         let score = sanitize(&[page]);
@@ -718,6 +772,7 @@ mod tests {
                         },
                     ],
                 }],
+                parts: Vec::new(),
             }],
         };
         let score = sanitize(&[page]);

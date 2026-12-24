@@ -347,10 +347,37 @@ const mouse = (target, type, x, y) =>
     const stepAt = () => $$('#steps [aria-current]').map((b) => b.id).join();
     check(stepAt() === 'step-bars' && $('#step-export').disabled, 'steps: in the bars, with no export before the notes: ' + stepAt());
 
+    // A staff given to another part, where who plays changes: a soloist on
+    // the first two lines, then two others, the upper one read as the
+    // soloist.
+    {
+      const { setPart, inForce, partCount } = await import('/structure.js');
+      const bar = (keys, clefs) => ({ x0: 0, x1: 9, time: null, keys, clefs, multi_rest: null, structure: {}, flags: [] });
+      const line = (count, keys, clefs) => ({ page: 0, system: 0, staves: Array.from({ length: count }, (_, k) => [50 * k, 50 * k + 40]), bars: [bar(keys, clefs)] });
+      const s = { systems: [
+        line(1, [1, -2], ['treble', 'bass']),
+        line(1, [3, null], [null, null]),
+        line(2, [0, null], ['treble8vb', null]),
+        line(2, [null, null], [null, null]),
+      ] };
+      const parts = () => s.systems.map((l) => l.parts.join('')).join(' ');
+      const signs = (i) => { const f = inForce(s, [i, 0]); return JSON.stringify(s.systems[i].parts.map((p) => [f.keys[p], f.clefs[p]])); };
+      const upper = '[[0,"treble8vb"],[-2,"bass"]]';
+      check(setPart(s, 2, 0, 'new') && parts() === '0 0 12 12', 'parts: a part of its own, on the lines after too: ' + parts());
+      check(partCount(s) === 3 && signs(1) === '[[3,"treble"]]' && signs(2) === upper && signs(3) === upper,
+        'parts: the staves keep their keys and clefs: ' + signs(1) + signs(2) + signs(3));
+      check(s.systems[0].bars[0].keys.join() === '1,0,-2' && s.systems[2].bars[0].keys.every((k) => k === null),
+        'parts: the first bar says what each part starts in');
+      check(setPart(structuredClone(s), 0, 0, 'new') && !setPart(s, 2, 0, 2), 'parts: two staves of a line are never the same part');
+      check(setPart(s, 2, 0, 0) && parts() === '0 0 01 01' && signs(2) === upper && signs(1) === '[[3,"treble"]]',
+        'parts: and back, leaving no part without a staff: ' + parts());
+    }
+
     check(!window.__unsaved, 'bars: nothing to save yet');
     $('.bar-box[data-key="0/1"]').click();
     await wait(100);
     check(text('#bar-title') === 'Bar 2', 'bars: bar 2 selected, title ' + text('#bar-title'));
+    check($('#line-parts-field').hidden, 'parts: nothing to choose with one part');
     check($$('#barline-after button').length === 6, 'bars: six barline choices');
     check($('#bar-crop').width > 0, 'bars: the crop is drawn');
     button('#barline-after', 'End + start').click();
