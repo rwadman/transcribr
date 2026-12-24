@@ -17,6 +17,21 @@ pub struct Heading {
     /// The part's name as printed ("Alto Sax 1").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub part: Option<String>,
+    /// The lines of text all this was read from, where they are on the page.
+    /// Not known for scores read before they were kept.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<HeadingLine>,
+}
+
+/// A line of text as printed ("Music by A. Bee"), and its box in the page's
+/// pixels.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeadingLine {
+    pub text: String,
+    pub x0: u32,
+    pub y0: u32,
+    pub x1: u32,
+    pub y1: u32,
 }
 
 impl Heading {

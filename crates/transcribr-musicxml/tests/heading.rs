@@ -18,6 +18,7 @@ fn titles_and_credits_are_written_before_the_parts() {
         lyricist: Some("C. Dee".into()),
         arranger: Some("E. Eff".into()),
         part: Some("Flute".into()),
+        ..Heading::default()
     });
     assert!(xml.contains(
         "<work><work-title>Rock &amp; Roll</work-title></work>\

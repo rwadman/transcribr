@@ -3,7 +3,7 @@
 //! the PDF's glyphs or from [`transcribr_detector::Ocr`]; which is which is
 //! told from their size, place and wording, in English or Swedish.
 
-use transcribr_ir::Heading;
+use transcribr_ir::{Heading, HeadingLine};
 use transcribr_omr::{chord_sequence, is_jump, is_music, metronome_note, HeaderLine, PageLayout};
 
 use transcribr_sanitize::RawMarkingKind;
@@ -57,11 +57,14 @@ pub fn read(
     let mut rest: Vec<&HeaderLine> = Vec::new();
     // The names under a "Music by" on a line of its own.
     let mut named: Vec<&HeaderLine> = Vec::new();
+    // Those that something in the heading is from.
+    let mut used: Vec<&HeaderLine> = Vec::new();
     for line in &lines {
         if named.contains(&line) {
             continue;
         }
         let mut credits = credits(&line.text, line.x0 > 0.5 * width);
+        let mut from = vec![line];
         if let [(_, name)] = credits.as_mut_slice() {
             if name.is_empty() {
                 let h = line.y1 - line.y0;
@@ -71,6 +74,7 @@ pub fn read(
                 if let Some(under) = under {
                     *name = trimmed(&under.text);
                     named.push(under);
+                    from.push(under);
                 }
             }
         }
@@ -84,7 +88,10 @@ pub fn read(
                     Role::Lyricist => &mut heading.lyricist,
                     Role::Arranger => &mut heading.arranger,
                 };
-                to.get_or_insert_with(|| name.clone());
+                if to.is_none() {
+                    *to = Some(name.clone());
+                    used.append(&mut from);
+                }
             }
         }
     }
@@ -127,23 +134,41 @@ pub fn read(
             None => trimmed(&title.text),
         });
         rest.retain(|l| *l != title && Some(*l) != second);
+        used.push(title);
+        used.extend(second);
     }
 
-    heading.part = rest
+    let part = rest
         .iter()
-        .find(|l| (l.x0 + l.x1) / 2.0 < 0.6 * width && is_part_name(&l.text))
-        .map(|l| l.text.clone());
+        .copied()
+        .find(|l| (l.x0 + l.x1) / 2.0 < 0.6 * width && is_part_name(&l.text));
+    heading.part = part.map(|l| l.text.clone());
+    used.extend(part);
 
     // A name by the right margin that doesn't say whose is the composer's.
     if let (None, Some(title)) = (&heading.composer, title) {
         let right = first.right as f64;
-        heading.composer = rest
+        let composer = rest
             .iter()
+            .copied()
             .filter(|l| l.x0 > 0.5 * width && l.x1 > right - 0.12 * width)
             .filter(|l| l.y1 > title.y0 && l.y1 < top - 2.0 * sp)
-            .map(|l| trimmed(&l.text))
-            .find(|t| is_name(t));
+            .find(|l| is_name(&trimmed(&l.text)));
+        heading.composer = composer.map(|l| trimmed(&l.text));
+        used.extend(composer);
     }
+
+    used.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+    heading.lines = used
+        .into_iter()
+        .map(|l| HeadingLine {
+            text: l.text.clone(),
+            x0: l.x0.round() as u32,
+            y0: l.y0.round() as u32,
+            x1: l.x1.round() as u32,
+            y1: l.y1.round() as u32,
+        })
+        .collect();
     heading
 }
 
@@ -498,6 +523,11 @@ mod tests {
         Some(text.into())
     }
 
+    /// The printed lines a heading was read from.
+    fn printed(heading: &Heading) -> Vec<&str> {
+        heading.lines.iter().map(|l| l.text.as_str()).collect()
+    }
+
     #[test]
     fn a_part_s_heading_is_read() {
         let lines = [
@@ -509,12 +539,23 @@ mod tests {
             line(". = 33", (375.0, 590.0), (383.0, 470.0)),
             line("2nd time only", (1998.0, 2253.0), (380.0, 440.0)),
         ];
+        let heading = read(&lines, &page(), (2483.0, 3508.0));
         assert_eq!(
-            read(&lines, &page(), (2483.0, 3508.0)),
+            printed(&heading),
+            ["Bort en stund", "Clarinet 1", "Rikard Wadman"]
+        );
+        let title = &heading.lines[0];
+        assert_eq!(
+            (title.x0, title.y0, title.x1, title.y1),
+            (975, 100, 1505, 201)
+        );
+        assert_eq!(
+            heading,
             Heading {
                 title: some("Bort en stund"),
                 composer: some("Rikard Wadman"),
                 part: some("Clarinet 1"),
+                lines: heading.lines.clone(),
                 ..Heading::default()
             }
         );
@@ -572,6 +613,10 @@ mod tests {
         let heading = read(&lines, &page(), (2480.0, 3508.0));
         assert_eq!(heading.composer, some("Lars Gullin"));
         assert_eq!(heading.arranger, some("Lars Gullin"));
+        assert_eq!(
+            printed(&heading),
+            ["FEDJA", "Musik: Lars Gullin", "arr. Komponisten"]
+        );
     }
 
     #[test]
@@ -583,6 +628,7 @@ mod tests {
         ];
         let heading = read(&lines, &page(), (2480.0, 3508.0));
         assert_eq!(heading.composer, some("OLA GJEILO"));
+        assert_eq!(printed(&heading), ["TUNDRA", "Music by", "OLA GJEILO"]);
     }
 
     #[test]
@@ -630,6 +676,7 @@ mod tests {
         ];
         let heading = read(&lines, &page(), (2480.0, 3508.0));
         assert_eq!(heading.title, some("COME SUNDAY and Monday"));
+        assert_eq!(printed(&heading), ["COME SUNDAY", "and Monday"]);
     }
 
     #[test]
