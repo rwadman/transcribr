@@ -1,4 +1,4 @@
-// A bar's chord symbols, dynamics, hairpins, rehearsal and tempo marks and text, as the
+// A bar's chord symbols, dynamics, hairpins, slurs, rehearsal and tempo marks and text, as the
 // window shows and changes them (see transcribr_sanitize::markings).
 
 import { Fraction } from "./rhythm.js";
@@ -6,16 +6,25 @@ import { Fraction } from "./rhythm.js";
 export type Marking = { offset: Fraction; below: boolean } & (
   | { kind: "dynamic" | "rehearsal" | "words" | "chord"; text: string }
   | { kind: "hairpin"; crescendo: boolean; to_measure: number; to: Fraction }
+  | { kind: "slur"; voice: number; to_measure: number; to: Fraction }
   | { kind: "tempo"; beat_den: number; dotted: boolean; per_minute: number }
 );
 
 export type MarkingKind = Marking["kind"];
 
+/// A hairpin or slur: it goes on to a place in this bar or a later one.
+export type Line = Extract<Marking, { to_measure: number }>;
+export const isLine = (m: Marking): m is Line => m.kind === "hairpin" || m.kind === "slur";
+
 export interface BarMarkings {
-  /// A hairpin is listed in the bar it starts in.
+  /// A hairpin or slur is listed in the bar it starts in.
   markings: Marking[];
   /// The measures where hairpins start that run into this one.
   hairpins_from: number[];
+  /// The same of slurs.
+  slurs_from: number[];
+  /// Where each voice's notes start: what a slur can go from and to.
+  notes: Fraction[][];
   /// The beats, and where notes start.
   places: Fraction[];
   /// The note value of a beat (4: quarters).
@@ -111,7 +120,7 @@ export function placeName(f: Fraction, beatDen: number): string {
 
 /// A new marking of `kind` at `at` in measure `measure`, `length` long. A
 /// hairpin runs to the next one or the next dynamic, or the end of the bar.
-export function newMarking(kind: MarkingKind, now: BarMarkings, measure: number, length: Fraction, at: Fraction): Marking {
+export function newMarking(kind: Exclude<MarkingKind, "slur">, now: BarMarkings, measure: number, length: Fraction, at: Fraction): Marking {
   switch (kind) {
     case "dynamic":
       return { kind, text: "mf", offset: at, below: true };
@@ -127,3 +136,8 @@ export function newMarking(kind: MarkingKind, now: BarMarkings, measure: number,
     }
   }
 }
+
+/// The note of `notes` a slur put at `at` starts at: the one there, else
+/// the one before, else the first.
+export const slurStart = (notes: Fraction[], at: Fraction): Fraction | undefined =>
+  [...notes].reverse().find((f) => compare(f, at) <= 0) ?? notes[0];

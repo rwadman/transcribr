@@ -29,6 +29,11 @@ pub enum CheckError {
         part_id: String,
         measure_number: String,
     },
+    #[error("part {part_id} measure {measure_number}: a slur starts with the number of an open one, stops without starting, or never stops")]
+    BadSlur {
+        part_id: String,
+        measure_number: String,
+    },
     #[error("tie stopped without a matching start, in part {0} measure {1}")]
     TieStopWithoutStart(String, String),
     #[error("no <divisions> declared before the first note")]
@@ -92,6 +97,8 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
     let mut multi_rest_remaining: u32 = 0;
     let mut tuplet_open = false;
     let mut wedge_open = false;
+    // The numbers of the slurs open in the current part.
+    let mut open_slurs: Vec<String> = Vec::new();
     let mut measure_has_notes = false;
 
     loop {
@@ -187,6 +194,29 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                                 part_id: current_part.clone(),
                                 measure_number: current_measure.clone(),
                             });
+                        }
+                    }
+                    "slur" => {
+                        let attribute = |name: &[u8]| {
+                            e.attributes()
+                                .flatten()
+                                .find(|a| a.key.as_ref() == name)
+                                .map(|a| String::from_utf8_lossy(&a.value).to_string())
+                        };
+                        let number = attribute(b"number").unwrap_or_else(|| "1".to_string());
+                        let open = open_slurs.iter().position(|n| *n == number);
+                        match (attribute(b"type").as_deref(), open) {
+                            (Some("start"), None) => open_slurs.push(number),
+                            (Some("stop"), Some(at)) => {
+                                open_slurs.remove(at);
+                            }
+                            (Some("continue"), _) => {}
+                            _ => {
+                                return Err(CheckError::BadSlur {
+                                    part_id: current_part.clone(),
+                                    measure_number: current_measure.clone(),
+                                })
+                            }
                         }
                     }
                     "tie" => {
@@ -308,6 +338,12 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                             }
                             multi_rest_remaining -= 1;
                         }
+                    }
+                    "part" if !open_slurs.is_empty() => {
+                        return Err(CheckError::BadSlur {
+                            part_id: current_part.clone(),
+                            measure_number: current_measure.clone(),
+                        });
                     }
                     "part" if tuplet_open => {
                         return Err(CheckError::UnclosedTuplet {

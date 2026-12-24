@@ -5,7 +5,7 @@ use thiserror::Error;
 /// start/stop flags, so a start can never be emitted without a stop: the
 /// only way to get a `SpanId` is from a `SpanRegistry`, and the registry
 /// refuses to finish while any id is still open.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct SpanId(u32);
 
 #[derive(Error, Debug, PartialEq, Eq)]

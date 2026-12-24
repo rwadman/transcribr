@@ -26,6 +26,12 @@ that key. After a new time, those it applies to have to be checked again.
 A clef set on the first bar holds for the whole part, even where the page
 was read as showing another.
 
+A repeat's endings (1., 2.) are set in the Bars step, and shown as brackets
+over their bars. Choose a number under "Ending (volta)" in the bar where one
+starts: a first ending goes to the next end repeat, others over that bar, until
+you set how far. In a bar under one that's there, a number changes it, "None"
+removes it, and "Start 2. here" divides it.
+
 Who plays can change through a piece: a soloist alone, then a choir
 without the soloist. Which part each staff belongs to is told by the names
 beside the staves (on scans too), else by clef, key and who played before
@@ -62,7 +68,7 @@ notes nearly do: within the bar they are spaced as Verovio does it. Changes
 show at once. The title, the names of who made it and the part's name are drawn
 too, as they were read and where they are printed.
 
-A bar's chord symbols, dynamics, hairpins, tempo and rehearsal marks and
+A bar's chord symbols, dynamics, hairpins, slurs, tempo and rehearsal marks and
 other text are under its readings when checking the notes, drawn at their
 beats. Click a beat, then what goes there; click its button again (or press
 Backspace) to take it away, and once more to get it back as it was. Drag one
@@ -70,14 +76,17 @@ to move it. A chord symbol can be typed ("Bbm7b5/Ab"; space goes on to the
 next beat) or put together from buttons. A change is taken at once, and
 shows in the readings. A hairpin is listed in the bar it starts in and can
 end in a later one; where two would overlap, the later one cuts the earlier
-one short. What you've set stays when the bars are read again, unless the
+one short. Slurs work the same way, but go from note to note, in one voice;
+they aren't read off the page yet, so all of them are put in by hand. What
+you've set stays when the bars are read again, unless the
 bar itself moves.
 
 Writing a bar takes MuseScore's keys: 2–7 for note values, W and Q to
-double and halve (with ⇧, to the next value, dotted ones among them),
+double and halve (with ⇧, to the next value, dotted ones among them), T or +
+for ties, J to spell a note the other way (G♯, A♭),
 ⌘2–⌘9 for tuplets ("Tuplet…" takes other ratios), A–G for pitches,
 arrows to move them, ⇧S, ⇧N, ⇧V and ⇧O for staccato, tenuto, accent and
-marcato. Buttons give a note its other marks: trills and other ornaments,
+marcato. Buttons give a note a double dot and its other marks: trills and other ornaments,
 falls, doits, scoops and plops, glissandos, fermatas, breaths. A bar that comes out short is filled up with rests.
 In the Bars step, "+ Missed line" and a click adds a line like the ones
 around it; a dragged box adds one where it is drawn. The line's bars are then found on

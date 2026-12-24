@@ -169,6 +169,17 @@ const SEMITONES = [0, 2, 4, 5, 7, 9, 11];
 const SHARPS = ["C", "C", "D", "D", "E", "F", "F", "G", "G", "A", "A", "B"];
 const FLATS = ["C", "D", "D", "E", "E", "F", "G", "G", "A", "A", "B", "B"];
 
+/// The same pitch on another line, with one accidental at most.
+function enharmonic(p: Pitch): Pitch | undefined {
+  return [1, -1]
+    .map((by) => {
+      const at = diatonic(p) + by;
+      const other = { step: STEPS[((at % 7) + 7) % 7], alter: 0, octave: Math.floor(at / 7) };
+      return { ...other, alter: midi(p) - midi(other) };
+    })
+    .find((other) => Math.abs(other.alter) <= 1);
+}
+
 /// Steps up from C0, ignoring accidentals.
 const diatonic = (p: Pitch) => p.octave * 7 + STEPS.indexOf(p.step);
 const midi = (p: Pitch) => p.octave * 12 + SEMITONES[STEPS.indexOf(p.step)] + p.alter;
@@ -389,10 +400,10 @@ export class Draft {
     else if (n.value + 1 < VALUES.length) Object.assign(n, { value: n.value + 1, dots: 1 });
   }
 
-  /// No dot → one dot → none (two dots are kept until changed).
-  toggleDot() {
+  /// Gives the note `dots` dots, or if it has them, none.
+  toggleDot(dots: 1 | 2 = 1) {
     const n = this.note ?? this.next;
-    n.dots = n.dots === 0 ? 1 : 0;
+    n.dots = n.dots === dots ? 0 : dots;
   }
 
   /// Note ↔ rest. A note borrows the pitch of the nearest note in the
@@ -584,6 +595,26 @@ export class Draft {
         return { step, alter: pc - SEMITONES[STEPS.indexOf(step)], octave: Math.floor(m / 12) };
       }),
     );
+  }
+
+  /// Spells the selected note (at the end, the last one) the other way: G♯
+  /// as A♭, and back. A chord's notes each, and the notes tied to it along
+  /// with it. A plain D, G or A has no other simple name, and is kept.
+  respell() {
+    const at = this.note ? this.selected : this.notes.length - 1;
+    const n = this.notes[at];
+    if (!n || n.rest) return;
+    for (const pitch of n.pitches) {
+      const other = enharmonic(pitch);
+      const is = (p: Pitch) => samePitch(p, pitch);
+      if (!other || n.pitches.some((p) => samePitch(p, other))) continue;
+      let first = at;
+      while (first > 0 && this.notes[first - 1].tied.some(is)) first--;
+      let last = at;
+      while (last + 1 < this.notes.length && this.notes[last].tied.some(is) && this.notes[last + 1].pitches.some(is)) last++;
+      const renamed = (all: Pitch[]) => all.map((p) => (is(p) ? other : p));
+      for (const m of this.notes.slice(first, last + 1)) Object.assign(m, { pitches: renamed(m.pitches), tied: renamed(m.tied) });
+    }
   }
 
   /// `step` for the note at `index`, in the octave nearest `from`, or the

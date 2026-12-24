@@ -1,17 +1,19 @@
 use quick_xml::events::{BytesStart, BytesText, Event};
 use quick_xml::writer::Writer as XmlWriter;
+use std::collections::BTreeMap;
 use std::io::Cursor;
 use thiserror::Error;
 
 use transcribr_ir::{
-    Clef, ClefSign, Heading, Key, Mark, Measure, MeasureAttributes, Part, Score, Time, TimeSymbol,
-    Transpose, Tuplet,
+    Clef, ClefSign, Heading, Key, Mark, Measure, MeasureAttributes, Part, Score, SpanId, Time,
+    TimeSymbol, Transpose, Tuplet,
 };
 
 use crate::beams::{beams, Beams};
 use crate::divisions::{divisions_for, duration_ticks, event_ticks};
 use crate::glissandos::{glissandos, Ends};
 use crate::note_type::type_and_dots;
+use crate::slurs::slur_numbers;
 
 #[derive(Error, Debug)]
 pub enum WriteError {
@@ -69,7 +71,10 @@ fn write(score: &Score, beamed: bool) -> Result<String, WriteError> {
 
         let mut key = Key::c_major();
         let mut time = Time::common();
-        let glissandos = glissandos(part.measures());
+        let lines = Lines {
+            glissandos: glissandos(part.measures()),
+            slurs: slur_numbers(part.measures()),
+        };
         for (measure_index, measure) in part.measures().iter().enumerate() {
             key = measure.attributes().key.unwrap_or(key);
             time = measure.attributes().time.unwrap_or(time);
@@ -80,7 +85,7 @@ fn write(score: &Score, beamed: bool) -> Result<String, WriteError> {
                 divisions,
                 key,
                 beamed.then_some(time),
-                &glissandos[measure_index],
+                &lines,
             )?;
         }
 
@@ -142,6 +147,14 @@ fn write_part_list(w: &mut XmlWriter<Cursor<Vec<u8>>>, score: &Score) -> Result<
     Ok(())
 }
 
+/// What goes from note to note in a part.
+struct Lines {
+    /// By measure, voice and event.
+    glissandos: Vec<Vec<Vec<Ends>>>,
+    /// Their numbers.
+    slurs: BTreeMap<SpanId, usize>,
+}
+
 fn write_measure(
     w: &mut XmlWriter<Cursor<Vec<u8>>>,
     part: &Part,
@@ -149,7 +162,7 @@ fn write_measure(
     divisions: i64,
     key: Key,
     beamed_by: Option<Time>,
-    glissandos: &[Vec<Ends>],
+    lines: &Lines,
 ) -> Result<(), WriteError> {
     let measure = &part.measures()[measure_index];
     let mut measure_start = BytesStart::new("measure");
@@ -278,7 +291,8 @@ fn write_measure(
                     Engraving {
                         accidentals: &accidentals[voice_index][event_index],
                         beams: beams.as_ref().map(|b| &b[event_index]),
-                        glissandos: &glissandos[voice_index][event_index],
+                        glissandos: &lines.glissandos[measure_index][voice_index][event_index],
+                        slurs: &lines.slurs,
                     },
                     EventIndex {
                         measure: measure_index,
@@ -788,6 +802,8 @@ struct Engraving<'a> {
     accidentals: &'a [Option<&'static str>],
     beams: Option<&'a Beams>,
     glissandos: &'a Ends,
+    /// Their numbers.
+    slurs: &'a BTreeMap<SpanId, usize>,
 }
 
 fn write_event(
@@ -835,7 +851,18 @@ fn write_event(
             }
             w.write_event(Event::End(quick_xml::events::BytesEnd::new("note")))?;
         }
-        transcribr_ir::Event::Chord { notes, .. } => {
+        transcribr_ir::Event::Chord {
+            notes,
+            slur_starts,
+            slur_stops,
+            ..
+        } => {
+            // One that ends here before one that starts.
+            let slurs: Vec<(usize, &str)> = [(slur_stops, "stop"), (slur_starts, "start")]
+                .into_iter()
+                .flat_map(|(ids, kind)| ids.iter().map(move |id| (id, kind)))
+                .filter_map(|(id, kind)| Some((*engraving.slurs.get(id)?, kind)))
+                .collect();
             for (note_index, note_head) in notes.iter().enumerate() {
                 w.write_event(Event::Start(BytesStart::new("note")))?;
                 if note_index > 0 {
@@ -896,6 +923,7 @@ fn write_event(
                     || note_head.tie_stop.is_some()
                     || marks.is_some()
                     || ends.is_some()
+                    || (note_index == 0 && !slurs.is_empty())
                     || !played.is_empty()
                 {
                     w.write_event(Event::Start(BytesStart::new("notations")))?;
@@ -911,6 +939,13 @@ fn write_event(
                         let mut tied = BytesStart::new("tied");
                         tied.push_attribute(("type", "start"));
                         w.write_event(Event::Empty(tied))?;
+                    }
+                    // Like the bracket, on the chord's first note.
+                    for &(number, kind) in slurs.iter().filter(|_| note_index == 0) {
+                        let mut slur = BytesStart::new("slur");
+                        slur.push_attribute(("number", number.to_string().as_str()));
+                        slur.push_attribute(("type", kind));
+                        w.write_event(Event::Empty(slur))?;
                     }
                     if let Some(ends) = ends {
                         for (end, kind) in [(ends.stop, "stop"), (ends.start, "start")] {

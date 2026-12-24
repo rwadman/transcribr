@@ -226,6 +226,113 @@ export function setBarlineAfter(s: Structure, key: BarKey | null, kind: Barline)
   }
 }
 
+/// A numbered ending (a volta, or house): the bars its bracket is over, by
+/// their places among those of all lines.
+export interface Ending {
+  from: number;
+  to: number;
+  /// Its numbers, comma-separated.
+  numbers: string;
+  /// Whether its bracket ends with a hook down.
+  hook: boolean;
+}
+
+/// The endings in order. One that isn't ended is over just its first bar.
+export function endings(s: Structure): Ending[] {
+  const all: Ending[] = [];
+  let open = false;
+  keys(s).forEach((key, at) => {
+    const { ending_start, ending_stop } = barAt(s, key).structure;
+    if (ending_start !== undefined) {
+      all.push({ from: at, to: at, numbers: ending_start, hook: false });
+      open = true;
+    }
+    if (ending_stop && open) {
+      Object.assign(all[all.length - 1], { to: at, hook: ending_stop[1] });
+      open = false;
+    }
+  });
+  return all;
+}
+
+export const endingAt = (s: Structure, at: number): Ending | null =>
+  endings(s).find((e) => e.from <= at && at <= e.to) ?? null;
+
+/// Puts these endings in place of those there are.
+function putEndings(s: Structure, all: Ending[]) {
+  const bars = keys(s).map((key) => barAt(s, key).structure);
+  for (const form of bars) {
+    delete form.ending_start;
+    delete form.ending_stop;
+  }
+  for (const { from, to, numbers, hook } of all) {
+    bars[from].ending_start = numbers;
+    bars[to].ending_stop = [numbers, hook];
+  }
+}
+
+/// How far to look for the repeat that a first ending goes to.
+const LONGEST_ENDING = 8;
+
+/// Gives the ending over the bar at `at` these numbers. If there is none,
+/// or it is to be `another`, one starts there, and what was there ends
+/// before it: to the repeat it leads to, if it's the first of its endings,
+/// else over just that bar.
+export function setEnding(s: Structure, at: number, numbers: string, another = false) {
+  const all = endings(s);
+  const there = all.find((e) => e.from <= at && at <= e.to);
+  if (there && !(another && at > there.from)) {
+    there.numbers = numbers;
+    putEndings(s, all);
+    return;
+  }
+  const bars = keys(s).map((key) => barAt(s, key).structure);
+  let to = at;
+  let hook = !!bars[at].repeat_end;
+  if (there) {
+    // The rest of what it was over.
+    ({ to, hook } = there);
+    Object.assign(there, { to: at - 1, hook: true });
+  } else if (!all.some((e) => e.to === at - 1)) {
+    const next = all.find((e) => e.from > at)?.from ?? bars.length;
+    for (let i = at; i < Math.min(next, at + LONGEST_ENDING); i++) {
+      if (i > at && bars[i].repeat_start) break;
+      if (bars[i].repeat_end) {
+        [to, hook] = [i, true];
+        break;
+      }
+    }
+  }
+  all.push({ from: at, to, numbers, hook });
+  putEndings(s, all);
+}
+
+/// Has the ending over the bar at `at` go to the bar at `to`.
+export function endEnding(s: Structure, at: number, to: number, hook: boolean) {
+  const all = endings(s);
+  const there = all.find((e) => e.from <= at && at <= e.to);
+  if (there) Object.assign(there, { to, hook });
+  putEndings(s, all);
+}
+
+export function dropEnding(s: Structure, at: number) {
+  putEndings(s, endings(s).filter((e) => at < e.from || e.to < at));
+}
+
+/// An ending's numbers as typed or read ("1. 2.", "1-3"), comma-separated:
+/// "1, 2", "1, 2, 3". `null` if there are none.
+export function endingNumbers(text: string): string | null {
+  const numbers = text
+    .replace(/(\d+)\.?\s*[-–]\s*(\d+)/g, (range, a, b) =>
+      Number(a) < Number(b) && Number(b) < 100 ? Array.from({ length: b - a + 1 }, (_, i) => Number(a) + i).join() : range,
+    )
+    .match(/\d+/g);
+  return numbers && numbers.every((n) => Number(n) >= 1 && Number(n) < 100) ? numbers.map(Number).join(", ") : null;
+}
+
+/// The number of the ending after one with these.
+export const nextNumber = (numbers: string) => String(Math.max(0, ...(numbers.match(/\d+/g) ?? []).map(Number)) + 1);
+
 export const TIMES: [number, number][] = [
   [2, 4], [3, 4], [4, 4], [5, 4], [6, 4], [7, 4],
   [2, 2], [3, 2],
