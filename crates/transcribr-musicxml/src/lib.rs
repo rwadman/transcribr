@@ -13,9 +13,11 @@ mod tree;
 mod writer;
 
 pub use checker::{check_musicxml, CheckError};
-pub use credits::{credits, signs, wavy_glissandos, Sign, SignKind};
+pub use credits::{credits, sign_kind, signs, wavy_glissandos, Sign, SignKind};
 pub use divisions::{divisions_for, duration_ticks};
 pub use guarantee::{write_beamed, write_verified, Verified};
 pub use merge::{common_prefix, merge, own_part, MergeError, MergeInput, Merged};
 pub use mxl::{read_mxl, write_mxl, MxlError};
+pub use note_type::type_and_dots;
+pub use tree::Element;
 pub use writer::{write_musicxml, WriteError};

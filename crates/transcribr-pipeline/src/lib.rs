@@ -6,6 +6,7 @@ pub mod compare;
 pub mod heading;
 pub mod instrument;
 pub mod merge;
+pub mod mscx;
 pub mod mscz;
 pub mod musescore;
 mod reread;

@@ -17,28 +17,28 @@ broken measures, is worse than useless.
 | **MusicXML 4.0** (`.musicxml` / `.mxl`) | Published standard with an XSD, so we can validate it ourselves. MuseScore's importer is mature and tolerant. Every other notation program reads it too. | MuseScore's importer drops or guesses some of it (below), and layout details are lost. |
 | Native `.mscx`/`.mscz` | Exact control over the file. | Undocumented, changes between MuseScore versions (3 → 4 → 4.x). We can't validate it except by opening it in MuseScore. High risk of exactly the corruption we want to avoid. |
 
-**Decision:** write MusicXML. If the user wants a `.mscz`, have **MuseScore
-itself** do the conversion (`mscore -o out.mscz in.musicxml`). MuseScore then
-writes its own file, so it can't be malformed from our side. The same command
-works as an automated "does MuseScore accept this?" check in CI.
+**Decision:** write both ourselves. MuseScore files used to be made by MuseScore
+from our MusicXML, but then it has to be installed, and its importer loses some of
+the score: "7sus4" became "sus4", segnos, codas and "D.S. al Coda" plain text that
+isn't played, wavy glissandos straight, and the arranger was dropped.
 
-**What that loses, and how it's put back.** Compared with a score of every
-instrument, mark, chord and jump, MuseScore 4.7's importer keeps the notes,
-marks, dynamics, tempos, chords, repeats and endings as they are. It loses:
+`crates/transcribr-pipeline/src/mscx.rs` writes the score as MuseScore 4.7 writes
+the same music, and `mscz.rs` packs it with the look and title frame of a template,
+if one is set. Instruments never come from the template. MuseScore 4.7 or later is
+meant to open it.
 
-- *Instruments.* It goes by the part's name, so "Alto Saxophone 1" became a
-  piano and "Bass" a singer. The MusicXML now names the instrument and its sound
-  (`<score-instrument>`, `<instrument-sound>`), gives short names, and writes
-  drums as a kit.
-- *Signs.* Segno, coda, "D.S. al Coda", "To Coda" and "Fine" became plain text,
-  which isn't played. The arranger was dropped, and wavy glissandos were
-  straight.
+What makes up for the risks in the table:
 
-The signs, the arranger and the glissandos are put right in the finished `.mscz`
-(`crates/transcribr-pipeline/src/mscz.rs`): small edits in the text of the file
-MuseScore wrote, which leave all the rest of it as it was. The look of a
-template, if one is set, is applied by MuseScore (`-S`), and its title frame is
-copied over the same way. Instruments never come from the template.
+- The writer makes the file from the finished score document, after it has passed
+  the checks in section 2, not from anything less certain.
+- CI has MuseScore open what we write and give the music back
+  (`cargo xtask round-trip`). Every note, rest, tie, slur and tuplet must be there.
+- When MuseScore changes the format, it still reads files of earlier versions.
+
+Scores merged from other programs' files can have things in them that we never
+write, such as lyrics and grace notes. The writer says what it had no place for.
+MuseScore makes those files instead if it is installed; if not, the person is told
+what was left out. Reading `.mscz` files, to merge them, still takes MuseScore.
 
 ## 2. How we guarantee "not corrupt"
 

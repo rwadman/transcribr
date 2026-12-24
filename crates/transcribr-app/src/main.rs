@@ -690,8 +690,8 @@ fn template(app: &AppHandle) -> (Option<Template>, Option<String>) {
     }
 }
 
-/// Asks where to save, then writes the score there (MusicXML, `.mxl`, or
-/// `.mscz` with MuseScore installed, by the file name).
+/// Asks where to save, then writes the score there (MusicXML, `.mxl` or
+/// `.mscz`, by the file name).
 #[tauri::command]
 async fn export(window: WebviewWindow, state: Here) -> Result<Option<Exported>, String> {
     save_score(&window, &state, false).await
@@ -711,7 +711,7 @@ async fn save_score(
     let mscz = ("MuseScore", "mscz");
     if musescore {
         types = vec![mscz];
-    } else if musescore::find().is_some() {
+    } else {
         // The first is the one offered.
         let at = if save_as == SaveAs::Musescore { 0 } else { 2 };
         types.insert(at, mscz);
@@ -740,7 +740,7 @@ async fn save_score(
         path.as_mut_os_string().push(".mscz");
     }
     let output = state.with_project(Project::write)?;
-    // Not while holding the project: MuseScore may have to convert it.
+    // Not while holding the project: a big score takes a moment.
     let to = path.clone();
     let musicxml = output.musicxml;
     let handle = app.clone();
@@ -754,7 +754,12 @@ async fn save_score(
             (None, None)
         };
         transcribr_pipeline::merge::save(&musicxml, &to, false, template.as_ref())
-            .map(|()| note)
+            .map(|left_out| {
+                let missing = (!left_out.is_empty())
+                    .then(|| format!("Left out of the file: {}.", left_out.join(", ")));
+                let notes: Vec<String> = note.into_iter().chain(missing).collect();
+                (!notes.is_empty()).then(|| notes.join(" "))
+            })
             .map_err(|e| format!("couldn't save {e}"))
     })
     .await

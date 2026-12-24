@@ -82,7 +82,8 @@ window from the ☰ menu.
 The instruments are found in the sheet, and can be changed when you export.
 In Settings (⌘, or Ctrl+,) you can choose a light or dark window, a MuseScore
 file as the template for the look of your scores, where MuseScore is if the app
-can't find it, and the keys. The command line finds MuseScore by the
+can't find it, and the keys. Scores can be saved for MuseScore without having it
+installed. The command line only needs it to merge `.mscz` files, and finds it by the
 environment variable `MSCORE_BIN`, the full path of its program file.
 
 ## Using the command line
