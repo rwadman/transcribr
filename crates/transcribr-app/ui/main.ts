@@ -64,6 +64,10 @@ import {
   barlinesAfter,
   barCount,
   barOn,
+  partCount,
+  partsOf,
+  sameParts,
+  setPart,
   barNumbers as numberBars,
   CLEFS,
   ClefName,
@@ -1188,7 +1192,8 @@ function renderBarBoxes() {
       const n = numbers[i][j];
       const label = span(bar) > 1 ? `${n}–${n + span(bar) - 1}` : String(n);
       const number = el("span", { className: "bar-number" }, label);
-      if (signatures(bar)) number.append(el("span", { className: "signatures" }, signatures(bar)));
+      const signs = signatures(bar, partsOf(system));
+      if (signs) number.append(el("span", { className: "signatures" }, signs));
       box.append(number);
       // Its barlines: at a line break, a repeat's end is drawn at the end
       // of the line and its start at the start of the next.
@@ -1454,11 +1459,11 @@ function signatureTile(kind: "clef" | "key" | "time", name: string, drawn: strin
   return slot;
 }
 
-/// Tiles for a bar's time signature and the clefs and keys of `staves`;
+/// Tiles for a bar's time signature and the clefs and keys of `parts`;
 /// `change` is given what to do to the bar. "No change" says what's in
 /// force from before; in the piece's first bar, there is no before, so
 /// where nothing is set it's what is assumed.
-function signatureTiles(key: BarKey, staves: number[], change: (f: (bar: Bar) => void) => void): HTMLElement[] {
+function signatureTiles(key: BarKey, parts: number[], change: (f: (bar: Bar) => void) => void): HTMLElement[] {
   closeMenu();
   const all = allBars(bars);
   const previous = all[all.findIndex((k) => sameBar(k, key)) - 1];
@@ -1469,7 +1474,7 @@ function signatureTiles(key: BarKey, staves: number[], change: (f: (bar: Bar) =>
     const name = before ? `No change (${was})` : `Not read (${assumed} assumed)`;
     return before || !set ? [{ value: "", drawn: "", name, wide: true }] : [];
   };
-  const named = (name: string, staff: number) => (staves.length > 1 ? `${name} ${staff + 1}` : name);
+  const named = (name: string, part: number) => (parts.length > 1 ? `${name} ${part + 1}` : name);
 
   const times = [...TIMES];
   if (bar.time && !times.some((t) => timeName(t) === timeName(bar.time!))) times.push(bar.time);
@@ -1493,37 +1498,37 @@ function signatureTiles(key: BarKey, staves: number[], change: (f: (bar: Bar) =>
     },
   });
 
-  const keyTiles = staves.map((staff) => {
-    const set = bar.keys[staff] ?? null;
+  const keyTiles = parts.map((part) => {
+    const set = bar.keys[part] ?? null;
     const drawn = set ?? (before ? null : 0);
     // Sharps on one row, flats on the next.
     const keys = [0, ...[1, 2, 3, 4, 5, 6, 7], ...[-1, -2, -3, -4, -5, -6, -7]];
-    return signatureTile("key", named("Key", staff), drawn === null ? "" : keyPicture(drawn), set === null, {
+    return signatureTile("key", named("Key", part), drawn === null ? "" : keyPicture(drawn), set === null, {
       choices: [
-        ...unset(keyName(before?.keys[staff] ?? 0), "no sharps or flats", set !== null),
+        ...unset(keyName(before?.keys[part] ?? 0), "no sharps or flats", set !== null),
         ...keys.map((f) => ({ value: String(f), drawn: keyPicture(f), name: keyName(f), caption: majorName(f), wide: f === 0 })),
       ],
       columns: 7,
       current: set === null ? "" : String(set),
       pick: (value) =>
         change((b) => {
-          while (b.keys.length <= staff) b.keys.push(null);
-          b.keys[staff] = value === "" ? null : Number(value);
+          while (b.keys.length <= part) b.keys.push(null);
+          b.keys[part] = value === "" ? null : Number(value);
         }),
     });
   });
-  const clefTiles = staves.map((staff) => {
-    const set = bar.clefs?.[staff] ?? null;
-    const earlier = before?.clefs[staff];
+  const clefTiles = parts.map((part) => {
+    const set = bar.clefs?.[part] ?? null;
+    const earlier = before?.clefs[part];
     const drawn = set ?? (before ? null : "treble");
-    return signatureTile("clef", named("Clef", staff), drawn ? clefPicture(drawn) : "", set === null, {
+    return signatureTile("clef", named("Clef", part), drawn ? clefPicture(drawn) : "", set === null, {
       choices: [
         ...unset(earlier ? clefName(earlier) : "treble, not read", "treble", set !== null),
         ...CLEFS.map(([c, name]) => ({ value: c, drawn: clefPicture(c), name, caption: c === "percussion" ? "Perc." : name.split(",")[0] })),
       ],
       columns: 5,
       current: set ?? "",
-      pick: (value) => change((b) => setClef(b, staff, value === "" ? null : (value as ClefName))),
+      pick: (value) => change((b) => setClef(b, part, value === "" ? null : (value as ClefName))),
     });
   });
   return [...clefTiles, ...keyTiles, timeTile];
@@ -1551,7 +1556,8 @@ function showBar(key: BarKey | null) {
   );
   drawPagePart($<HTMLCanvasElement>("bar-crop"), system.page, lineBounds(i, bar), system.staves[0][1] - system.staves[0][0]);
 
-  $("bar-signatures").replaceChildren(...signatureTiles(key, system.staves.map((_, k) => k), changeBar));
+  $("bar-signatures").replaceChildren(...signatureTiles(key, partsOf(system), changeBar));
+  showLineParts(i);
 
   const resting = bar.multi_rest !== null && bar.multi_rest >= 2;
   $<HTMLInputElement>("bar-rest").checked = resting;
@@ -1576,6 +1582,35 @@ function showBar(key: BarKey | null) {
   ($("bar-join-next") as HTMLButtonElement).disabled = j + 1 >= system.bars.length;
   $("bar-split").classList.toggle("on", splitting);
   $("bar-split-hint").hidden = !splitting;
+}
+
+/// Which part each staff of a line is, to correct where who plays changes.
+function showLineParts(line: number) {
+  const count = partCount(bars);
+  $("line-parts-field").hidden = count < 2;
+  if (count < 2) return;
+  const system = bars.systems[line];
+  const own = partsOf(system);
+  $("line-parts").replaceChildren(
+    ...own.map((part, staff) => {
+      const select = el("select", { ariaLabel: `Staff ${staff + 1}` });
+      for (let p = 0; p < count; p++) {
+        if (p === part || !own.includes(p)) select.append(new Option(`Part ${p + 1}`, String(p), false, p === part));
+      }
+      select.append(new Option("A part of its own", "new"));
+      select.addEventListener("change", () => {
+        const to = select.value === "new" ? "new" : Number(select.value);
+        if (setPart(bars, line, staff, to)) changed();
+      });
+      return el("label", {}, own.length > 1 ? `Staff ${staff + 1}` : "Its staff", select);
+    }),
+  );
+  const rest = count - own.length;
+  const also = sameParts(bars, line).length - 1;
+  $("line-parts-hint").textContent = [
+    rest > 0 ? `${rest === 1 ? "The other part rests" : `The other ${rest} parts rest`} on this line.` : "",
+    also > 0 ? `A change also counts for the next ${also === 1 ? "line" : `${also} lines`}, with the same parts.` : "",
+  ].filter(Boolean).join(" ");
 }
 
 /// With no bar selected: each line's bars, to compare with the sheet.
@@ -1778,7 +1813,7 @@ function placeLine(page: number, y: number) {
     toast("There's no room for a line there: click in the middle of the missed one, or drag a box over it.");
     return;
   }
-  takeLine(addLine(bars, page, x0, x1, staves));
+  takeLine(addLine(bars, page, x0, x1, staves, like.parts));
 }
 
 /// Shows a line just added, then finds its bars on the page, with their
@@ -1844,7 +1879,10 @@ function drawLine(e: MouseEvent) {
     const { x0, x1, y0, y1 } = place();
     if (x1 - x0 < 20 && y1 - y0 < 10) placeLine(page, start.y);
     // Else too thin to be a line.
-    else if (x1 - x0 >= 20 && y1 - y0 >= 10) takeLine(addLine(bars, page, x0, x1, evenStaves(bars, y0, y1)));
+    else if (x1 - x0 >= 20 && y1 - y0 >= 10) {
+      const { staves, parts } = evenStaves(bars, y0, y1);
+      takeLine(addLine(bars, page, x0, x1, staves, parts));
+    }
   };
   document.addEventListener("mousemove", move);
   document.addEventListener("mouseup", up);

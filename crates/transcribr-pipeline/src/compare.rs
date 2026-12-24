@@ -394,6 +394,7 @@ mod tests {
             added: false,
             staves: vec![(0, 40)],
             bars: bars.map(bar).collect(),
+            parts: Vec::new(),
         };
         Structure {
             systems: vec![line(0, 0..count / 2), line(1, count / 2..count)],

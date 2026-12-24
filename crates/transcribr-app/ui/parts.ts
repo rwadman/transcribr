@@ -9,6 +9,7 @@ import {
   inForce,
   keyName,
   keys,
+  partCount,
   span,
   Structure,
   timeName,
@@ -115,7 +116,7 @@ export function fixable(s: Structure, key: BarKey, d: Difference): boolean {
     if (!d.others) return true;
     if (d.mark === "ending" || d.mark === "ending_end") return false;
   }
-  if (d.about === "key" && s.systems[key[0]].staves.length > 1) return false;
+  if (d.about === "key" && partCount(s) > 1) return false;
   const first = barNumbers(s)[key[0]][key[1]];
   const at = d.about === "mark" && d.mark === "repeat_end" ? first + span(barAt(s, key)) - 1 : first;
   return d.number === at;

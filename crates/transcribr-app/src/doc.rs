@@ -176,7 +176,7 @@ impl Doc {
                 };
                 !session
                     .parts
-                    .get(staff)
+                    .get(line.part_of(staff))
                     .is_some_and(|p| p.measures.iter().any(|m| m.reviewed && here(m)))
             });
         }
@@ -300,7 +300,7 @@ impl Doc {
         if page == 0 || page >= self.raw.len() {
             return Err("a part has to keep at least one page".into());
         }
-        let raw = self.raw.split_off(page);
+        let mut raw = self.raw.split_off(page);
         let exact = self.exact.split_off(page);
         let (mut reread, own): (Vec<_>, Vec<_>) = std::mem::take(&mut self.reread)
             .into_iter()
@@ -334,6 +334,15 @@ impl Doc {
                 clefs[k] = clef.or(clefs[k]);
             }
         }
+        // Some may play only before or only after.
+        let used = structure.drop_unused_parts(&mut raw);
+        let of_used = |p: &usize| (keys.get(*p).copied(), clefs.get(*p).copied());
+        (keys, clefs) = used
+            .iter()
+            .map(of_used)
+            .map(|(key, clef)| (key.flatten(), clef.flatten()))
+            .unzip();
+        self.structure.drop_unused_parts(&mut self.raw);
         let read = Structure::of(&raw);
         if let Some(read) = read.systems.first().and_then(|s| s.bars.first()) {
             time = read.time.or(time);
@@ -508,7 +517,7 @@ fn png(image: &image::GrayImage) -> Vec<u8> {
 pub(crate) mod tests {
     use super::*;
     use transcribr_ir::Heading;
-    use transcribr_sanitize::{RawMeasure, RawStaff, RawSystem, SystemBars};
+    use transcribr_sanitize::{RawClef, RawMeasure, RawStaff, RawSystem, SystemBars};
 
     pub(crate) fn blank_page() -> RecognizedPage {
         let image = image::GrayImage::from_pixel(200, 100, image::Luma([255]));
@@ -615,6 +624,7 @@ pub(crate) mod tests {
                 staves: vec![RawStaff {
                     measures: vec![RawMeasure::default()],
                 }],
+                parts: Vec::new(),
             }],
             heading: page.layout.heading.clone(),
         }];
@@ -653,6 +663,7 @@ pub(crate) mod tests {
                 heading: Default::default(),
                 systems: vec![RawSystem {
                     staves: vec![staff],
+                    parts: Vec::new(),
                 }],
             }];
             doc.structure = Structure::of(&doc.raw);
@@ -840,5 +851,54 @@ pub(crate) mod tests {
         assert!(second.reread.iter().all(|r| r.page == 0));
         assert!(second.to_reread(&second.structure).is_empty());
         assert!(second.id != id && second.id != first.id);
+    }
+
+    #[test]
+    fn splitting_off_pages_leaves_each_document_the_parts_that_play_in_it() {
+        // A soloist in treble on the first page, then two others.
+        let staff = |y0: u32, clef, key| RawStaff {
+            measures: vec![RawMeasure {
+                bounds: Some(Bounds {
+                    x0: 10,
+                    y0,
+                    x1: 90,
+                    y1: y0 + 20,
+                }),
+                clef: Some(clef),
+                key: Some(key),
+                time: Some((4, 4)),
+                ..RawMeasure::default()
+            }],
+        };
+        let page = |staves, parts| RawPage {
+            systems: vec![RawSystem { staves, parts }],
+            ..RawPage::default()
+        };
+        let (treble, bass) = (RawClef::Treble, RawClef::Bass);
+        let mut first = sheet();
+        first.raw = vec![
+            page(vec![staff(10, treble, 1)], vec![0]),
+            page(vec![staff(10, treble, 2), staff(50, bass, 3)], vec![1, 2]),
+        ];
+        first.exact = vec![true; 2];
+        first.pages = vec![Vec::new(); 2];
+        let size = PageSize {
+            width: 100,
+            height: 100,
+        };
+        first.sizes = vec![size; 2];
+        first.structure = Structure::of(&first.raw);
+        first.session = Session::from_pages(&first.raw);
+        assert_eq!(first.session.parts.len(), 3);
+
+        let second = first.split_off(1).unwrap();
+        assert_eq!(
+            (first.session.parts.len(), second.session.parts.len()),
+            (1, 2)
+        );
+        assert_eq!(first.structure.systems[0].bars[0].keys, [Some(1)]);
+        let bar = &second.structure.systems[0].bars[0];
+        assert_eq!(bar.keys, [Some(2), Some(3)]);
+        assert_eq!(bar.clefs, [Some(treble), Some(bass)]);
     }
 }
