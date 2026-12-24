@@ -21,6 +21,9 @@ while IFS= read -r file; do
         *.md | docs/* | ml/* | poc/* | eval-results/* | corpus.manifest.toml | \
             .gitignore | */.gitignore | scripts/publish.sh) jobs="" ;;
 
+        # What everything is built with.
+        rust-toolchain.toml) jobs="test app output-gates linux windows" ;;
+
         # How the app is packaged.
         .github/workflows/release.yml | scripts/fetch-models.sh | scripts/version.sh)
             jobs="linux windows" ;;

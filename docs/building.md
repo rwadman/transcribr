@@ -4,7 +4,8 @@ The app has [ready-made downloads](../README.md#installing). Build from source
 for the command-line tool, for a system without a download, or to change the
 code. You need:
 
-- [Rust](https://rustup.rs) 1.92 or later
+- [Rust](https://rustup.rs): the first build downloads the version in
+  `rust-toolchain.toml`. Without rustup, use 1.92 or later
 - [Node.js](https://nodejs.org) 20 or later, for the app
 - an internet connection for the first build, which downloads the
   dependencies and ONNX Runtime
