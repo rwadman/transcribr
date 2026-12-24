@@ -8,7 +8,7 @@ use transcribr_ir::Mark;
 use transcribr_omr::{
     metronome_note, text_markings, Barline, Dynamic, Hairpin, HeadKind, HeaderLine, HeaderReading,
     MeasureBox, MultiRest, PageLayout, Rest, RestKind, Staff, StaffLayout, Stem, SystemLayout,
-    OVER_BARLINE,
+    TupletNumber, OVER_BARLINE,
 };
 use transcribr_sanitize::{RawClef, RawMarkingKind};
 
@@ -767,7 +767,7 @@ type Read = (
     HeaderReading,
     Vec<Head>,
     Vec<Rest>,
-    Vec<(f64, f64, u8)>,
+    Vec<TupletNumber>,
     Option<MultiRest>,
 );
 
@@ -1055,13 +1055,13 @@ impl StaffMeasure<'_, '_> {
     /// Lone digits above or below the staff: tuplet numbers (centre and
     /// number). A digit with a letter or another digit next to it is part
     /// of some text (a chord symbol, a measure number).
-    fn tuplet_marks(&self) -> Vec<(f64, f64, u8)> {
+    fn tuplet_marks(&self) -> Vec<TupletNumber> {
         let sp = self.sp;
-        let mut marks: Vec<(f64, f64, u8)> = self
+        let mut marks: Vec<TupletNumber> = self
             .glyphs
             .iter()
             .filter_map(|g| match g.sym {
-                Sym::TupletDigit(n) if n >= 2 => Some((g.center_x(sp), g.g.y, n)),
+                Sym::TupletDigit(n) if n >= 2 => Some(TupletNumber::lone(g.center_x(sp), g.g.y, n)),
                 _ => None,
             })
             .collect();
@@ -1086,7 +1086,7 @@ impl StaffMeasure<'_, '_> {
             });
             if lone {
                 let w = g.width.unwrap_or(0.5 * g.size);
-                marks.push((x + w / 2.0, y - 0.35 * g.size, n as u8));
+                marks.push(TupletNumber::lone(x + w / 2.0, y - 0.35 * g.size, n as u8));
             }
         }
         marks

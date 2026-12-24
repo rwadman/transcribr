@@ -20,7 +20,7 @@ mod ties;
 
 pub use debug::draw_layout_overlay;
 pub use digits::{DigitReading, DigitTemplates, Glyph, GLYPH_HEIGHT, GLYPH_WIDTH};
-pub use events::{staff_events, staff_events_at, PrintedMark};
+pub use events::{staff_events, staff_events_at, PrintedMark, TupletNumber};
 pub use layout::{
     analyze_page, analyze_page_with, find_bars, given_staff, middle, on_staff, read_given,
     remove_staff_lines, Barline, GivenBar, MeasureBox, PageLayout, StaffLayout, SystemLayout,
