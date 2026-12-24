@@ -179,6 +179,8 @@ marks[0].push({ kind: 'hairpin', crescendo: true, offset: { num: 0, den: 1 }, to
 const markings = (i) => structuredClone({
   markings: marks[i],
   hairpins_from: i === 1 ? [0] : [],
+  slurs_from: marks.flatMap((all, from) => all.filter((m) => m.kind === 'slur' && from < i && m.to_measure >= i).map(() => from)),
+  notes: [[[0, 1], [1, 4], [1, 2], [3, 4]].map(([num, den]) => ({ num, den }))],
   places: [[0, 1], [1, 4], [1, 2], [3, 4]].map(([num, den]) => ({ num, den })),
   beat_den: 4,
 });
@@ -350,6 +352,41 @@ const mouse = (target, type, x, y) =>
     button('#barline-after', 'End + start').click();
     await wait(100);
     check($$('.mark.repeat_both').length === 1, 'bars: an end + start repeat is marked');
+
+    // Endings: a first one goes to the repeat, the next one starts after it.
+    const brackets = () => $$('.bar-box .ending').map((e) => e.closest('.box').dataset.key + ' ' + e.textContent + (e.classList.contains('hook') ? ']' : '')).join(', ');
+    const ending = async (label) => { button('#ending', label).click(); await wait(50); };
+    $('.bar-box[data-key="0/0"]').click();
+    await wait(50);
+    check(button('#ending', 'None').classList.contains('on'), 'bars: no ending to begin with');
+    await ending('4.');
+    check(brackets() === '0/0 4., 0/1 ]', 'bars: an ending goes to the repeat: ' + brackets());
+    await ending('1.');
+    check(brackets() === '0/0 1., 0/1 ]', 'bars: its number is put right: ' + brackets());
+    $('.bar-box[data-key="0/2"]').click();
+    await wait(50);
+    await ending('2.');
+    check(brackets() === '0/0 1., 0/1 ], 0/2 2.', 'bars: the second ending: ' + brackets());
+    $('#ending select').value = '4';
+    $('#ending select').dispatchEvent(new Event('change'));
+    await wait(50);
+    check(brackets() === '0/0 1., 0/1 ], 0/2 2., 0/3 , 1/0 ', 'bars: made longer, over the line break: ' + brackets());
+    $('.bar-box[data-key="0/3"]').click();
+    await wait(50);
+    await ending('Start 3.');
+    check(brackets() === '0/0 1., 0/1 ], 0/2 2.], 0/3 3., 1/0 ', 'bars: another starts inside it: ' + brackets());
+    $('#ending input[type=text]').value = '3-4';
+    $('#ending input[type=text]').dispatchEvent(new Event('change'));
+    await wait(50);
+    check(brackets().includes('0/3 3. 4.'), 'bars: several numbers: ' + brackets());
+    for (const j of [3, 2, 0]) {
+      $('.bar-box[data-key="0/' + j + '"]').click();
+      await wait(50);
+      await ending('None');
+    }
+    check(brackets() === '', 'bars: all endings removed: ' + brackets());
+    $('.bar-box[data-key="0/1"]').click();
+    await wait(50);
 
     // The time and key: where they're set, by the bar's number.
     const signs = () => $$('.bar-number .signatures').map((s) => s.closest('.box').dataset.key + ' ' + s.textContent).join(', ');
@@ -852,6 +889,35 @@ const mouse = (target, type, x, y) =>
     $('.box[data-key="0/2"]').click();
     await wait(200);
 
+    // A slur: over the bar's notes, then on to one in another bar.
+    mouse($('.strip'), 'mousedown', ...beat(1));
+    const slurs = () => JSON.stringify(marks[2].filter((m) => m.kind === 'slur').map((m) => [m.offset, m.to_measure, m.to].map((x) => x.den ? x.num + '/' + x.den : x)));
+    tool('Slur');
+    await wait(200);
+    check(slurs() === '[["0/1",2,"3/4"]]', 'notes: a slur over the bar: ' + slurs());
+    set('.marking.of-slur select[title="Bar it ends in"]', '3');
+    await wait(200);
+    set('.marking.of-slur select[title^="Note it ends"]', '1/4');
+    await wait(200);
+    check(slurs() === '[["0/1",3,"1/4"]]', 'notes: a slur to a note in the next bar: ' + slurs());
+    $('.box[data-key="0/3"]').click();
+    await wait(200);
+    check(text('#markings').includes('A slur runs into this bar from bar 3'), 'notes: bar 4 names the slur into it: ' + text('#markings'));
+    $('.box[data-key="0/2"]').click();
+    await wait(200);
+    mouse($('.strip'), 'mousedown', ...beat(1));
+    tool('Slur');
+    await wait(200);
+    check(slurs() === '[]', 'notes: Slur again removes it: ' + slurs());
+    // From the last note, to the next bar's first.
+    mouse($('.strip'), 'mousedown', ...beat(4));
+    tool('Slur');
+    await wait(200);
+    check(slurs() === '[["3/4",3,"0/1"]]', 'notes: a slur over the barline: ' + slurs());
+    key('Backspace');
+    await wait(200);
+    check(slurs() === '[]', 'notes: Backspace removes it: ' + slurs());
+
     key('e');
     await wait(300);
     check($('#markings').hidden, 'notes: no dynamics while writing a bar');
@@ -859,6 +925,27 @@ const mouse = (target, type, x, y) =>
     check(!$('#editor').hidden, 'notes: E opens the rhythm editor');
     check($$('#chips .chip:not(.end)').length === 4, 'notes: the editor shows 4 notes, not ' + $$('#chips .chip:not(.end)').length);
     check(text('#fit').length > 0, 'notes: the editor says whether the bar adds up');
+    // T ties, J spells the other way, and two dots are among the rest.
+    const tied = () => $$('#chips .chip')[0].querySelectorAll('.tie:not(.in)').length;
+    key('t');
+    check(tied() === 1, 'notes: T ties');
+    key('t');
+    check(tied() === 0, 'notes: and T again unties');
+    const spelled = () => $$('#chips .pitch')[0].textContent;
+    key('ArrowUp');
+    key('ArrowUp');
+    check(spelled() === 'F♯4', 'notes: up two is F sharp: ' + spelled());
+    key('j');
+    check(spelled() === 'G♭4', 'notes: J spells it the other way: ' + spelled());
+    key('j');
+    check(spelled() === 'F♯4', 'notes: and back: ' + spelled());
+    key('ArrowDown');
+    key('ArrowDown');
+    $('#t-double-dot').click();
+    check($('#t-double-dot').classList.contains('on') && !$('#t-dot').classList.contains('on') && !$('#mark-row').hidden, 'notes: a double dot');
+    $('#t-double-dot').click();
+    check(!$('#t-double-dot').classList.contains('on'), 'notes: and none again');
+    $('#t-marks').click();
     key('c');
     key('ArrowUp');
     await wait(100);

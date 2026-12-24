@@ -17,9 +17,11 @@ use transcribr_ir::{
     Voice,
 };
 
+use crate::markings::Slur;
 use crate::music::{self, MeasureVoices, Ties};
 use crate::{
-    consensus_time, four_four, link_ties, time_by_rhythm, RawClef, RawMeasure, RawPage, RawSystem,
+    consensus_time, four_four, link_slur, link_ties, time_by_rhythm, RawClef, RawMeasure, RawPage,
+    RawSystem,
 };
 
 /// How many readings of a measure are kept, the default included.
@@ -455,7 +457,14 @@ impl Place {
     fn marking(&self, m: &crate::RawMarking) -> Rational {
         match m.offset.and_then(Fraction::to_offset) {
             Some(offset) if offset < self.length => offset,
-            Some(_) if matches!(m.kind, crate::RawMarkingKind::WedgeStop) => self.length,
+            Some(_)
+                if matches!(
+                    m.kind,
+                    crate::RawMarkingKind::WedgeStop | crate::RawMarkingKind::SlurStop { .. }
+                ) =>
+            {
+                self.length
+            }
             Some(_) => self.onsets.last().copied().unwrap_or(Rational::ZERO),
             None if crate::markings::is_wedge(m) => self.hairpin_end(m),
             None => self.offset(m.before, m.before_upper, m.at),
@@ -480,8 +489,8 @@ impl Place {
     ) -> Vec<(Rational, usize, &'a crate::RawMarking)> {
         use crate::RawMarkingKind as K;
         let rank = |m: &crate::RawMarking| match m.kind {
-            K::WedgeStop => 0,
-            K::WedgeStart { .. } => 2,
+            K::WedgeStop | K::SlurStop { .. } => 0,
+            K::WedgeStart { .. } | K::SlurStart { .. } => 2,
             _ => 1,
         };
         let mut sorted: Vec<_> = markings
@@ -562,6 +571,8 @@ fn directions(
                 *open = false;
                 DirectionKind::WedgeStop
             }
+            // On the notes, not beside them.
+            K::SlurStart { .. } | K::SlurStop { .. } => continue,
             K::Rehearsal(r) => DirectionKind::Rehearsal(r.clone()),
             K::Tempo {
                 beat_den,
@@ -1353,6 +1364,8 @@ impl Session {
             .map(|part| {
                 let mut measures: Vec<Measure> = Vec::new();
                 let mut ties: Vec<Vec<Ties>> = Vec::new();
+                // Which of the score's measures each of the page's is.
+                let mut places: Vec<usize> = Vec::new();
                 let mut wedge_open = false;
                 for (index, m) in part.measures.iter().enumerate() {
                     let length = m.length.to_rational()?;
@@ -1385,6 +1398,7 @@ impl Session {
                     if part.flagged(index) {
                         first = first.with_flag();
                     }
+                    places.push(measures.len());
                     measures.push(first);
                     ties.push(measure_ties);
                     ties.extend((1..count).map(|_| Vec::new()));
@@ -1423,6 +1437,14 @@ impl Session {
                 }
                 let mut builder = PartBuilder::new();
                 link_ties(&mut measures, &ties, &mut builder.ties);
+                for slur in part.slurs() {
+                    let slur = Slur {
+                        from: (places[slur.from.0], slur.from.1),
+                        to: (places[slur.to.0], slur.to.1),
+                        ..slur
+                    };
+                    link_slur(&mut measures, slur, &mut builder.slurs);
+                }
                 builder.finish(part.name.clone(), measures).ok()
             })
             .collect();

@@ -455,8 +455,8 @@ pub fn is_mxl(path: &Path) -> bool {
 
 /// A measure to show as notation: a verified MusicXML score with the
 /// clef, key and time in force there. Around the measure are the ones
-/// that ties lead in from and out to, if any, so that those ties, and an
-/// accidental one carries in, are written as they will be in the score.
+/// that ties and slurs lead in from and out to, if any, so that those, and
+/// an accidental a tie carries in, are written as they will be in the score.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snippet {
     pub musicxml: String,
@@ -606,18 +606,25 @@ fn snippet(session: &Session, part: usize, measure: usize, reading: &Reading) ->
         one.reviewed = true;
         one
     };
-    let write = |measures| {
-        let score = Session {
-            parts: vec![transcribr_sanitize::SessionPart {
-                name: String::new(),
-                measures,
-            }],
-            instrument: None,
-            heading: Default::default(),
-        }
-        .score();
-        transcribr_musicxml::write_beamed(&score)
-    };
+    // `measures` are those from `first` on, and one more if `onward`.
+    let write =
+        |mut measures: Vec<transcribr_sanitize::SessionMeasure>, first: usize, onward: bool| {
+            for (at, end) in session.slurs_around(part, first, measure, onward) {
+                if let Some(m) = measures.get_mut(at) {
+                    m.markings.push(end);
+                }
+            }
+            let score = Session {
+                parts: vec![transcribr_sanitize::SessionPart {
+                    name: String::new(),
+                    measures,
+                }],
+                instrument: None,
+                heading: Default::default(),
+            }
+            .score();
+            transcribr_musicxml::write_beamed(&score)
+        };
 
     // The measures before, as far back as ties lead on into this one.
     let mut first = measure;
@@ -628,12 +635,18 @@ fn snippet(session: &Session, part: usize, measure: usize, reading: &Reading) ->
     {
         first -= 1;
     }
-    let after = tied_to(reading, source.measures[measure].length);
+    // Or the one that a slur leads in from.
+    let (into, on) = session.slurs_across(part, measure);
+    if first == measure && !into.is_empty() {
+        first -= 1;
+    }
+    let after = led_to(reading, source.measures[measure].length, &on);
     if first < measure || after.is_some() {
         let mut measures: Vec<_> = (first..measure)
             .map(|at| alone(at, source.reading(at).clone(), in_force(at)))
             .collect();
         measures.push(alone(measure, reading.clone(), in_force(measure)));
+        let onward = after.is_some();
         if let Some(after) = after {
             let mut next = alone(measure, after, Attributes::default());
             next.chords.clear();
@@ -641,7 +654,7 @@ fn snippet(session: &Session, part: usize, measure: usize, reading: &Reading) ->
             next.structure = Default::default();
             measures.push(next);
         }
-        let written = write(measures);
+        let written = write(measures, first, onward);
         if !written.fell_back_to_skeleton {
             let snippet = Snippet {
                 musicxml: written.musicxml,
@@ -650,7 +663,8 @@ fn snippet(session: &Session, part: usize, measure: usize, reading: &Reading) ->
             return (snippet, false);
         }
     }
-    let written = write(vec![alone(measure, reading.clone(), in_force(measure))]);
+    let alone = alone(measure, reading.clone(), in_force(measure));
+    let written = write(vec![alone], measure, false);
     let snippet = Snippet {
         musicxml: written.musicxml,
         measure: 1,
@@ -677,11 +691,27 @@ fn held_through(reading: &Reading) -> bool {
     voices.any(|v| v.events.len() == 1 && !tied_out(v).is_empty())
 }
 
-/// A measure of `length` starting with the notes `reading` ties on to,
-/// for its ties to lead to whatever the next measure was read as (it may
-/// not be right yet). `None` if it ties nothing on.
-fn tied_to(reading: &Reading, length: Fraction) -> Option<Reading> {
-    if !ties_on(reading) {
+/// A measure of `length` starting with the notes `reading` ties on to, and
+/// in the voices `slurred` on, with a note where theirs ends: for its ties
+/// and slurs to lead to whatever the next measure was read as (it may not
+/// be right yet). `None` if nothing leads on.
+fn led_to(reading: &Reading, length: Fraction, slurred: &[usize]) -> Option<Reading> {
+    let last_notes = |voice: &ReadingVoice| {
+        voice.events.iter().rev().find_map(|e| match e {
+            ReadingEvent::Notes { pitches, .. } => Some(pitches.clone()),
+            ReadingEvent::Rest { .. } => None,
+        })
+    };
+    let led: Vec<Vec<SessionPitch>> = reading
+        .voices
+        .iter()
+        .enumerate()
+        .map(|(v, voice)| match tied_out(voice) {
+            [] if slurred.contains(&v) => last_notes(voice).unwrap_or_default(),
+            tied => tied.to_vec(),
+        })
+        .collect();
+    if led.iter().all(Vec::is_empty) {
         return None;
     }
     // The length in plain note values, longest first.
@@ -697,13 +727,11 @@ fn tied_to(reading: &Reading, length: Fraction) -> Option<Reading> {
             };
         }
     }
-    let voices = reading
-        .voices
+    let voices = led
         .iter()
-        .map(|voice| {
-            let tied = tied_out(voice);
+        .map(|led| {
             let events = values.iter().enumerate().map(|(i, &duration)| {
-                if i > 0 || tied.is_empty() {
+                if i > 0 || led.is_empty() {
                     return ReadingEvent::Rest {
                         duration,
                         marks: Vec::new(),
@@ -712,7 +740,7 @@ fn tied_to(reading: &Reading, length: Fraction) -> Option<Reading> {
                 ReadingEvent::Notes {
                     marks: Vec::new(),
                     duration,
-                    pitches: tied.to_vec(),
+                    pitches: led.clone(),
                     tied: Vec::new(),
                     slash: false,
                     cross: false,
@@ -1029,5 +1057,43 @@ mod tests {
         assert_eq!(&mxl.bytes[..2], b"PK");
         assert!(is_mxl(Path::new("a/b.MXL")));
         assert!(!is_mxl(Path::new("a/b.musicxml")));
+    }
+
+    #[test]
+    fn a_bar_shows_the_slurs_across_its_barlines() {
+        let mut session = Session::from_pages(&[page()]);
+        let at = |num, den| Fraction { num, den };
+        let slur = Marking {
+            offset: at(1, 4),
+            below: false,
+            kind: transcribr_sanitize::MarkingKind::Slur {
+                voice: 0,
+                to_measure: 2,
+                to: at(1, 4),
+            },
+        };
+        set_markings(&mut session, 0, 0, &[slur]).unwrap();
+        // How many slurs start and stop in each measure of a bar's snippet,
+        // and which is the bar.
+        let shown = |measure| {
+            let snippet = placed_musicxml(&session, 0, measure).unwrap().snippet;
+            let ends: Vec<(usize, usize)> = snippet
+                .musicxml
+                .split("<measure ")
+                .skip(1)
+                .map(|m| {
+                    let count = |kind: &str| {
+                        m.matches(&format!("<slur number=\"1\" type=\"{kind}\""))
+                            .count()
+                    };
+                    (count("start"), count("stop"))
+                })
+                .collect();
+            (ends, snippet.measure)
+        };
+        assert_eq!(shown(0), (vec![(1, 0), (0, 1)], 1));
+        assert_eq!(shown(1), (vec![(1, 0), (0, 0), (0, 1)], 2));
+        assert_eq!(shown(2), (vec![(1, 0), (0, 1)], 2));
+        assert_eq!(shown(3).0, vec![(0, 0)]);
     }
 }

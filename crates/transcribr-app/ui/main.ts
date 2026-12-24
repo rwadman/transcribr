@@ -7,18 +7,25 @@
 import {
   BarMarkings,
   BEATS,
+  chordParts,
+  CHORDS,
+  chordText,
   compare,
   DYNAMICS,
+  isLine,
+  Line,
   Marking,
   newMarking,
   placeName,
   placeOf,
-  placeValue, chordParts, CHORDS, chordText } from "./markings.js";
+  placeValue,
+  slurStart,
+} from "./markings.js";
 import { el } from "./dom.js";
 import { closeMenu, Menu, openMenu } from "./menu.js";
 import { PlacedBox, PlacedSnippet, renderSnippet, Snippet } from "./notation.js";
 import { drawPages } from "./rendering.js";
-import { face, hairpin, movable, strip, chordFace } from "./strip.js";
+import { face, hairpin, movable, slur, strip, chordFace } from "./strip.js";
 import {
   Clef,
   Draft,
@@ -60,6 +67,14 @@ import {
   BarKey,
   BARLINES,
   barAt,
+  dropEnding,
+  endEnding,
+  Ending,
+  endingAt,
+  endingNumbers,
+  endings,
+  nextNumber,
+  setEnding,
   barlineAfter,
   barlinesAfter,
   barCount,
@@ -1165,6 +1180,9 @@ function lineBounds(system: number, bar: Bar): Bounds {
 
 function renderBarBoxes() {
   const numbers = numberBars(bars);
+  const over = endings(bars);
+  // Among all lines' bars.
+  let at = 0;
   bars.systems.forEach((system, i) => {
     const size = doc!.pages[system.page];
     const pad = margin(system);
@@ -1191,6 +1209,9 @@ function renderBarBoxes() {
       if (last) closing = closing === "repeat_both" ? "repeat_end" : closing === "repeat_start" ? "regular" : closing;
       if (closing !== "regular") box.append(barlineMark("end", closing));
       if (j === 0 && bar.structure.repeat_start) box.append(barlineMark("start", "repeat_start"));
+      const ending = over.find((e) => e.from <= at && at <= e.to);
+      if (ending) box.append(endingMark(ending, at));
+      at++;
       box.addEventListener("click", (e) => clickBar([i, j], e));
       box.addEventListener("mousemove", (e) => moveGuide([i, j], e));
       box.addEventListener("mouseleave", () => ($("pages").querySelector<HTMLElement>(".split-guide")?.remove()));
@@ -1275,6 +1296,94 @@ function dragLineEdge(line: number, edge: "top" | "bottom", e: MouseEvent) {
   };
   document.addEventListener("mousemove", move);
   document.addEventListener("mouseup", up);
+}
+
+/// An ending's bracket over the bar at `at`, as far as it goes there.
+function endingMark(ending: Ending, at: number) {
+  const { from, to, numbers, hook } = ending;
+  const mark = el("span", { className: "ending", title: `Ending ${endingName(numbers)}` });
+  mark.classList.toggle("from", at === from);
+  mark.classList.toggle("hook", at === to && hook);
+  if (at === from) mark.append(endingName(numbers));
+  return mark;
+}
+
+/// "1." or "1. 2.", as printed.
+const endingName = (numbers: string) => endingNumbers(numbers)?.replace(/(\d+),?/g, "$1.") ?? numbers;
+
+/// What there is to set of the ending over a bar: its number, and how far
+/// it goes. With none there, a number starts one.
+function showEnding(key: BarKey) {
+  const all = allBars(bars);
+  const at = all.findIndex((k) => sameBar(k, key));
+  const ending = endingAt(bars, at);
+  const own = ending ? endingNumbers(ending.numbers) ?? ending.numbers : null;
+  const usual = ["1", "2", "3", "4"];
+  const button = (label: string, title: string, on: boolean, use: () => void) => {
+    const b = el("button", { className: on ? "on" : "", title }, label);
+    b.addEventListener("click", () => changeBar(use));
+    return b;
+  };
+  const other = el("input", {
+    type: "text",
+    ariaLabel: "Other numbers",
+    title: "Other numbers, such as 1, 2",
+    placeholder: "1, 2…",
+    value: own && !usual.includes(own) ? own : "",
+  });
+  other.addEventListener("change", () => {
+    const numbers = endingNumbers(other.value);
+    if (numbers) changeBar(() => setEnding(bars, at, numbers));
+    else {
+      if (other.value.trim()) toast(`“${other.value}” isn't an ending's number: write it like 1 or 1, 2.`);
+      showEnding(key);
+    }
+  });
+  const rows: HTMLElement[] = [
+    button("None", ending ? "Remove this ending" : "No ending here", !ending, () => dropEnding(bars, at)),
+    ...usual.map((n) => button(`${n}.`, ending ? `Make it ending ${n}` : `Start ending ${n} here`, own === n, () => setEnding(bars, at, n))),
+    other,
+  ];
+  if (ending) {
+    const numbers = numberBars(bars);
+    const nameOf = (k: number) => {
+      const bar = barAt(bars, all[k]);
+      return `bar ${numbers[all[k][0]][all[k][1]] + span(bar) - 1}`;
+    };
+    // As far as the next ending; two lines of music or so.
+    const next = endings(bars).find((e) => e.from > ending.from);
+    const last = Math.min((next?.from ?? all.length) - 1, Math.max(ending.from + 12, ending.to));
+    const until = el(
+      "select",
+      { ariaLabel: "Bar the ending goes to", title: "Bar the ending goes to" },
+      ...Array.from({ length: last - ending.from + 1 }, (_, n) =>
+        option(String(ending.from + n), nameOf(ending.from + n), ending.from + n === ending.to),
+      ),
+    );
+    until.addEventListener("change", () => {
+      const to = Number(until.value);
+      changeBar(() => endEnding(bars, at, to, ending.hook));
+      // This bar is out of it now: the ending is still what's being set.
+      if (to < at) selectBar(all[to]);
+    });
+    const closed = el("input", { type: "checkbox", checked: ending.hook });
+    closed.addEventListener("change", () => changeBar(() => endEnding(bars, at, ending.to, closed.checked)));
+    const [i, j] = all[ending.from];
+    rows.push(
+      el(
+        "div",
+        { className: "ending-extent" },
+        `From bar ${numbers[i][j]} to`,
+        until,
+        el("label", { className: "check", title: "The bracket's end has a hook down, as before a repeat" }, closed, "Closed"),
+      ),
+    );
+    if (at > ending.from) {
+      const n = nextNumber(ending.numbers);
+      rows.push(button(`Start ${n}. here`, "End this ending at the bar before, and start the next one here", false, () => setEnding(bars, at, n, true)));
+    }
+  }
+  $("ending").replaceChildren(...rows);
 }
 
 function barlineMark(side: "start" | "end", kind: string) {
@@ -1564,6 +1673,8 @@ function showBar(key: BarKey | null) {
       }),
     );
   }
+
+  showEnding(key);
 
   $("remove-line").hidden = !system.added;
   ($("bar-join-prev") as HTMLButtonElement).disabled = j === 0;
@@ -2121,7 +2232,7 @@ async function pickBar(key: Key) {
   onward();
 }
 
-// ---- Chords, dynamics and text ----
+// ---- Chords, dynamics, slurs and text ----
 
 /// The current bar's, as last sent or received; a text being added has
 /// nothing in it yet and isn't sent.
@@ -2161,11 +2272,11 @@ function renderMarkings(key: Key) {
     $("markings-body").replaceChildren(...["marking-from", "marking-tools", "marking-strip", "marking-row"].map((id) => el("div", { id })));
   }
   $("marking-from").replaceChildren(
-    ...now.hairpins_from.map((from) =>
+    ...runningIn(now).map(([what, from]) =>
       el(
         "div",
         { className: "same-row" },
-        el("span", {}, "A hairpin runs into this bar from "),
+        el("span", {}, `A ${what} runs into this bar from `),
         barChip(p, from, `bar ${barNumbers[p][from]}`, "Go to the bar it starts in", () => select([p, from])),
       ),
     ),
@@ -2180,6 +2291,12 @@ function renderMarkings(key: Key) {
   // Keys go to the one picked, unless something is being written.
   if (picked && !isBlank(picked) && !(document.activeElement instanceof HTMLInputElement)) focusPicked();
 }
+
+/// The hairpins and slurs from earlier bars, and where they start.
+const runningIn = (now: BarMarkings) => [
+  ...now.hairpins_from.map((from) => ["hairpin", from] as const),
+  ...now.slurs_from.map((from) => ["slur", from] as const),
+];
 
 /// The buttons already there stay, so that the one just clicked doesn't
 /// blink, and become as `rows` has them.
@@ -2206,7 +2323,7 @@ function drawMarkings(key: Key) {
   const [p, measure] = key;
   const shown = now.markings.filter((m) => !isBlank(m));
   $("markings-summary").replaceChildren(
-    ...now.hairpins_from.map((from) => el("span", {}, `hairpin from bar ${barNumbers[p][from]}`)),
+    ...runningIn(now).map(([what, from]) => el("span", {}, `${what} from bar ${barNumbers[p][from]}`)),
     ...shown.map(face),
   );
   const focused = $("marking-strip").contains(document.activeElement);
@@ -2263,7 +2380,7 @@ function markingTools(key: Key): HTMLElement[] {
   /// The one of `kind` picked, or at the place picked.
   const there = (kind: Marking["kind"]) =>
     picked?.kind === kind ? picked : now.markings.find((m) => m.kind === kind && compare(m.offset, markAt) === 0);
-  const add = (kind: Marking["kind"]) => {
+  const add = (kind: Exclude<Marking["kind"], "slur">) => {
     const made = newMarking(kind, now, key[1], measureAt(key).length, markAt);
     const was = removedMarkings.get(removedId(key, kind));
     if (was) {
@@ -2298,6 +2415,8 @@ function markingTools(key: Key): HTMLElement[] {
       saveMarkings(key);
     });
   };
+  const slurred = there("slur");
+  const slurTool = tool(slur(), "Slur", slurred, () => addSlur(key));
   /// One with something to write in it; what it said before comes back.
   const written = (kind: "words" | "rehearsal" | "tempo" | "chord", what: Node, title: string) =>
     tool(what, title, there(kind), () => {
@@ -2311,7 +2430,7 @@ function markingTools(key: Key): HTMLElement[] {
   tempo.innerHTML = glyph(false, 2, 0);
   tempo.append("=");
   return [
-    el("div", { className: "mark-tools" }, ...DYNAMICS.slice(0, 8).map(dynamic), wedge(true), wedge(false)),
+    el("div", { className: "mark-tools" }, ...DYNAMICS.slice(0, 8).map(dynamic), wedge(true), wedge(false), slurTool),
     el(
       "div",
       { className: "mark-tools" },
@@ -2322,6 +2441,31 @@ function markingTools(key: Key): HTMLElement[] {
       written("rehearsal", el("span", { className: "rehearsal" }, "A"), "Rehearsal mark"),
     ),
   ];
+}
+
+/// A slur from the note at the place picked to the bar's last note, or
+/// from that one, to the next bar's first.
+async function addSlur(key: Key) {
+  const now = marked!;
+  const [p, measure] = key;
+  const voice = Math.max(0, now.notes.findIndex((notes) => notes.length > 0));
+  const notes = now.notes[voice] ?? [];
+  const from = slurStart(notes, markAt);
+  if (!from) return toast("There is no note in this bar for a slur to start at.");
+  const already = now.markings.find((m) => m.kind === "slur" && m.voice === voice && compare(m.offset, from) === 0);
+  if (already) return pickMarking(key, already);
+  let to = { to_measure: measure, to: notes[notes.length - 1] };
+  if (compare(to.to, from) <= 0) {
+    const next = measure + 1 < doc!.session.parts[p].measures.length ? await markingsOf([p, measure + 1]).catch(() => null) : null;
+    // Another bar may have been selected meanwhile.
+    if (marked !== now || !same(current, key)) return;
+    const first = next?.notes[voice]?.[0];
+    if (!first) return toast("There is no note after this one for a slur to go to.");
+    to = { to_measure: measure + 1, to: first };
+  }
+  picked = { kind: "slur", voice, offset: from, below: false, ...to };
+  now.markings.push(picked);
+  saveMarkings(key);
 }
 
 const isBlank = (m: Marking) => "text" in m && !m.text.trim();
@@ -2375,6 +2519,9 @@ function markingRow(key: Key, m: Marking): HTMLElement {
       break;
     case "hairpin":
       fields.push("until", ...hairpinEnd(key, m, save));
+      break;
+    case "slur":
+      fields.push(...slurFields(key, m, save));
       break;
     case "tempo":
       fields.push(
@@ -2519,14 +2666,65 @@ function chordRefused(key: Key, at: Fraction, typed: string) {
   field.select();
 }
 
-/// Where a hairpin ends: the bar, and the place in it. The places are
-/// those of the bar it ends in.
-function hairpinEnd(key: Key, m: Extract<Marking, { kind: "hairpin" }>, save: () => void): HTMLElement[] {
+/// A slur's voice, if there are several, and the note it ends at: the bar,
+/// and which of the notes in it.
+function slurFields(key: Key, m: Extract<Marking, { kind: "slur" }>, save: () => void): (HTMLElement | string)[] {
   const [p, i] = key;
+  const now = marked!;
+  /// The notes of `voice` it can end at in a bar.
+  const endings = (to: BarMarkings, measure: number, voice: number, from: Fraction) =>
+    (to.notes[voice] ?? []).filter((f) => measure > i || compare(f, from) > 0);
+  const notesOf = async (measure: number) => (measure === i ? now : markingsOf([p, measure]));
+  /// Changes it to end at the last note of `measure`, if there is one.
+  const end = async (measure: number, voice = m.voice) => {
+    const to = await notesOf(measure).catch(() => null);
+    if (marked !== now || !now.markings.includes(m)) return;
+    const offset = slurStart(now.notes[voice] ?? [], m.offset);
+    const last = to && offset && endings(to, measure, voice, offset).pop();
+    if (last) {
+      Object.assign(m, { voice, offset, to_measure: measure, to: last });
+      save();
+    } else {
+      toast("There is no note there for the slur to go to.");
+      renderMarkings(key);
+    }
+  };
+  const bar = endBar(key, m);
+  bar.addEventListener("change", () => end(Number(bar.value)));
+  const place = el("select", { ariaLabel: "Note it ends at in that bar", title: "Note it ends at in that bar" });
+  notesOf(m.to_measure).then(
+    (to) => {
+      const all = endings(to, m.to_measure, m.voice, m.offset);
+      if (!all.some((f) => compare(f, m.to) === 0)) all.push(m.to);
+      place.replaceChildren(
+        ...all.sort(compare).map((f) => option(placeValue(f), placeName(f, to.beat_den), compare(f, m.to) === 0)),
+      );
+    },
+    () => {},
+  );
+  place.addEventListener("change", () => {
+    m.to = placeOf(place.value);
+    save();
+  });
+  const fields: (HTMLElement | string)[] = ["to the note in", bar, "at", place];
+  if (now.notes.length > 1) {
+    const voice = el(
+      "select",
+      { ariaLabel: "Voice it's over", title: "Voice it's over" },
+      ...now.notes.map((_, v) => option(String(v), `voice ${v + 1}`, v === m.voice)),
+    );
+    voice.addEventListener("change", () => end(m.to_measure, Number(voice.value)));
+    fields.unshift(voice);
+  }
+  return fields;
+}
+
+/// The bars a hairpin or slur can end in, to choose from.
+function endBar([p, i]: Key, m: Line): HTMLSelectElement {
   const measures = doc!.session.parts[p].measures;
   // Two lines of music or so; further if it's there already.
   const last = Math.min(measures.length - 1, Math.max(i + 12, m.to_measure));
-  const bar = el(
+  return el(
     "select",
     { ariaLabel: "Bar it ends in", title: "Bar it ends in" },
     ...Array.from({ length: last - i + 1 }, (_, n) => {
@@ -2534,6 +2732,14 @@ function hairpinEnd(key: Key, m: Extract<Marking, { kind: "hairpin" }>, save: ()
       return option(String(to), n === 0 ? "this bar" : `bar ${barNumbers[p][to]}`, to === m.to_measure);
     }),
   );
+}
+
+/// Where a hairpin ends: the bar, and the place in it. The places are
+/// those of the bar it ends in.
+function hairpinEnd(key: Key, m: Extract<Marking, { kind: "hairpin" }>, save: () => void): HTMLElement[] {
+  const [p, i] = key;
+  const measures = doc!.session.parts[p].measures;
+  const bar = endBar(key, m);
   bar.addEventListener("change", () => {
     m.to_measure = Number(bar.value);
     m.to = measures[m.to_measure].length;
@@ -2563,6 +2769,7 @@ const sameMarking = (a: Marking, b: Marking) =>
   a.kind === b.kind &&
   a.below === b.below &&
   compare(a.offset, b.offset) === 0 &&
+  (a.kind !== "slur" || b.kind !== "slur" || a.voice === b.voice) &&
   (!("text" in a) || !("text" in b) || a.text === b.text);
 
 /// Whether these are the same markings, in whatever order.
@@ -2581,7 +2788,7 @@ async function saveMarkings(key: Key, redraw = true): Promise<boolean> {
   const ticket = ++markingsSent;
   const blank = marked!.markings.filter((m) => isBlank(m) && m === picked);
   const markings = marked!.markings.filter((m) => !isBlank(m));
-  const from = marked!.hairpins_from;
+  const from = runningIn(marked!);
   if (redraw) renderMarkings(key);
   let now: BarMarkings;
   try {
@@ -2596,10 +2803,10 @@ async function saveMarkings(key: Key, redraw = true): Promise<boolean> {
     return false;
   }
   measureAt(key).marked_by_hand = true;
-  for (const m of now.markings) if (m.kind === "hairpin") measureAt([part, m.to_measure]).marked_by_hand = true;
+  for (const m of now.markings) if (isLine(m)) measureAt([part, m.to_measure]).marked_by_hand = true;
   markChanged();
   if (ticket !== markingsSent || !same(current, key)) return true;
-  if (sameAll(now.markings, markings) && String(now.hairpins_from) === String(from)) {
+  if (sameAll(now.markings, markings) && String(runningIn(now)) === String(from)) {
     // As shown already, but for what was typed.
     if (!redraw) drawMarkings(key);
   } else if (redraw) {
@@ -2723,7 +2930,8 @@ function renderEditor() {
   document.querySelectorAll<HTMLElement>("#values button").forEach((b) => {
     b.classList.toggle("on", Number(b.dataset.value) === value.value);
   });
-  $("t-dot").classList.toggle("on", value.dots > 0);
+  $("t-dot").classList.toggle("on", value.dots === 1);
+  $("t-double-dot").classList.toggle("on", value.dots === 2);
   $("t-rest").classList.toggle("on", !!note?.rest);
   // At the end, marks go to the last note, as arrows do.
   const marked = note ?? d.notes[d.notes.length - 1];
@@ -2733,7 +2941,7 @@ function renderEditor() {
     b.disabled = !marked || !fits(mark, marked.rest);
   });
   // One that's hidden isn't kept from sight if the note has it.
-  if (marked?.marks.some((m) => OTHERS.includes(m))) $("mark-row").hidden = false;
+  if (value.dots === 2 || marked?.marks.some((m) => OTHERS.includes(m))) $("mark-row").hidden = false;
   $("t-marks").classList.toggle("on", !$("mark-row").hidden);
   $("t-tie").classList.toggle("on", !!note?.tied.length);
   ($("t-tie") as HTMLButtonElement).disabled = !note || note.rest;
@@ -2823,9 +3031,9 @@ function makeTuplet(actual: number, normal?: number) {
 
 /// Keys while writing a bar, MuseScore's where it has them: 2–7 for
 /// 32nd to whole, "." dot, W and Q twice and half as long (with Shift, to
-/// the next value, dotted ones among them), 0 rest, + tie, ⌘2–⌘9 a
+/// the next value, dotted ones among them), 0 rest, T or + tie, ⌘2–⌘9 a
 /// tuplet, A–G a pitch (with Shift, added to the chord), ↑↓ a semitone,
-/// ⌘↑↓ an octave, ⇧S staccato, ⇧N tenuto, ⇧V accent, ⇧O marcato.
+/// ⌘↑↓ an octave, J its other spelling, ⇧S staccato, ⇧N tenuto, ⇧V accent, ⇧O marcato.
 function editorKey(e: KeyboardEvent): boolean {
   const d = draft!;
   const value = "765432".indexOf(e.key);
@@ -2848,7 +3056,8 @@ function editorKey(e: KeyboardEvent): boolean {
   }
   else if (e.key === ".") edit(() => d.toggleDot());
   else if (e.key === "0" || e.key === "r") edit(() => d.toggleRest());
-  else if (e.key === "+" || e.key === "=") edit(() => d.toggleTie());
+  else if (e.key === "t" || e.key === "+" || e.key === "=") edit(() => d.toggleTie());
+  else if (e.key === "j") edit(() => d.respell());
   else if (e.key === "n") edit(() => d.add());
   else if (e.key === "Backspace" || e.key === "Delete") edit(() => d.remove());
   else if (e.key === "ArrowLeft") edit(() => d.select(d.selected - 1));
@@ -3080,6 +3289,7 @@ $("values").replaceChildren(
 );
 const tools: [string, () => void][] = [
   ["t-dot", () => draft!.toggleDot()],
+  ["t-double-dot", () => draft!.toggleDot(2)],
   ["t-rest", () => draft!.toggleRest()],
   ["t-tie", () => draft!.toggleTie()],
   ["t-add", () => draft!.add()],

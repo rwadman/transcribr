@@ -918,6 +918,46 @@ main {
   white-space: nowrap;
 }
 
+/* An ending's bracket, inside the top of the bars it's over. */
+.bar-box .ending {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  right: 0;
+  height: 11px;
+  border-top: 1.5px solid var(--accent);
+  color: var(--accent);
+  font: 700 10px/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.bar-box .ending.from {
+  left: 2px;
+  padding-left: 3px;
+  border-left: 1.5px solid var(--accent);
+}
+
+.bar-box .ending.hook {
+  right: 2px;
+  border-right: 1.5px solid var(--accent);
+}
+
+#ending input[type="text"] {
+  width: 64px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+.ending-extent {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 12px;
+}
+
 /* A barline other than a single one, drawn small below the bar's edge. */
 .mark {
   position: absolute;
@@ -1537,7 +1577,8 @@ span.tempo svg {
   background: var(--current-fill);
 }
 
-.strip .marker.of-hairpin {
+.strip .marker.of-hairpin,
+.strip .marker.of-slur {
   padding: 0;
   transform: none;
 }
