@@ -763,6 +763,9 @@ pub struct PlacedSnippet {
     pub clef: bool,
     pub key: bool,
     pub time: bool,
+    /// Whether a hairpin goes on into it from the measure before, and from
+    /// it into the next: its first and last are cut at the barline.
+    pub hairpins: (bool, bool),
 }
 
 /// One measure of `part` as the score has it now, for drawing it over
@@ -777,6 +780,7 @@ pub fn placed_musicxml(session: &Session, part: usize, measure: usize) -> Option
         clef: line_start || m.attributes.clef.is_some(),
         key: line_start || m.attributes.key.is_some(),
         time: m.attributes.time.is_some(),
+        hairpins: session.hairpins_across(part, measure),
     })
 }
 

@@ -134,6 +134,8 @@ export interface SystemBars {
   /// in it), or `null` for one drawn in, once staves have been put together
   /// or taken apart. Missing or empty: they are those of `system`.
   sources?: ([number, number] | null)[];
+  /// The columns of bars taken out, whose notes went with them.
+  dropped?: [number, number][];
   bars: Bar[];
 }
 
@@ -356,6 +358,8 @@ export function group(s: Structure, base: number, other: number): number {
     to.staves = staves.map((x) => x.at);
     to.parts = parts;
     setSources(to, staves.map((x) => x.source));
+    const dropped = [...(to.dropped ?? []), ...(from.dropped ?? [])];
+    if (dropped.length) to.dropped = dropped;
     s.systems.splice(other, 1);
   });
   signs.set(to, together);
@@ -686,6 +690,39 @@ export function join(s: Structure, [i, j]: BarKey): boolean {
   Object.assign(bar, { x1: next.x1, structure, multi_rest: null, flags: [] });
   setColumns(bar, columns);
   bars.splice(j + 1, 1);
+  return true;
+}
+
+/// Takes a bar out of a line that has others, with its notes, on a page
+/// `width` wide. The others keep their time, keys and clefs, and a repeat
+/// or an end of the piece there stays, at the bar beside it.
+export function dropBar(s: Structure, [i, j]: BarKey, width: number): boolean {
+  const line = s.systems[i];
+  if (line.bars.length < 2) return false;
+  const signs = signsOf(s);
+  const at = keys(s).findIndex(([a, b]) => a === i && b === j);
+  const over = endings(s)
+    .filter((e) => e.from !== at || e.to !== at)
+    .map((e) => ({ ...e, from: e.from > at ? e.from - 1 : e.from, to: e.to >= at ? e.to - 1 : e.to }));
+  const [bar] = line.bars.splice(j, 1);
+  signs.get(line)!.splice(j, 1);
+  // All that was read from its barline to the next one, on every staff.
+  const next = line.bars[j];
+  const starts = (b: Bar) => line.staves.map((_, k) => columnsOn(b, k)[0]);
+  const from = j === 0 ? 0 : Math.min(...starts(bar));
+  const to = next ? Math.max(...starts(next)) - 1 : width - 1;
+  line.dropped = [...(line.dropped ?? []), [from, to]];
+
+  const forms = keys(s).map((key) => barAt(s, key).structure);
+  const { repeat_start, repeat_end, final_bar } = bar.structure;
+  const [previous, following] = [forms[at - 1], forms[at]];
+  if (repeat_start && following) following.repeat_start = true;
+  if (previous && (repeat_end || final_bar) && !previous.repeat_end) {
+    delete previous.double_bar;
+    Object.assign(previous, repeat_end ? { repeat_end } : { final_bar });
+  }
+  putEndings(s, over);
+  restate(s, signs, true);
   return true;
 }
 

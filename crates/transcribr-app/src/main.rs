@@ -405,6 +405,8 @@ struct PlacedSnippet {
     clef: bool,
     key: bool,
     time: bool,
+    /// Whether a hairpin goes on into it, and out of it.
+    hairpins: (bool, bool),
 }
 
 /// One measure as the score has it now, for drawing it over the scan.
@@ -419,6 +421,7 @@ fn placed_musicxml(state: Here, part: usize, measure: usize) -> Result<PlacedSni
             clef: placed.clef,
             key: placed.key,
             time: placed.time,
+            hairpins: placed.hairpins,
         })
     })
 }
