@@ -44,7 +44,8 @@ both in the middle, where what doesn't match shows as red or black on its own;
 R switches between them. Each bar is drawn by itself, by Verovio, exactly as
 wide and high as on the scan, so barlines and staff lines coincide, and the
 notes nearly do: within the bar they are spaced as Verovio does it. Changes
-show at once.
+show at once. The title, the names of who made it and the part's name are drawn
+too, as they were read and where they are printed.
 
 A bar's chord symbols, dynamics, hairpins, tempo and rehearsal marks and
 other text are under its readings when checking the notes, drawn at their

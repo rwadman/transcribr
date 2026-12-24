@@ -19,6 +19,17 @@ export interface PlacedPage {
   width: number;
   height: number;
   bars: PlacedBar[];
+  /// The titles, names and part name over the music.
+  heading: PlacedText[];
+}
+
+/// A line of text, and its box on the page.
+export interface PlacedText {
+  text: string;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
 }
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -28,6 +39,7 @@ const SVG = "http://www.w3.org/2000/svg";
 interface Layer {
   svg: SVGSVGElement;
   drawn: Map<string, { from: string; svg: SVGElement }>;
+  heading: SVGGElement;
 }
 const layers = new WeakMap<HTMLElement, Layer>();
 
@@ -59,7 +71,8 @@ export function drawPages(now: PlacedPage[]) {
   pages = now;
   stale = new Map(now.map((p) => [p.element, [...p.bars]]));
   for (const page of now) {
-    const { drawn } = layerOf(page);
+    const { drawn, heading } = layerOf(page);
+    heading.replaceChildren(...page.heading.map(drawText));
     const ids = new Set(page.bars.map((b) => b.id));
     for (const [id, { svg }] of drawn) {
       if (ids.has(id)) continue;
@@ -82,7 +95,10 @@ function layerOf(page: PlacedPage): Layer {
     svg.setAttribute("aria-hidden", "true");
     // Over the scan, under the bars' boxes.
     page.element.querySelector("img")!.after(svg);
-    layer = { svg, drawn: new Map() };
+    const heading = document.createElementNS(SVG, "g");
+    heading.classList.add("heading");
+    svg.append(heading);
+    layer = { svg, drawn: new Map(), heading };
     layers.set(page.element, layer);
   }
   return layer;
@@ -96,6 +112,25 @@ function joinAround(page: PlacedPage, bar: PlacedBar) {
   const svg = drawn.get(bar.id)?.svg;
   joinTies(before && drawn.get(before.id)?.svg, svg);
   joinTies(svg, bar.next === null ? undefined : drawn.get(bar.next)?.svg);
+}
+
+/// The font Verovio's texts are in.
+const FONT = "Times, serif";
+const measuring = document.createElement("canvas").getContext("2d")!;
+
+/// A line of text in the middle of its box, as large as fits there.
+function drawText({ text, x0, y0, x1, y1 }: PlacedText): SVGElement {
+  measuring.font = `100px ${FONT}`;
+  const { width, actualBoundingBoxAscent: up, actualBoundingBoxDescent: down } = measuring.measureText(text);
+  const scale = Math.min((x1 - x0) / Math.max(1, width), (y1 - y0) / Math.max(1, up + down));
+  const line = document.createElementNS(SVG, "text");
+  line.textContent = text;
+  line.setAttribute("x", String((x0 + x1) / 2));
+  line.setAttribute("y", String((y0 + y1) / 2 + ((up - down) / 2) * scale));
+  line.setAttribute("text-anchor", "middle");
+  line.setAttribute("font-family", FONT);
+  line.setAttribute("font-size", String(100 * scale));
+  return line;
 }
 
 async function work() {
