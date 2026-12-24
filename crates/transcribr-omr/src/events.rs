@@ -3,7 +3,7 @@
 //! durations each could have, cheapest first.
 
 use transcribr_ir::{Mark, Rational, Tuplet};
-use transcribr_sanitize::{RawEvent, RawEventKind, RawHead};
+use transcribr_sanitize::{lengths_like_plain, RawEvent, RawEventKind, RawHead};
 
 use crate::notes::{Head, HeadKind};
 use crate::rests::{Rest, RestKind};
@@ -42,17 +42,53 @@ pub struct PrintedMark {
     pub y: f64,
 }
 
+/// A tuplet number: its middle, and how far the bracket on either side
+/// of it reaches, where there is one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TupletNumber {
+    pub x: f64,
+    pub y: f64,
+    pub n: u8,
+    pub left: Option<f64>,
+    pub right: Option<f64>,
+}
+
+impl TupletNumber {
+    /// One with no bracket.
+    pub fn lone(x: f64, y: f64, n: u8) -> TupletNumber {
+        TupletNumber {
+            x,
+            y,
+            n,
+            left: None,
+            right: None,
+        }
+    }
+
+    /// Where its bracket begins and ends; if only one side of it was
+    /// found, the other is taken to be as long.
+    fn bracket(&self) -> Option<(f64, f64)> {
+        match (self.left, self.right) {
+            (None, None) => None,
+            (left, right) => Some((
+                left.unwrap_or_else(|| 2.0 * self.x - right.unwrap_or(self.x)),
+                right.unwrap_or_else(|| 2.0 * self.x - left.unwrap_or(self.x)),
+            )),
+        }
+    }
+}
+
 /// Events in left-to-right order.
 ///
-/// A tuplet number `n` printed at `tuplet_marks` makes the `n` events
-/// nearest it cheap to read as `n`-tuplets (in the usual ratio, 5:4 for
-/// a "5") and costly to read otherwise.
+/// A tuplet number `n` in `tuplet_marks` makes the events under its
+/// bracket, or without one the `n` nearest it, cheap to read as `n`-tuplets (in the usual ratio, 5:4 for
+/// a "5", or the one printed, 4:7) and costly to read otherwise.
 /// `middle_y` is the staff's middle line, for telling raised and lowered
 /// rests (a second voice) from ones in their usual place.
 pub fn staff_events(
     heads: &[Head],
     rests: &[Rest],
-    tuplet_marks: &[(f64, f64, u8)],
+    tuplet_marks: &[TupletNumber],
     sp: f64,
     middle_y: f64,
 ) -> Vec<RawEvent> {
@@ -67,7 +103,7 @@ pub fn staff_events(
 pub fn staff_events_at(
     heads: &[Head],
     rests: &[Rest],
-    tuplet_marks: &[(f64, f64, u8)],
+    tuplet_marks: &[TupletNumber],
     marks: &[PrintedMark],
     sp: f64,
     middle_y: f64,
@@ -252,8 +288,8 @@ pub fn staff_events_at(
     }
 
     events.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for &(mark, mark_y, n) in tuplet_marks {
-        let m = Tuplet::usual_normal(n);
+    for (number, m) in ratios(tuplet_marks, sp) {
+        let (mark, mark_y, n) = (number.x, number.y, number.n);
         let reach = (1.5 * n as f64).max(4.0) * sp;
         let mut nearest: Vec<usize> = (0..events.len())
             .filter(|&i| (events[i].0 - mark).abs() <= reach)
@@ -274,15 +310,28 @@ pub fn staff_events_at(
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &i| {
                 (lo.min(events[i].0), hi.max(events[i].0))
             });
-        // It sits just beyond their stems, beam or heads.
+        // It sits just beyond their stems, beam or heads, or, where those
+        // end inside the staff, just outside it.
         let close = nearest
             .iter()
             .filter(|&&i| {
                 let (top, bottom) = events[i].1;
-                (top - mark_y).max(mark_y - bottom).max(0.0) <= 2.5 * sp
+                let beyond = |top: f64, bottom: f64| (top - mark_y).max(mark_y - bottom).max(0.0);
+                let (staff_top, staff_bottom) = (middle_y - 2.0 * sp, middle_y + 2.0 * sp);
+                beyond(top, bottom) <= 2.5 * sp
+                    || beyond(top.min(staff_top), bottom.max(staff_bottom)) <= 2.0 * sp
             })
             .count();
-        if nearest.len() < needed
+        let group = |x0: f64, x1: f64| -> Vec<usize> {
+            let under = x0 - 0.8 * sp..=x1 + 0.8 * sp;
+            (0..events.len())
+                .filter(|&i| under.contains(&events[i].0))
+                .collect()
+        };
+        let bracketed = number.bracket().map(|(x0, x1)| group(x0, x1));
+        if let Some(under) = bracketed.filter(|under| under.len() >= 2) {
+            nearest = under;
+        } else if nearest.len() < needed
             || mark < lo - sp
             || mark > hi + 2.0 * sp
             || 2 * close < nearest.len()
@@ -305,12 +354,15 @@ pub fn staff_events_at(
             event.durations = plain
                 .iter()
                 .map(|&(d, c)| (d, c + UNMARKED_UNDER_A_NUMBER))
-                .chain(
+                .collect();
+            // The solver adds those that are as long as dotted notes.
+            if !lengths_like_plain((n, m)) {
+                event.durations.extend(
                     plain
                         .iter()
                         .map(|&(d, c)| (d.scaled(m as i64, n as i64), c + MARKED_TUPLET)),
-                )
-                .collect();
+                );
+            }
         }
     }
     for mark in marks {
@@ -322,6 +374,35 @@ pub fn staff_events_at(
         }
     }
     events.into_iter().map(|(x, _, e)| (x, e)).collect()
+}
+
+/// Where each tuplet number is printed, and its ratio: the usual one, or
+/// where two numbers are side by side with a colon between them (4:7),
+/// theirs. Numbers of separate tuplets are much further apart.
+fn ratios(tuplet_marks: &[TupletNumber], sp: f64) -> Vec<(TupletNumber, u8)> {
+    let mut all = Vec::new();
+    let mut i = 0;
+    while let Some(&first) = tuplet_marks.get(i) {
+        i += 1;
+        let second = tuplet_marks.get(i).filter(|second| {
+            (second.x - first.x).abs() <= 2.0 * sp
+                && (second.y - first.y).abs() < 0.6 * sp
+                && second.n != first.n
+                && second.n > 1
+        });
+        if let Some(second) = second {
+            i += 1;
+            let whole = TupletNumber {
+                x: (first.x + second.x) / 2.0,
+                right: second.right,
+                ..first
+            };
+            all.push((whole, second.n));
+        } else {
+            all.push((first, Tuplet::usual_normal(first.n)));
+        }
+    }
+    all
 }
 
 /// Which of `events` (x, how far up and down it reaches, event) `mark` is
@@ -395,6 +476,75 @@ mod tests {
             small: false,
             cross: false,
         }
+    }
+
+    #[test]
+    fn numbers_side_by_side_are_a_ratio() {
+        let lone = |x, n| TupletNumber::lone(x, 5.0, n);
+        let marks = [
+            lone(100.0, 4),
+            lone(116.0, 7),
+            lone(200.0, 3),
+            lone(245.0, 3),
+        ];
+        assert_eq!(
+            ratios(&marks, 12.0),
+            [
+                (lone(108.0, 4), 7),
+                (lone(200.0, 3), 2),
+                (lone(245.0, 3), 2)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_number_can_be_just_outside_the_staff() {
+        // Three notes above the staff (its middle line at 100), their
+        // stems ending inside it, and a "3" below it.
+        let heads: Vec<Head> = [100.0, 130.0, 160.0]
+            .iter()
+            .map(|&x| Head {
+                y: 60.0,
+                stem: Some(Stem {
+                    x: x as u32 - 6,
+                    end_y: 100,
+                    up: false,
+                }),
+                ..head(x, 10, 0, 1)
+            })
+            .collect();
+        let under = |y: f64| {
+            let number = TupletNumber::lone(130.0, y, 3);
+            let events = staff_events(&heads, &[], &[number], 12.0, 100.0);
+            events.iter().all(|e| e.tuplet == Some((3, 2)))
+        };
+        assert!(under(140.0));
+        assert!(!under(155.0));
+    }
+
+    #[test]
+    fn a_bracket_tells_which_notes_its_number_is_for() {
+        // Four notes spread over a bar, and one after the bracket.
+        let xs = [100.0, 220.0, 340.0, 460.0, 520.0];
+        let heads: Vec<Head> = xs.iter().map(|&x| head(x, 4, x as u32 + 6, 0)).collect();
+        let under = |number: TupletNumber| -> Vec<bool> {
+            let events = staff_events(&heads, &[], &[number], 12.0, 0.0);
+            events.iter().map(|e| e.tuplet == Some((4, 3))).collect()
+        };
+        let number = TupletNumber {
+            left: Some(95.0),
+            right: Some(466.0),
+            ..TupletNumber::lone(280.0, -30.0, 4)
+        };
+        assert_eq!(under(number), [true, true, true, true, false]);
+        // One side of it is enough.
+        let half = TupletNumber {
+            right: None,
+            ..number
+        };
+        assert_eq!(under(half), [true, true, true, true, false]);
+        // With none, the outer notes are too far off to be sure.
+        assert_eq!(under(TupletNumber::lone(280.0, -30.0, 4)), [false; 5]);
     }
 
     #[test]

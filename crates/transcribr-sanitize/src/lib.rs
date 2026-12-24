@@ -20,8 +20,8 @@ mod structure;
 pub use chords::parse as parse_chord;
 pub use markings::{BarMarkings, Marking, MarkingKind};
 pub use music::{
-    measure_readings, measure_voices, pitch_at, solve, solve_k, MeasureVoices, RawEvent,
-    RawEventKind, RawHead, Ties,
+    lengths_like_plain, measure_readings, measure_voices, pitch_at, solve, solve_k, MeasureVoices,
+    RawEvent, RawEventKind, RawHead, Ties,
 };
 pub use session::{
     Attributes, Bounds, Choice, ChoiceError, Flag, Fraction, Location, Reading, ReadingError,

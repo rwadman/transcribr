@@ -19,6 +19,9 @@ pub struct RawEvent {
     /// The tuplet (actual, normal) of a printed number this event sits
     /// under (5:4 under a "5"). Its durations that aren't plain note
     /// values are in that ratio; without a number, they are triplets.
+    /// In 2:3, 4:3 and the like, a tuplet's values are as long as dotted
+    /// ones, so `durations` has only the plain readings and the solver
+    /// adds the tuplet ones ([`lengths_like_plain`]).
     pub tuplet: Option<(u8, u8)>,
     /// The voice it seems to belong to where the staff has two at once
     /// (1 stems up or a rest raised, 2 stems down or a rest lowered);
@@ -113,37 +116,81 @@ impl RawHead {
 ///
 /// A duration that isn't a plain note value (a power-of-two denominator)
 /// is a tuplet value: in the ratio of the number the event sits under, or
-/// else a triplet (two thirds of a written note value). Tuplets must come
+/// else a triplet (two thirds of a written note value). Under the number
+/// of a duplet or quadruplet, each duration can also be read as a value
+/// in it ([`choices`]). Tuplets must come
 /// in complete groups — `n` written values of one note value for an
 /// `n`-tuplet (3/8 for three triplet eighths) — so the search tracks the
 /// ratio and written length of an open group and only finishes with none
 /// open.
 pub fn solve(events: &[RawEvent], length: Rational) -> Option<Vec<Rational>> {
-    solve_best(events, length, 1, true)
-        .into_iter()
-        .next()
-        .map(|(durations, _)| durations)
+    let (chosen, _) = solve_best(events, length, 1, true).into_iter().next()?;
+    Some(chosen.into_iter().map(|c| c.0).collect())
 }
 
 /// [`solve`], keeping the `k` cheapest distinct solutions, cheapest
-/// first, each with its total cost. Empty if nothing adds up.
+/// first, each with its total cost. Two may have the same durations, in a
+/// tuplet in one and dotted in the other. Empty if nothing adds up.
 pub fn solve_k(events: &[RawEvent], length: Rational, k: usize) -> Vec<(Vec<Rational>, f64)> {
     solve_best(events, length, k, true)
+        .into_iter()
+        .map(|(chosen, cost)| (chosen.into_iter().map(|c| c.0).collect(), cost))
+        .collect()
+}
+
+/// A duration, and the ratio of the tuplet it is in, if any.
+type Choice = (Rational, Option<(u8, u8)>);
+
+/// How much likelier a value in the tuplet is than a plain one, under a
+/// printed number whose tuplet values the solver adds.
+const IN_PRINTED_TUPLET: f64 = 1.8;
+
+/// Whether values in a tuplet of `ratio` are as long as plain or dotted
+/// ones, as in a duplet (2:3) or a quadruplet (4:3): `actual` is a power
+/// of two.
+pub fn lengths_like_plain((actual, _): (u8, u8)) -> bool {
+    actual.is_power_of_two()
+}
+
+/// What `event` can be, each once, at its lowest cost.
+fn choices(event: &RawEvent) -> Vec<(Choice, f64)> {
+    if event.kind == RawEventKind::MeasureRest {
+        return vec![((Rational::WHOLE, None), 0.0)];
+    }
+    let mut all: Vec<(Choice, f64)> = Vec::new();
+    // The same choice twice would make the same solution twice.
+    let mut add = |choice: Choice, cost: f64| match all.iter_mut().find(|(c, _)| *c == choice) {
+        Some(option) => option.1 = option.1.min(cost),
+        None => all.push((choice, cost)),
+    };
+    let printed = event.tuplet.filter(|&(n, m)| n > 0 && m > 0);
+    for &(duration, cost) in &event.durations {
+        let ratio = (!is_plain(duration)).then(|| printed.unwrap_or((3, 2)));
+        add((duration, ratio), cost);
+    }
+    if let Some((n, m)) = printed.filter(|&r| lengths_like_plain(r)) {
+        for &(duration, cost) in event.durations.iter().filter(|(d, _)| is_plain(*d)) {
+            let sounding = duration.scaled(m as i64, n as i64);
+            let cost = (cost - IN_PRINTED_TUPLET).max(0.0);
+            add((sounding, Some((n, m))), cost);
+        }
+    }
+    all
 }
 
 /// The longest total of at most `length` the events can add up to (no
 /// triplet group left open), for a voice that is only partly written.
 fn longest_fill(events: &[RawEvent], length: Rational) -> Option<Rational> {
-    let (durations, _) = solve_best(events, length, 1, false).into_iter().next()?;
-    Some(durations.into_iter().fold(Rational::ZERO, |a, d| a + d))
+    let (chosen, _) = solve_best(events, length, 1, false).into_iter().next()?;
+    Some(chosen.into_iter().fold(Rational::ZERO, |a, c| a + c.0))
 }
 
-/// A way to reach a state: its cost, the duration chosen for the latest
+/// A way to reach a state: its cost, what was chosen for the latest
 /// event, and which way into the previous state it extends.
 #[derive(Clone, Copy)]
 struct Way {
     cost: f64,
-    duration: Rational,
+    choice: Choice,
     previous: (State, usize),
 }
 
@@ -159,9 +206,9 @@ fn solve_best(
     length: Rational,
     k: usize,
     exact: bool,
-) -> Vec<(Vec<Rational>, f64)> {
+) -> Vec<(Vec<Choice>, f64)> {
     if events.len() == 1 && events[0].kind == RawEventKind::MeasureRest {
-        return vec![(vec![length], 0.0)];
+        return vec![(vec![(length, None)], 0.0)];
     }
     if k == 0 {
         return Vec::new();
@@ -172,18 +219,7 @@ fn solve_best(
     let start: State = (Rational::ZERO, CLOSED);
     let mut reachable: BTreeMap<State, Vec<f64>> = BTreeMap::from([(start, vec![0.0])]);
     for event in events {
-        let mut options: Vec<(Rational, f64)> = Vec::new();
-        let durations = match event.kind {
-            RawEventKind::MeasureRest => vec![(Rational::WHOLE, 0.0)],
-            _ => event.durations.clone(),
-        };
-        // The same duration twice would make the same solution twice.
-        for (duration, cost) in durations {
-            match options.iter_mut().find(|(d, _)| *d == duration) {
-                Some(option) => option.1 = option.1.min(cost),
-                None => options.push((duration, cost)),
-            }
-        }
+        let options = choices(event);
         let mut next: BTreeMap<State, Vec<Way>> = BTreeMap::new();
         // Rank by rank, so the cheapest ways are found in the order a
         // search keeping only one per state finds them.
@@ -193,20 +229,20 @@ fn solve_best(
                     continue;
                 };
                 let (total, open) = previous;
-                for &(duration, extra) in &options {
+                for &(choice, extra) in &options {
+                    let (duration, ratio) = choice;
                     let sum = total + duration;
-                    let ratio = ratio_of(event, duration);
                     let Some(open_after) = advance_group(open, ratio, duration) else {
                         continue;
                     };
                     if sum > length {
                         continue;
                     }
-                    let extra = extra + awkwardness(event, total, open, duration, open_after);
+                    let extra = extra + awkwardness(event, total, open, choice, open_after);
                     let ways = next.entry((sum, open_after)).or_default();
                     let step = Way {
                         cost: cost + extra,
-                        duration,
+                        choice,
                         previous: (previous, rank),
                     };
                     let at = ways.partition_point(|w| w.cost <= step.cost);
@@ -243,7 +279,7 @@ fn solve_best(
             let mut chosen = Vec::with_capacity(events.len());
             for layer in layers.iter().rev() {
                 let step = layer.get(&at.0)?.get(at.1)?;
-                chosen.push(step.duration);
+                chosen.push(step.choice);
                 at = step.previous;
             }
             chosen.reverse();
@@ -269,11 +305,11 @@ fn awkwardness(
     event: &RawEvent,
     start: Rational,
     open: Open,
-    duration: Rational,
+    (duration, ratio): Choice,
     open_after: Open,
 ) -> f64 {
     let on = |start: Rational, unit: Rational| is_multiple(start, unit);
-    if is_plain(duration) {
+    let Some((n, m)) = ratio else {
         // A dotted value (3 parts) starts where its undotted one can, or
         // after others like it: dotted quarters are beats in 6/8.
         let unit = match duration.num() {
@@ -287,14 +323,13 @@ fn awkwardness(
         } else {
             OFF_BEAT
         };
-    }
+    };
     let mut cost = 0.0;
     if open == CLOSED && event.tuplet.is_none() {
         cost += UNPRINTED_TUPLET;
     }
     if open_after == CLOSED {
         // The whole group, as one value.
-        let (n, m) = ratio_of(event, duration).unwrap_or((3, 2));
         let whole = (open.2 + duration.scaled(n as i64, m as i64)).scaled(m as i64, n as i64);
         let from = start + duration - whole;
         if !on(from, whole) {
@@ -324,13 +359,6 @@ const CLOSED: Open = (0, 0, Rational::ZERO, Rational::ZERO);
 fn is_plain(duration: Rational) -> bool {
     let den = duration.den();
     den > 0 && den & (den - 1) == 0
-}
-
-/// The tuplet ratio `duration` would be in for `event`: none for a plain
-/// value.
-fn ratio_of(event: &RawEvent, duration: Rational) -> Option<(u8, u8)> {
-    let printed = event.tuplet.filter(|&(n, m)| n > 0 && m > 0);
-    (!is_plain(duration)).then(|| printed.unwrap_or((3, 2)))
 }
 
 /// The written value of a sounding `duration` in `ratio`.
@@ -459,7 +487,8 @@ fn tied_voice(
     clef: Clef,
     key: Key,
 ) -> Option<(Voice, Ties, bool)> {
-    build_voice(events, &solve(events, length)?, length, clef, key)
+    let (chosen, _) = solve_best(events, length, 1, true).into_iter().next()?;
+    build_voice(events, &chosen, length, clef, key)
 }
 
 /// A voice built from one of the solver's solutions ([`build_voice`]),
@@ -475,25 +504,25 @@ fn tied_voices(
     key: Key,
     k: usize,
 ) -> Vec<Option<Built>> {
-    solve_k(events, length, k)
+    solve_best(events, length, k, true)
         .into_iter()
-        .map(|(durations, cost)| {
-            build_voice(events, &durations, length, clef, key).map(|(v, t, i)| (v, t, i, cost))
+        .map(|(chosen, cost)| {
+            build_voice(events, &chosen, length, clef, key).map(|(v, t, i)| (v, t, i, cost))
         })
         .collect()
 }
 
-/// The voice for `events` with the given `durations`, if every one can
+/// The voice for `events` as `chosen`, if every one can
 /// be written; and whether any of its tuplets is inferred from the rhythm
 /// alone, not all of its events under a printed number.
 fn build_voice(
     events: &[RawEvent],
-    durations: &[Rational],
+    chosen: &[Choice],
     length: Rational,
     clef: Clef,
     key: Key,
 ) -> Option<(Voice, Ties, bool)> {
-    let durations = durations.to_vec();
+    let (durations, ratios): (Vec<Rational>, Vec<_>) = chosen.iter().copied().unzip();
     // Each duration must be one written note value (a full-measure rest
     // is written as such, whatever its length).
     let single_measure_rest = events.len() == 1
@@ -502,11 +531,6 @@ fn build_voice(
             RawEventKind::Rest | RawEventKind::MeasureRest
         )
         && durations[0] == length;
-    let ratios: Vec<Option<(u8, u8)>> = events
-        .iter()
-        .zip(&durations)
-        .map(|(e, &d)| ratio_of(e, d))
-        .collect();
     if !single_measure_rest
         && !ratios
             .iter()
@@ -650,7 +674,7 @@ fn with_missed_rest(
     sorted.sort_unstable();
     let usual = sorted.get(gaps.len().saturating_sub(1) / 2).copied();
     let usual = usual.unwrap_or(0) as f64;
-    let mut best: Option<(Vec<RawEvent>, Vec<Rational>, f64, usize)> = None;
+    let mut best: Option<(Vec<RawEvent>, Vec<Choice>, f64, usize)> = None;
     for at in 0..=events.len() {
         let room = match at.checked_sub(1).and_then(|i| gaps.get(i)) {
             None => ROOM_UNKNOWN,
@@ -670,15 +694,15 @@ fn with_missed_rest(
             }
             let mut events = events.to_vec();
             events.insert(at, rest(value, cost));
-            if let Some((durations, cost)) = solve_k(&events, length, 1).pop() {
+            if let Some((chosen, cost)) = solve_best(&events, length, 1, true).pop() {
                 if cost < limit {
-                    best = Some((events, durations, cost, at));
+                    best = Some((events, chosen, cost, at));
                 }
             }
         }
     }
-    let (events, durations, cost, at) = best?;
-    let (voice, ties, inferred) = build_voice(&events, &durations, length, clef, key)?;
+    let (events, chosen, cost, at) = best?;
+    let (voice, ties, inferred) = build_voice(&events, &chosen, length, clef, key)?;
     Some(((voice, ties, inferred, cost), vec![at]))
 }
 
@@ -728,8 +752,8 @@ fn with_missed_slashes(
         all.insert(at, slash);
     }
     missed.sort_unstable();
-    let durations = vec![Rational::QUARTER; all.len()];
-    let (voice, ties, inferred) = build_voice(&all, &durations, length, clef, key)?;
+    let beats = vec![(Rational::QUARTER, None); all.len()];
+    let (voice, ties, inferred) = build_voice(&all, &beats, length, clef, key)?;
     let cost = MISSED_REST * missed.len() as f64;
     Some(((voice, ties, inferred, cost), missed))
 }
@@ -1218,9 +1242,65 @@ mod tests {
         assert_eq!((voice.tuplets()[0].actual, voice.tuplets()[0].last), (6, 5));
     }
 
+    /// `count` notes of 1/`value` under a printed `ratio`.
+    fn under_a_number(count: usize, value: i64, ratio: (u8, u8)) -> Vec<RawEvent> {
+        let note = || RawEvent {
+            tuplet: Some(ratio),
+            ..notes(0, &[(1, value, 2.0), (3, 2 * value, 5.0)])
+        };
+        (0..count).map(|_| note()).collect()
+    }
+
+    fn whole_group(length: Rational, events: &[RawEvent]) -> Vec<Tuplet> {
+        let voice = voice_events(events, length, Clef::treble(), Key::c_major()).unwrap();
+        voice.tuplets().to_vec()
+    }
+
+    #[test]
+    fn duplets_and_quadruplets_are_not_dotted_notes() {
+        let group = |first, last, actual, normal| Tuplet {
+            first,
+            last,
+            actual,
+            normal,
+        };
+        // Four quarters in the time of three fill a 3/4 bar.
+        assert_eq!(
+            whole_group(Rational::new(3, 4), &under_a_number(4, 4, (4, 3))),
+            [group(0, 3, 4, 3)]
+        );
+        // Two eighths in the time of three, and a dotted quarter, in 6/8.
+        let mut duplet = under_a_number(2, 8, (2, 3));
+        duplet.push(notes(0, &[(3, 8, 0.0)]));
+        assert_eq!(
+            whole_group(Rational::new(3, 4), &duplet),
+            [group(0, 1, 2, 3)]
+        );
+        // Four eighths in the time of seven.
+        assert_eq!(
+            whole_group(Rational::new(7, 8), &under_a_number(4, 8, (4, 7))),
+            [group(0, 3, 4, 7)]
+        );
+    }
+
+    #[test]
+    fn a_number_that_makes_no_tuplet_leaves_dotted_notes_alone() {
+        // What looks like a "2" over plain notes that fill the bar as they are.
+        let plain = under_a_number(2, 2, (2, 3));
+        assert_eq!(whole_group(Rational::WHOLE, &plain), []);
+        // A dotted quarter next to a duplet, taken to be under its number.
+        let mut events = under_a_number(2, 8, (2, 3));
+        events.push(RawEvent {
+            tuplet: Some((2, 3)),
+            ..notes(0, &[(3, 8, 2.0), (1, 4, 4.0)])
+        });
+        let groups = whole_group(Rational::new(3, 4), &events);
+        assert_eq!((groups.len(), groups[0].last), (1, 1));
+    }
+
     /// Every way to pick a duration per event that adds up to `length`
     /// with no tuplet group left open, and its cost.
-    fn every_solution(events: &[RawEvent], length: Rational) -> Vec<(Vec<Rational>, f64)> {
+    fn every_solution(events: &[RawEvent], length: Rational) -> Vec<(Vec<Choice>, f64)> {
         let mut found = Vec::new();
         let mut stack = vec![(Vec::new(), 0.0, Rational::ZERO, CLOSED)];
         while let Some((chosen, cost, total, open)) = stack.pop() {
@@ -1230,25 +1310,15 @@ mod tests {
                 }
                 continue;
             };
-            let mut seen = Vec::new();
-            for &(duration, extra) in &event.durations {
-                if seen.contains(&duration) {
-                    continue;
-                }
-                seen.push(duration);
-                let extra = event
-                    .durations
-                    .iter()
-                    .filter(|(d, _)| *d == duration)
-                    .map(|(_, c)| *c)
-                    .fold(extra, f64::min);
-                let Some(after) = advance_group(open, ratio_of(event, duration), duration) else {
+            for (choice, extra) in choices(event) {
+                let (duration, ratio) = choice;
+                let Some(after) = advance_group(open, ratio, duration) else {
                     continue;
                 };
-                let extra = extra + awkwardness(event, total, open, duration, after);
+                let extra = extra + awkwardness(event, total, open, choice, after);
                 if total + duration <= length {
                     let mut chosen = chosen.clone();
-                    chosen.push(duration);
+                    chosen.push(choice);
                     stack.push((chosen, cost + extra, total + duration, after));
                 }
             }
@@ -1264,7 +1334,7 @@ mod tests {
             picks in proptest::collection::vec(
                 (
                     proptest::collection::vec((0usize..6, 0u8..4), 1..4),
-                    proptest::option::of(proptest::sample::select(vec![(3u8, 2u8), (5, 4)])),
+                    proptest::option::of(proptest::sample::select(vec![(3u8, 2u8), (5, 4), (4, 3), (2, 3)])),
                 ),
                 1..7,
             ),
@@ -1290,19 +1360,20 @@ mod tests {
                 })
                 .collect();
             for length in [Rational::new(1, 2), Rational::new(3, 4), Rational::WHOLE] {
-                let best = solve_k(&events, length, k);
+                let best = solve_best(&events, length, k, true);
                 let mut every = every_solution(&events, length);
                 every.sort_by(|a, b| a.1.total_cmp(&b.1));
                 proptest::prop_assert_eq!(best.len(), every.len().min(k));
-                for (i, (durations, cost)) in best.iter().enumerate() {
+                for (i, (chosen, cost)) in best.iter().enumerate() {
                     proptest::prop_assert!((cost - every[i].1).abs() < 1e-9);
-                    let total = durations.iter().fold(Rational::ZERO, |a, &d| a + d);
+                    let total = chosen.iter().fold(Rational::ZERO, |a, c| a + c.0);
                     proptest::prop_assert_eq!(total, length);
-                    proptest::prop_assert!(best[..i].iter().all(|(other, _)| other != durations));
-                    let listed = every.iter().find(|(d, _)| d == durations);
+                    proptest::prop_assert!(best[..i].iter().all(|(other, _)| other != chosen));
+                    let listed = every.iter().find(|(c, _)| c == chosen);
                     proptest::prop_assert!(listed.is_some_and(|(_, c)| (c - cost).abs() < 1e-9));
                 }
-                proptest::prop_assert_eq!(best.first().map(|b| b.0.clone()), solve(&events, length));
+                let first = best.first().map(|b| b.0.iter().map(|c| c.0).collect::<Vec<_>>());
+                proptest::prop_assert_eq!(first, solve(&events, length));
             }
         }
     }

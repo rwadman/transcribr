@@ -13,25 +13,20 @@ under copyright. Treat every jazz or pop source below as local-only, whatever it
 ## How sources plug in today
 
 `cargo xtask corpus` reads the folders listed in `corpus/sources.toml`. `discover()` in
-`xtask/src/corpus.rs` picks up only two kinds of file:
+`xtask/src/corpus.rs` picks up three kinds of file:
 
 - `.mscz` files become units with truth. MuseScore renders them to PDF, PNG and SVG, exports
   `truth.musicxml`, makes the style variants and degraded copies, and extracts the parts.
+- `.mxl` and `.musicxml` files are converted to `.mscz` with MuseScore first, and are then treated the
+  same. MuseScore lays an imported file out again, so the truth is the score as MuseScore reads it.
 - `.pdf` files become inputs. A PDF whose name matches a score is attached to that score. Any other
   PDF becomes a tier B input (vector) or a tier C input (scan) without truth.
 
-Two things follow:
-
-1. **MusicXML sources need a small builder change.** `discover()` should also accept
-   `.mxl`/`.musicxml`/`.xml` and convert them to `.mscz` with MuseScore (`mscore -o x.mscz x.mxl`, or a
-   batch job like the existing ones) before units are created. Everything after that step stays as it
-   is. MuseScore re-lays out an imported file, so the truth is the imported score as MuseScore reads
-   it. That suits us, because MuseScore makes the renders too.
-2. **File names must be titles.** The unit title, the dev/test split (`split_of`, based on the
-   normalized title) and PDF matching all come from the file stem. Some datasets use hashed file
-   names (PDMX does), so they need a small fetch script that writes `<Title>.mxl`. A side benefit of
-   the title-based split: duplicates such as five versions of "Fly Me to the Moon" can never end up on
-   both sides.
+**File names must be titles.** The unit title, the dev/test split (`split_of`, based on the normalized
+title) and PDF matching all come from the file stem. Some datasets use hashed file names, so they need a
+small script that writes `<Title>.mxl`, as `scripts/pdmx.py` does for PDMX. A side benefit of the
+title-based split: duplicates such as five versions of "Fly Me to the Moon" can never end up on both
+sides.
 
 Each new source becomes one more `[[source]]` entry pointing at a folder under `corpus-candidates/`.
 `cargo xtask corpus --only <name>` builds just that source and leaves the rest of the corpus as it is;
@@ -94,9 +89,20 @@ scraper projects.
 - **License:** the dataset is CC BY 4.0, and each row has its own license (`cc-zero` or
   `publicdomain`). But most of the jazz and pop rows are arrangements of copyrighted songs
   (Coldplay, Mancini, Stevie Wonder). **Local-only.**
-- **Plugging in:** a fetch script reads `PDMX.csv`, picks rows and extracts those members from
-  `mxl.tar.gz` to `corpus-candidates/pdmx-jazz/<title>.mxl`. Then add MusicXML support to `discover()`
-  as described above, and one `[[source]]` entry.
+- **Plugging in:** done. Download `PDMX.csv` and `mxl.tar.gz` from Zenodo, then
+
+  ```sh
+  python3 -I scripts/pdmx.py PDMX.csv mxl.tar.gz corpus-candidates/pdmx-scores --corpus corpus
+  cargo run --release -p xtask -- corpus --only pdmx
+  ```
+
+  with a `[[source]]` named `pdmx` for that folder. The script reads the scores themselves, prefers the
+  ones with tuplets, chord symbols and a jazz tag, keeps one arrangement per tune, and leaves out tunes
+  the corpus already has. MuseScore could read 391
+  of its first 400 picks; delete the ones the builder's report lists as skipped or as problems. They make
+  about 3,300 pages, and the training set has eight times as many triplet numbers with them. `--count`
+  takes more of the 3,275 usable ones. Use `--release`: making the degraded copies is
+  very slow without it.
 
 ### 2. iReal Pro playlists: about 1,900 chord charts
 
@@ -112,7 +118,7 @@ country lists. Its sample `bolivia.musicxml` has 33 `<harmony>` elements.
   transcribr, so the GPL doesn't affect our code. The charts were written by forum users. Chord
   progressions are mostly not copyrightable, but the files are still not ours. **Local-only.**
 - **Plugging in:** convert the playlists to `corpus-candidates/ireal/<title>.musicxml` and add one
-  source. This needs the same MusicXML support as PDMX.
+  source. The builder reads MusicXML.
 - **Bonus (#5):** the iReal Pro app exports PDFs. Those are real, non-MuseScore engravings with a very
   jazz-specific look (handwritten-style font, bar numbers, slashes). Named after the song, they'd
   attach to the matching unit as extra inputs, which is exactly the "other program" input the corpus
@@ -130,8 +136,8 @@ Hart (35), Gershwin (21+5), Kern, Warren, Donaldson and traditional songs. I sam
   secondhandsongs. The scores are "intended to be public domain", but the set includes songs such as
   *There's a Small Hotel* (1936), which are still under copyright in the US and the EU.
   **Local-only.**
-- **Plugging in:** the files are already named by title, so just clone the repo and add a source. This
-  needs the same MusicXML support as PDMX. It's the cheapest source of melody-plus-chords truth.
+- **Plugging in:** the files are already named by title, so just clone the repo and add a source.
+  It's the cheapest source of melody-plus-chords truth.
 
 ### 4. Phone photos of the corpus's own pages (the best source for photos)
 

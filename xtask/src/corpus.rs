@@ -149,7 +149,22 @@ struct Found {
     bytes: Vec<u8>,
 }
 
+/// The file types read as scores. All but `.mscz` are MusicXML, which MuseScore converts first.
+const SCORE_TYPES: &[&str] = &["mscz", "mxl", "musicxml"];
+
 impl Found {
+    fn extension(&self) -> String {
+        Path::new(&self.refs[0].path)
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default()
+    }
+
+    /// The id of the score made from this file, which also names its directory.
+    fn unit_id(&self) -> String {
+        format!("{}-{}", slugify(&self.stem()), &self.hash[..8])
+    }
+
     fn stem(&self) -> String {
         Path::new(&self.refs[0].path)
             .file_stem()
@@ -329,6 +344,7 @@ pub fn run(args: Args) -> Result<()> {
         skipped.len()
     );
 
+    import_musicxml(&ms, &root, &work, &mut scores, &mut skipped, args.jobs)?;
     let mut units = scores
         .iter()
         .map(|f| score_unit(&root, &cfg, f, &unread))
@@ -464,7 +480,7 @@ pub fn run(args: Args) -> Result<()> {
 // ---------- 1. discover ----------
 
 fn discover(cfg: &Config) -> (Vec<Found>, Vec<Found>, Vec<Skipped>) {
-    let mut mscz: BTreeMap<String, Found> = BTreeMap::new();
+    let mut scores: BTreeMap<String, Found> = BTreeMap::new();
     let mut pdfs: BTreeMap<String, Found> = BTreeMap::new();
     let mut skipped = Vec::new();
     for src in &cfg.sources {
@@ -497,7 +513,7 @@ fn discover(cfg: &Config) -> (Vec<Found>, Vec<Found>, Vec<Skipped>) {
                 .and_then(|e| e.to_str())
                 .map(str::to_ascii_lowercase);
             let map = match ext.as_deref() {
-                Some("mscz") => &mut mscz,
+                Some(e) if SCORE_TYPES.contains(&e) => &mut scores,
                 Some("pdf") => &mut pdfs,
                 _ => continue,
             };
@@ -543,7 +559,7 @@ fn discover(cfg: &Config) -> (Vec<Found>, Vec<Found>, Vec<Skipped>) {
         }
     }
     (
-        mscz.into_values().collect(),
+        scores.into_values().collect(),
         pdfs.into_values().collect(),
         skipped,
     )
@@ -611,6 +627,65 @@ fn unread_inputs(root: &Path, inputs: &[InputMeta], unread: &[String]) -> Vec<In
     kept
 }
 
+/// Make `source.mscz` for the MusicXML files among the scores. The file it was made from is kept
+/// next to it. Files MuseScore can't read are moved to `skipped`.
+fn import_musicxml(
+    ms: &MuseScore,
+    root: &Path,
+    work: &Path,
+    scores: &mut Vec<Found>,
+    skipped: &mut Vec<Skipped>,
+    jobs: usize,
+) -> Result<()> {
+    let made = |f: &Found| root.join("scores").join(f.unit_id()).join("source.mscz");
+    let mut todo: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for f in scores.iter().filter(|f| f.extension() != "mscz") {
+        let out = made(f);
+        if out.exists() {
+            continue;
+        }
+        fs::create_dir_all(out.parent().unwrap())?;
+        let original = out.with_file_name(format!("source.{}", f.extension()));
+        write_if_missing(&original, &f.bytes)?;
+        todo.push((original, out));
+    }
+    if todo.is_empty() {
+        return Ok(());
+    }
+    eprintln!("Converting {} MusicXML files…", todo.len());
+    let entries: Vec<JobEntry> = todo
+        .iter()
+        .map(|(original, out)| JobEntry {
+            input: original.to_string_lossy().into_owned(),
+            out: vec![out.to_string_lossy().into_owned()],
+        })
+        .collect();
+    ms.run_jobs(&entries, None, 300, jobs, work, "import")?;
+    todo.retain(|(_, out)| !out.exists());
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(jobs.max(1))
+        .build()?;
+    pool.install(|| {
+        todo.par_iter().for_each(|(original, out)| {
+            let _ = ms.export_one(original, out, None, 300, &work.join("import-retry.log"));
+        })
+    });
+    let (read, unread): (Vec<_>, Vec<_>) = std::mem::take(scores)
+        .into_iter()
+        .partition(|f| f.extension() == "mscz" || made(f).exists());
+    *scores = read;
+    skipped.extend(
+        unread
+            .into_iter()
+            .flat_map(|f| f.refs)
+            .map(|source| Skipped {
+                source,
+                reason: "MuseScore couldn't read the MusicXML".into(),
+            }),
+    );
+    Ok(())
+}
+
 // ---------- 2–3. score and part units ----------
 
 /// Dev or test, from the normalized title, so different files of the same tune
@@ -637,11 +712,14 @@ fn write_if_missing(path: &Path, bytes: &[u8]) -> Result<()> {
 
 fn score_unit(root: &Path, cfg: &Config, f: &Found, unread: &[String]) -> Result<Unit> {
     let title = f.stem();
-    let id = format!("{}-{}", slugify(&title), &f.hash[..8]);
+    let id = f.unit_id();
     let dir_rel = format!("scores/{id}");
     let dir = root.join(&dir_rel);
     fs::create_dir_all(&dir)?;
-    write_if_missing(&dir.join("source.mscz"), &f.bytes)?;
+    // `import_musicxml` has made it from the others.
+    if f.extension() == "mscz" {
+        write_if_missing(&dir.join("source.mscz"), &f.bytes)?;
+    }
     let split = cfg.split(&f.refs[0].source, &title);
     let mut u = Unit::new(
         id,
@@ -1419,6 +1497,29 @@ mod tests {
         assert_eq!(cfg.sources.len(), 1);
         assert!(config().restrict(&["nope".into()]).is_err());
         assert!(config().restrict(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn musicxml_files_are_scores() {
+        let dir = std::env::temp_dir().join(format!("transcribr-musicxml-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for name in ["A Tune.mxl", "B Tune.musicxml", "C Tune.mscz", "index.tsv"] {
+            fs::write(dir.join(name), name).unwrap();
+        }
+        let cfg: Config = toml::from_str(&format!(
+            "[[source]]\nname = \"x\"\npath = {:?}",
+            dir.to_string_lossy()
+        ))
+        .unwrap();
+        let (mut scores, _, _) = discover(&cfg);
+        fs::remove_dir_all(&dir).unwrap();
+        scores.sort_by_key(Found::stem);
+        let types: Vec<String> = scores.iter().map(Found::extension).collect();
+        assert_eq!(types, ["mxl", "musicxml", "mscz"]);
+        assert_eq!(
+            scores[0].unit_id(),
+            format!("a-tune-{}", &scores[0].hash[..8])
+        );
     }
 
     #[test]

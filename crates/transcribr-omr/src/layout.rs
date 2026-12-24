@@ -11,7 +11,7 @@ use transcribr_sanitize::{
 
 use crate::accidentals::attach_accidentals;
 use crate::digits::DigitTemplates;
-use crate::events::{staff_events_at, PrintedMark};
+use crate::events::{staff_events_at, PrintedMark, TupletNumber};
 use crate::form;
 use crate::learned::{self, Found};
 use crate::markings;
@@ -74,9 +74,9 @@ pub struct MeasureBox {
     pub heads: Vec<Vec<Head>>,
     /// Rests found in this measure, one list per staff of the system.
     pub rests: Vec<Vec<Rest>>,
-    /// Where a tuplet number is printed in this measure (x and y center)
-    /// and which, one list per staff of the system.
-    pub tuplet_marks: Vec<Vec<(f64, f64, u8)>>,
+    /// The tuplet numbers printed in this measure, one list per staff of
+    /// the system.
+    pub tuplet_marks: Vec<Vec<TupletNumber>>,
     /// Articulations, ornaments, slides and the like, one list per staff
     /// of the system.
     pub note_marks: Vec<Vec<PrintedMark>>,
@@ -995,15 +995,15 @@ fn read_music_learned(
     }
 }
 
-/// The tuplet numbers printed above or below the staff: center (x, y)
-/// and number.
+/// The tuplet numbers printed above or below the staff,
+/// without their brackets.
 fn tuplet_marks(
     clean: &GrayImage,
     staff: &Staff,
     x0: u32,
     x1: u32,
     templates: &SignatureTemplates,
-) -> Vec<(f64, f64, u8)> {
+) -> Vec<TupletNumber> {
     let sp = staff.staff_space;
     let y0 = (staff.top() - 5.0 * sp).max(0.0) as u32;
     let y1 = (staff.bottom() + 5.0 * sp) as u32;
@@ -1011,9 +1011,11 @@ fn tuplet_marks(
         .iter()
         .filter_map(|s| {
             match templates.classify(s, sp, |sym| matches!(sym, Symbol::Tuplet(_)))? {
-                Symbol::Tuplet(n) => {
-                    Some(((s.x0 + s.x1) as f64 / 2.0, (s.y0 + s.y1) as f64 / 2.0, n))
-                }
+                Symbol::Tuplet(n) => Some(TupletNumber::lone(
+                    (s.x0 + s.x1) as f64 / 2.0,
+                    (s.y0 + s.y1) as f64 / 2.0,
+                    n,
+                )),
                 _ => None,
             }
         })

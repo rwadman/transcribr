@@ -8,7 +8,7 @@
 use image::GrayImage;
 use transcribr_ir::Mark;
 
-use crate::events::PrintedMark;
+use crate::events::{PrintedMark, TupletNumber};
 use crate::layout::Barline;
 use crate::notes::{self, Head, HeadKind, Stem};
 use crate::rests::{Rest, RestKind};
@@ -434,8 +434,8 @@ pub fn with_barlines(
 const TUPLET_SURE: f32 = 0.5;
 
 /// The tuplet numbers the detector read between columns `x0` and `x1`,
-/// left to right: centre and number.
-pub fn tuplet_numbers(staff: &Staff, found: &[&Found], x0: u32, x1: u32) -> Vec<(f64, f64, u8)> {
+/// left to right, with their brackets.
+pub fn tuplet_numbers(staff: &Staff, found: &[&Found], x0: u32, x1: u32) -> Vec<TupletNumber> {
     let sp = staff.staff_space;
     let mut sure: Vec<(&Found, u8)> = found
         .iter()
@@ -444,14 +444,32 @@ pub fn tuplet_numbers(staff: &Staff, found: &[&Found], x0: u32, x1: u32) -> Vec<
         .collect();
     sure.sort_by(|a, b| b.0.score.total_cmp(&a.0.score));
     // One number in one place: the surest.
-    let mut marks: Vec<(f64, f64, u8)> = Vec::new();
+    let mut marks: Vec<TupletNumber> = Vec::new();
     for (f, n) in sure {
-        let taken = |&(x, y, _): &(f64, f64, u8)| (x - f.x()).abs() < sp && (y - f.y()).abs() < sp;
-        if !marks.iter().any(taken) {
-            marks.push((f.x(), f.y(), n));
+        let taken = |m: &TupletNumber| (m.x - f.x()).abs() < sp && (m.y - f.y()).abs() < sp;
+        if marks.iter().any(taken) {
+            continue;
         }
+        // The two sides of its bracket are boxes of their own, that begin
+        // next to it.
+        let sides = found.iter().filter(|s| {
+            s.class == "tuplet" && s.x1 - s.x0 > sp && s.y0 - sp < f.y() && f.y() < s.y1 + sp
+        });
+        let (mut left, mut right) = (None, None);
+        for side in sides {
+            if (side.x1 - f.x0).abs() < sp {
+                left = Some(side.x0);
+            } else if (side.x0 - f.x1).abs() < sp {
+                right = Some(side.x1);
+            }
+        }
+        marks.push(TupletNumber {
+            left,
+            right,
+            ..TupletNumber::lone(f.x(), f.y(), n)
+        });
     }
-    marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+    marks.sort_by(|a, b| a.x.total_cmp(&b.x));
     marks
 }
 
@@ -816,7 +834,25 @@ mod tests {
         all[4].score = 0.4;
         let refs: Vec<&Found> = all.iter().collect();
         let marks = tuplet_numbers(&staff, &refs, 0, 300);
-        assert_eq!(marks, [(100.0, 80.0, 5), (200.0, 80.0, 3)]);
+        let lone = TupletNumber::lone;
+        assert_eq!(marks, [lone(100.0, 80.0, 5), lone(200.0, 80.0, 3)]);
+    }
+
+    #[test]
+    fn a_tuplet_number_has_the_bracket_beside_it() {
+        let staff = staff();
+        let all = [
+            found("tuplet4", 200.0, 80.0, 8.0, 12.0),
+            found("tuplet", 200.0, 80.0, 8.0, 12.0),
+            found("tuplet", 148.0, 82.0, 88.0, 8.0),
+            found("tuplet", 252.0, 78.0, 88.0, 8.0),
+            // Another's.
+            found("tuplet", 352.0, 78.0, 88.0, 8.0),
+        ];
+        let refs: Vec<&Found> = all.iter().collect();
+        let marks = tuplet_numbers(&staff, &refs, 0, 400);
+        assert_eq!(marks.len(), 1);
+        assert_eq!((marks[0].left, marks[0].right), (Some(104.0), Some(296.0)));
     }
 
     /// The marks read among `more`, at black heads at 100 and 200 on the
