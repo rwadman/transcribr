@@ -338,6 +338,8 @@ const mouse = (target, type, x, y) =>
     check($$('#lines li').length === 2, 'bars: 2 lines listed');
     check($$('.bar-box.flagged').length === 1, 'bars: one unsure bar');
     check(!$('#add-line').hidden && !$('#bars-done').hidden && $('#to-export').hidden, 'bars: header buttons');
+    const stepAt = () => $$('#steps [aria-current]').map((b) => b.id).join();
+    check(stepAt() === 'step-bars' && $('#step-export').disabled, 'steps: in the bars, with no export before the notes: ' + stepAt());
 
     check(!window.__unsaved, 'bars: nothing to save yet');
     $('.bar-box[data-key="0/1"]').click();
@@ -1085,6 +1087,53 @@ const mouse = (target, type, x, y) =>
     window.__drop('/work/Smoke.transcribr');
     await until(() => !$('#bars-done').hidden && !$('#panel-bar').hidden);
     check(!$('#bars-done').hidden && text('#bar-title') === 'Bar 7', 'reopened: in the bars step at bar 7, not ' + text('#bar-title'));
+
+    // Every step is shown, even with nothing to check in it, and the
+    // header leads to any of them.
+    measures.forEach((m, i) => (m.reviewed = i === 3));
+    opened.place = { step: 'bars', selected: null };
+    window.__drop('/work/Smoke.transcribr');
+    await until(() => !$('#panel-bars-empty').hidden);
+    const reads = called('set_structure');
+    const shown = () => ['review', 'export'].filter((s) => !$('#' + s).hidden).join() + ' ' + stepAt();
+    $('#bars-done').click();
+    await wait(200);
+    check(shown() === 'review step-notes', 'steps: sure notes are shown too, not ' + shown());
+    check(!$('#panel-empty').hidden && !$('#notes-sure').hidden && $('#notes-unsure').hidden, 'steps: the panel says to look them through');
+    check(called('set_structure') === reads, 'steps: unchanged bars are not read again');
+    key('ArrowRight');
+    key('ArrowRight');
+    await wait(200);
+    check(text('#measure-title') === 'Bar 3', 'steps: → goes through the sure bars, not to ' + text('#measure-title'));
+    $('#to-export').click();
+    await until(() => !$('#export').hidden);
+    check(shown() === 'export step-export', 'steps: on to the export, not ' + shown());
+    $('#back-to-review').click();
+    await wait(100);
+    check(shown() === 'review step-notes' && text('#measure-title') === 'Bar 3', 'steps: back to the notes, not ' + shown());
+    $('#step-export').click();
+    await until(() => !$('#export').hidden);
+    $('#step-bars').click();
+    await wait(100);
+    check(shown() === 'review step-bars' && !$('#bars-done').hidden, 'steps: from the export to the bars, not ' + shown());
+    $('#step-notes').click();
+    await wait(200);
+    check(shown() === 'review step-notes' && text('#measure-title') === 'Bar 3', 'steps: the notes are where they were left: ' + text('#measure-title'));
+    $('#step-bars').click();
+    await wait(100);
+    check(!$('#step-export').disabled, 'steps: unchanged bars can be exported');
+    $('#step-export').click();
+    await until(() => !$('#export').hidden);
+    check(shown() === 'export step-export', 'steps: from the bars to the export, not ' + shown());
+    $('#step-bars').click();
+    await wait(100);
+    $('.bar-box[data-key="0/1"]').click();
+    button('#barline-after', 'Double').click();
+    await wait(100);
+    check($('#step-export').disabled, 'steps: changed bars have to be read first');
+    $('#step-notes').click();
+    await until(() => stepAt() === 'step-notes');
+    check(called('set_structure') === reads + 1 && !$('#step-export').disabled, 'steps: changed bars are read again');
   } catch (e) {
     failures.push('the steps stopped: ' + (e.stack || e));
   }
@@ -1177,4 +1226,4 @@ const { failures, errors } = outcome;
 for (const f of failures) console.error("✗ " + f);
 for (const e of errors) console.error("✗ " + e);
 if (failures.length || errors.length) process.exit(1);
-console.log("smoke: the Bars step, the notes step and the parts render and respond");
+console.log("smoke: the Bars step, the notes step, the parts and the way between the steps render and respond");

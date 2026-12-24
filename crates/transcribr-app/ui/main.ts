@@ -1,6 +1,7 @@
 // The transcribr window: open a sheet, check its bars (how many, their
-// barlines, time and key), then the notes recognition is unsure of by
-// picking among its readings, export. All the music work is done by the
+// barlines, time and key), then the notes by picking among recognition's
+// readings, export. Each step is always shown, however sure recognition
+// is, and the header leads to any of them. All the music work is done by the
 // Rust commands; this only shows it.
 
 import {
@@ -221,6 +222,10 @@ let step: "bars" | "notes" = "bars";
 /// The bars as being checked.
 let bars: Structure = { systems: [] };
 let currentBar: BarKey | null = null;
+/// The bars have changed since the notes were last read into them.
+let barsChanged = false;
+/// The bar selected in the notes step when it was left for the bars.
+let leftAt: Key | null = null;
 /// Waiting for a click where a new barline goes in the current bar.
 let splitting = false;
 /// Waiting for a click on a missed line, or a box dragged over it.
@@ -252,6 +257,7 @@ function show(screen: Screen) {
   for (const s of ["start", "loading", "review", "export"] as Screen[]) {
     $(s).hidden = s !== screen;
   }
+  $("steps").hidden = screen !== "review" && screen !== "export";
   $("review-actions").hidden = screen !== "review";
   $("save-work").hidden = screen !== "review" && screen !== "export";
   tellUnsaved();
@@ -395,6 +401,7 @@ async function refreshParts() {
 function showParts(view: ProjectView) {
   project = view;
   $("doc-title").textContent = view.title;
+  $("doc-title").title = view.title;
   $("parts").hidden = !together();
   $("part-list").replaceChildren(...view.parts.map(partItem));
 }
@@ -580,6 +587,8 @@ function takeOpened(opened: Opened) {
   doc = opened;
   flagged = opened.flagged;
   bars = structuredClone(opened.structure);
+  barsChanged = false;
+  leftAt = null;
   current = null;
   notation.clear();
   removedMarkings.clear();
@@ -593,8 +602,9 @@ function takeOpened(opened: Opened) {
   });
 }
 
-/// The notes step: the bars recognition is unsure of, one by one, from
-/// `at` if given.
+/// The notes step, at the bar `at` if given, else the first one
+/// recognition is unsure of. With none, nothing is selected: the panel
+/// says to look the notes through.
 function enterNotes(at?: Key | null) {
   step = "notes";
   splitting = false;
@@ -603,13 +613,7 @@ function enterNotes(at?: Key | null) {
   $("panel-bar").hidden = true;
   renderOverlay();
   showMeasure(null);
-  // With several parts, the score isn't done when one of them is.
-  const next = flagged[0] ?? (together() ? unresolved()[0] : undefined);
-  const first = at && doc!.session.parts[at[0]]?.measures[at[1]] ? at : next;
-  if (!first && !together()) {
-    showExport();
-    return;
-  }
+  const first = at && doc!.session.parts[at[0]]?.measures[at[1]] ? at : flagged[0];
   show("review");
   if (first) select(first);
 }
@@ -854,7 +858,8 @@ function updateStatus(compare = true) {
     return;
   }
   if (compare) partsChanged();
-  for (const id of ["to-export", "to-bars"]) $(id).hidden = step !== "notes";
+  updateSteps();
+  $("to-export").hidden = step !== "notes";
   $("bars-done").hidden = step !== "bars";
   $("add-line").hidden = step !== "bars";
   if (step === "bars") {
@@ -878,6 +883,48 @@ function updateStatus(compare = true) {
   ($("next") as HTMLButtonElement).disabled = !neighbour(1);
 }
 
+/// The notes have been read into the bars as they are now.
+const notesRead = () => doc!.bars_checked && !barsChanged;
+
+/// Which step this is, in the header.
+function updateSteps() {
+  const at = $("export").hidden ? step : "export";
+  for (const s of ["bars", "notes", "export"] as const) {
+    const button = $<HTMLButtonElement>(`step-${s}`);
+    if (s === at) button.setAttribute("aria-current", "step");
+    else button.removeAttribute("aria-current");
+  }
+  // The notes are always seen before they're exported.
+  const early = at === "bars" && !notesRead();
+  const button = $<HTMLButtonElement>("step-export");
+  button.disabled = early;
+  button.title = early ? "Check the notes first" : "Save the score, or open it in MuseScore";
+}
+
+/// To the notes step, from either of the others, where it was left.
+async function goToNotes() {
+  if (step === "bars") await confirmBars();
+  else if ($("review").hidden) show("review");
+}
+
+/// To the bars step, from either of the others.
+function goToBars() {
+  if (step === "bars" && !$("review").hidden) return;
+  const at = current;
+  enterBars();
+  leftAt = at;
+}
+
+/// To the export, from either of the others.
+async function goToExport() {
+  if (!$("export").hidden) return;
+  if (step === "bars") {
+    if (!notesRead()) return;
+    enterNotes(leftAt);
+  }
+  await showExport();
+}
+
 // ---- One measure ----
 
 function select(key: Key) {
@@ -897,6 +944,8 @@ function select(key: Key) {
 function showMeasure(key: Key | null) {
   $("panel-empty").hidden = key !== null;
   $("panel-measure").hidden = key === null;
+  $("notes-sure").hidden = flagged.length > 0;
+  $("notes-unsure").hidden = flagged.length === 0;
   if (!key) return;
   const [p, i] = key;
   const m = measureAt(key);
@@ -1069,9 +1118,10 @@ function onward() {
   if (next) select(next);
 }
 
-/// The next (+1) or previous (-1) of `among` (the flagged bars, unless
-/// given) from the current one, in page order.
-function neighbour(direction: 1 | -1, among: Key[] = flagged): Key | null {
+/// The next (+1) or previous (-1) of `among` from the current one, in
+/// page order. Unless given, those are the flagged bars, or once there
+/// are none, the others not settled yet.
+function neighbour(direction: 1 | -1, among: Key[] = flagged.length ? flagged : unresolved()): Key | null {
   if (among.length === 0) return null;
   if (!current) return direction === 1 ? among[0] : null;
   const after = (a: Key, b: Key) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
@@ -1350,6 +1400,7 @@ function selectBar(key: BarKey | null) {
 
 /// After a change to the bars: redraw them and the current one.
 function changed() {
+  barsChanged = true;
   markChanged();
   renderOverlay();
   showBar(currentBar);
@@ -1627,8 +1678,13 @@ async function changeSignature(measure: Key, key: BarKey, f: (bar: Bar) => void)
   select(measure);
 }
 
-/// The bars are right: the notes are read into them.
+/// The bars are right: the notes are read into them, unless they have
+/// been already.
 async function confirmBars() {
+  if (notesRead()) {
+    enterNotes(leftAt);
+    return;
+  }
   clearTimeout(partsTimer);
   // Every bar counts as checked now.
   bars.systems.forEach((s) => s.bars.forEach((b) => (b.flags = [])));
@@ -2813,7 +2869,6 @@ async function showExport() {
     return;
   }
   const many = together();
-  const all = doc!.session.parts.flatMap((p) => p.measures);
   const bars = Math.max(0, ...project.parts.map((p) => p.bars));
   const reviewed = project.parts.reduce((n, p) => n + p.reviewed, 0);
   const left = project.parts.reduce((n, p) => n + p.flagged, 0);
@@ -2854,7 +2909,6 @@ async function showExport() {
       : []),
   );
   showInstrument();
-  $("back-to-review").hidden = !many && all.every((m) => !m.location);
   show("export");
 }
 
@@ -2981,7 +3035,9 @@ $("next").addEventListener("click", () => {
   const k = neighbour(1);
   if (k) select(k);
 });
-$("to-bars").addEventListener("click", enterBars);
+$("step-bars").addEventListener("click", goToBars);
+$("step-notes").addEventListener("click", goToNotes);
+$("step-export").addEventListener("click", goToExport);
 $("bars-done").addEventListener("click", confirmBars);
 $("bar-rest").addEventListener("change", () =>
   changeBar((b) => (b.multi_rest = $<HTMLInputElement>("bar-rest").checked ? Math.max(2, b.multi_rest ?? 2) : null)),
@@ -3002,7 +3058,7 @@ $("pages").addEventListener("mousedown", drawLine);
 $("bar-join-prev").addEventListener("click", () => {
   if (currentBar && currentBar[1] > 0) joinBars([currentBar[0], currentBar[1] - 1]);
 });
-$("to-export").addEventListener("click", showExport);
+$("to-export").addEventListener("click", goToExport);
 $("blend-amount").addEventListener("input", () => setBlend(Number($<HTMLInputElement>("blend-amount").value) / 100));
 $("blend-scan").addEventListener("click", () => setBlend(0));
 $("blend-rendered").addEventListener("click", () => setBlend(1));
@@ -3070,10 +3126,7 @@ for (const field of ratioFields) {
     e.stopPropagation();
   });
 }
-$("back-to-review").addEventListener("click", () => {
-  show("review");
-  if (!current && flagged.length) select(flagged[0]);
-});
+$("back-to-review").addEventListener("click", goToNotes);
 
 /// Files dropped on an open piece: more parts of it, or another one?
 let dropped: string[] = [];

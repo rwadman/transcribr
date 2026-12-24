@@ -112,11 +112,18 @@ kbd {
 .bar {
   display: flex;
   align-items: center;
-  gap: 16px;
+  /* In a narrow window, the actions go on a row of their own. */
+  flex-wrap: wrap;
+  gap: 8px 16px;
   padding: 10px 18px;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
   min-height: 54px;
+}
+
+.bar button {
+  white-space: nowrap;
+  padding-inline: 11px;
 }
 
 .brand {
@@ -130,12 +137,65 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  min-width: 0;
+  max-width: 180px;
 }
 
+/* Of a set width, so that the rows don't change with what it says. */
 .status {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--muted);
   white-space: nowrap;
+}
+
+/* The steps, in order: any can be gone back to. */
+
+.steps {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+.steps button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  padding: 5px 8px;
+}
+
+.steps button:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.steps button + button::before {
+  content: "›";
+  margin-right: 8px;
+  color: var(--muted);
+}
+
+.steps i {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  font: 600 11px/18px system-ui, sans-serif;
+  text-align: center;
+}
+
+.steps [aria-current] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.steps [aria-current] i {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
 }
 
 .actions {

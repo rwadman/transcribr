@@ -1,7 +1,7 @@
 # transcribr app
 
-The desktop app: drop in a PDF or scan of a part, check the bars
-transcribr isn't sure of, and export MusicXML or open it in MuseScore 4.
+The desktop app: drop in a PDF or scan of a part, check the bars and then
+the notes, and export MusicXML or open it in MuseScore 4.
 
 - **Backend** (`src/`, Rust, Tauri v2). Commands call the library
   directly through `transcribr-pipeline`: recognize, `Session::choose`,
@@ -11,6 +11,12 @@ transcribr isn't sure of, and export MusicXML or open it in MuseScore 4.
   page, its stylesheet and Verovio (npm `verovio`, ESM build with the
   wasm inlined), which draws each reading from a one-measure MusicXML
   snippet.
+
+The work goes in three steps, named at the top of the window: Bars, Notes and
+Export. Each always shows what was read and waits for you to go on, even when
+transcribr is sure of all of it. Click a step's name to go to it. Export
+opens once the notes have been read into the bars as they are, so after a
+change to the bars, go by the notes again.
 
 A bar's clef, time and key signatures can be set in both steps: among its
 fields when checking the bars, and under the picture of the bar when

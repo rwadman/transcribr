@@ -11,14 +11,18 @@
     <header class="bar">
       <div class="brand">transcribr</div>
       <div class="doc-title" id="doc-title"></div>
+      <nav class="steps" id="steps" aria-label="Steps" hidden>
+        <button id="step-bars" title="Where the music is: lines, bars, barlines, clefs, keys and times"><i>1</i>Bars</button>
+        <button id="step-notes" title="What it says: notes, rhythms, chords and text"><i>2</i>Notes</button>
+        <button id="step-export"><i>3</i>Export</button>
+      </nav>
       <div class="status" id="status"></div>
       <nav class="actions" id="review-actions" hidden>
         <button id="add-part" title="Add another part of the same piece, to make one score of them">+ Add part…</button>
-        <button id="to-bars" title="Back to checking the bars">← Bars</button>
         <button id="add-line" title="Draw in a line of music that wasn't found (L)">+ Missed line</button>
         <button id="prev" title="Previous bar to check">← Previous</button>
         <button id="next" title="Next bar to check">Next →</button>
-        <button id="to-export" class="primary">Finish</button>
+        <button id="to-export" class="primary" title="Go on to export the score">Notes look right →</button>
         <button id="bars-done" class="primary" title="Read the notes into these bars">Bars look right →</button>
       </nav>
       <button id="save-work" title="Save your work so far, to go on with later (⌘S)" hidden>Save progress</button>
@@ -29,7 +33,7 @@
         <div class="drop" id="drop">
           <div class="drop-icon" aria-hidden="true">♪</div>
           <h1>Drop a PDF of a part or score here</h1>
-          <p>Or scanned pages (PNG, JPEG or TIFF), or work you saved earlier. Drop several PDFs to make one score of the parts of a piece. transcribr reads the music, then shows you the bars it isn't sure of so you can pick what the page says.</p>
+          <p>Or scanned pages (PNG, JPEG or TIFF), or work you saved earlier. Drop several PDFs to make one score of the parts of a piece. transcribr reads the music, then you check it in two steps, first the bars and then the notes, before you export it.</p>
           <button id="open" class="primary">Choose files…</button>
         </div>
       </section>
@@ -67,8 +71,10 @@
         </div>
         <aside class="panel" id="panel">
           <div class="panel-empty" id="panel-empty">
-            <h2>Click a highlighted bar</h2>
-            <p>Orange bars are the ones transcribr isn't sure of. Pick the reading that matches the page, or use <kbd>→</kbd> to go through them in order.</p>
+            <h2>Now, check the notes</h2>
+            <p id="notes-sure">transcribr was sure of these bars, but it can be wrong. Slide from <b>Scan</b> to <b>Rendered</b> over the page (or press <kbd>R</kbd>) to compare them.</p>
+            <p id="notes-unsure">Orange bars are the ones transcribr isn't sure of.</p>
+            <p>Click any bar to change it, or use <kbd>→</kbd> to go through them in order. When they match the page, go on with <b>Notes look right</b>.</p>
           </div>
           <div class="panel-empty" id="panel-bars-empty" hidden>
             <h2>First, check the bars</h2>
@@ -199,7 +205,7 @@
           <p class="result" id="export-result" role="status"></p>
           <ul class="export-warnings" id="export-warnings"></ul>
           <div class="export-links">
-            <button id="back-to-review" class="link">← Back to the bars</button>
+            <button id="back-to-review" class="link">← Back to the notes</button>
             <button id="export-add-part" class="link">+ Add part…</button>
             <button id="open-another" class="link">Open another piece</button>
           </div>

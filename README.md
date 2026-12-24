@@ -1,7 +1,7 @@
 # transcribr
 
 Reads PDFs, scans and photos of sheet music and writes a score that MuseScore
-opens. In the desktop app you check the bars transcribr isn't sure of, then
+opens. In the desktop app you check the bars and the notes, then
 export MusicXML. There is also a command-line tool.
 
 > [!NOTE]
@@ -72,7 +72,7 @@ should work, but aren't tested.
 
 1. Drop in a PDF or an image (PNG, JPEG, TIFF or BMP). To make one score of
    several parts, drop in a PDF for each.
-2. Check the bars, then the notes that transcribr isn't sure of.
+2. Check the bars, then the notes. Those transcribr isn't sure of are orange.
 3. Export the score, or open it in MuseScore.
 
 "Save progress" keeps unfinished work in a `.transcribr` file, which you can
