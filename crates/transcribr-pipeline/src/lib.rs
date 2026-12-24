@@ -23,7 +23,7 @@ use transcribr_sanitize::{
 };
 
 pub use instrument::Instrument;
-pub use reread::{find_bars, reread};
+pub use reread::{find_bars, find_staves, reread};
 
 /// One page as recognized.
 pub struct RecognizedPage {

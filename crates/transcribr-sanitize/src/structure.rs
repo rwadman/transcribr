@@ -23,6 +23,10 @@ pub struct Structure {
     /// The systems whose bars could be placed on the page, in reading
     /// order.
     pub systems: Vec<SystemBars>,
+    /// The systems recognized that a person took out, as they aren't
+    /// music: each one's page and its index there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<(usize, usize)>,
 }
 
 /// One line of music.
@@ -41,6 +45,12 @@ pub struct SystemBars {
     /// The part each staff belongs to, as in [`RawSystem::parts`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<usize>,
+    /// Where each staff was recognized, once a person has put staves
+    /// together or taken them apart: the system on its page and the staff
+    /// in it, or `None` for one drawn in. Empty: they are those of
+    /// `system`, in order. The bars' columns are those of `system`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Option<(usize, usize)>>,
     /// Its bars, left to right.
     pub bars: Vec<Bar>,
 }
@@ -277,11 +287,36 @@ impl Structure {
                     added: false,
                     staves,
                     parts: system.parts.clone(),
+                    sources: Vec::new(),
                     bars,
                 });
             }
         }
-        Structure { systems }
+        Structure {
+            systems,
+            removed: Vec::new(),
+        }
+    }
+
+    /// `pages` without the systems taken out.
+    pub fn without_removed(&self, pages: &[RawPage]) -> Vec<RawPage> {
+        let mut pages = pages.to_vec();
+        for (page, p) in pages.iter_mut().enumerate() {
+            let mut index = 0..;
+            p.systems
+                .retain(|_| !index.next().is_some_and(|i| self.is_removed(page, i)));
+        }
+        pages
+    }
+
+    fn is_removed(&self, page: usize, system: usize) -> bool {
+        self.removed.contains(&(page, system))
+    }
+
+    /// Whether any line here has staves of system `system` of page `page`.
+    fn is_placed(&self, page: usize, system: usize) -> bool {
+        let mut lines = self.systems.iter().filter(|l| l.page == page);
+        lines.any(|l| (0..l.staves.len()).any(|k| l.source(k).is_some_and(|s| s.0 == system)))
     }
 
     /// `pages` with the bars of every system here as given: each staff's
@@ -290,7 +325,7 @@ impl Structure {
     /// of what was read. Every such bar counts as checked. Each page's
     /// systems come in the order given here, lines drawn in by hand among
     /// them; recognized systems not here, or given no bars, stay as they
-    /// are, in their place.
+    /// are, in their place, but for those taken out.
     pub fn apply(&self, pages: &[RawPage]) -> Vec<RawPage> {
         self.apply_with(pages, &[])
     }
@@ -309,26 +344,24 @@ impl Structure {
             let Some(page) = pages.get(bars.page) else {
                 continue;
             };
-            if bars.added {
-                if !bars.bars.is_empty() {
-                    let drawn = bars.cut(&RawSystem::default(), reread, &mut keys, &mut clefs);
-                    placed[bars.page].push((None, drawn));
-                }
-            } else if let Some(system) = page.systems.get(bars.system) {
-                let system = if bars.bars.is_empty() {
-                    system.clone()
-                } else {
-                    bars.cut(system, reread, &mut keys, &mut clefs)
-                };
+            let Some(system) = bars.recognized(page) else {
+                continue;
+            };
+            if !bars.bars.is_empty() {
+                let cut = bars.cut(&system, reread, &mut keys, &mut clefs);
+                let index = (!bars.added).then_some(bars.system);
+                placed[bars.page].push((index, cut));
+            } else if !bars.added {
                 placed[bars.page].push((Some(bars.system), system));
             }
         }
         pages
             .iter()
             .zip(placed)
-            .map(|(page, mut placed)| {
+            .enumerate()
+            .map(|(number, (page, mut placed))| {
                 for (index, system) in page.systems.iter().enumerate() {
-                    if !placed.iter().any(|(i, _)| *i == Some(index)) {
+                    if !self.is_removed(number, index) && !self.is_placed(number, index) {
                         let at = placed
                             .iter()
                             .position(|(i, _)| i.is_some_and(|i| i > index))
@@ -349,7 +382,7 @@ impl Structure {
     /// aren't in `reread` yet. A multi-bar rest has nothing to read. Pages
     /// in `exact` were read from the PDF's own glyphs, which looking at the
     /// image can't improve on: there, and on pages it doesn't cover, only
-    /// lines drawn in by hand are read.
+    /// lines and staves drawn in by hand are read.
     pub fn to_reread(
         &self,
         pages: &[RawPage],
@@ -358,25 +391,21 @@ impl Structure {
     ) -> Vec<RereadLine> {
         let mut lines = Vec::new();
         for (index, line) in self.systems.iter().enumerate() {
-            let none = RawSystem::default();
-            let system = if line.added {
-                &none
-            } else if exact.get(line.page) == Some(&false) {
-                match pages
-                    .get(line.page)
-                    .and_then(|p| p.systems.get(line.system))
-                {
-                    Some(system) => system,
-                    None => continue,
-                }
-            } else {
+            let drawn = (0..line.staves.len()).any(|k| line.is_drawn(k));
+            let seen = exact.get(line.page) == Some(&false);
+            if !drawn && !seen {
                 continue;
+            }
+            let system = match pages.get(line.page).and_then(|p| line.recognized(p)) {
+                Some(system) => system,
+                None if line.added => RawSystem::default(),
+                None => continue,
             };
             let mut bars = Vec::new();
-            for staff in 0..line.staves.len() {
+            for staff in (0..line.staves.len()).filter(|&k| seen || line.is_drawn(k)) {
                 for (i, bar) in line.bars.iter().enumerate() {
                     if bar.multi_rest.is_none_or(|c| c < 2)
-                        && line.changed(system, staff, bar)
+                        && line.changed(&system, staff, bar)
                         && !reread.iter().any(|r| r.is_at(line, staff, bar))
                     {
                         bars.push((staff, i));
@@ -441,11 +470,21 @@ impl Structure {
     /// Gives line `line`, drawn in by hand, the bars found there (`read`,
     /// with bounds) in place of its own, stating the time, keys and clefs
     /// that change in it. The line after it keeps the keys and clefs it
-    /// had: each line shows its own. Returns whether there were any bars.
+    /// had: each line shows its own. Its staves get the parts they look
+    /// most like ([`Structure::match_parts`]). Returns whether there were
+    /// any bars.
     pub fn fill_line(&mut self, line: usize, read: &RawSystem) -> bool {
-        let Some(drawn) = self.systems.get(line) else {
+        let empty = read.staves.iter().all(|s| s.measures.is_empty());
+        if line >= self.systems.len() || empty {
             return false;
-        };
+        }
+        let looks: Vec<_> = read
+            .staves
+            .iter()
+            .map(|s| s.measures.first().map_or((None, None), |m| (m.clef, m.key)))
+            .collect();
+        self.match_parts(line, &looks);
+        let drawn = &self.systems[line];
         let page = drawn.page;
         let first = self.systems[..line].iter().all(|s| s.bars.is_empty());
         // The piece's first bar states what it starts in, if nothing is
@@ -512,6 +551,74 @@ impl Structure {
         true
     }
 
+    /// Gives the staves of line `line`, which start in the clefs and keys
+    /// `looks`, the parts of the piece they are most likely to be, in
+    /// order. The parts it has now are those of a line near it: they are
+    /// preferred. Staves there are no parts for get new ones, each after
+    /// that of the staff over it.
+    pub fn match_parts(&mut self, line: usize, looks: &[(Option<RawClef>, Option<i8>)]) {
+        let near = self.systems[line].parts.clone();
+        let others = self.systems.iter().enumerate().filter(|(i, _)| *i != line);
+        let count = others
+            .flat_map(|(_, s)| (0..s.staves.len()).map(|k| s.part_of(k) + 1))
+            .chain(near.iter().map(|p| p + 1))
+            .max()
+            .unwrap_or(0);
+        let force = self.in_force(if line == 0 { 2 } else { line });
+        let cost = |staff: usize, part: usize| {
+            let (clef, key) = looks[staff];
+            let differ = |known: bool, same: bool| if known && !same { 2 } else { 0 };
+            differ(
+                clef.is_some() && force.clef(part).is_some(),
+                clef == force.clef(part),
+            ) + differ(
+                key.is_some() && force.key(part).is_some(),
+                key == force.key(part),
+            ) + (!near.is_empty() && !near.contains(&part)) as u32
+        };
+        let mut parts: Vec<usize> = Vec::new();
+        let matched = in_order(looks.len(), count, cost);
+        for (staff, part) in matched.iter().enumerate() {
+            let new = matched[..staff].iter().filter(|p| p.is_none()).count();
+            match part {
+                Some(part) => parts.push(part + new),
+                None => {
+                    let at = parts.last().map_or(0, |p| p + 1);
+                    self.insert_part(line, at, looks[staff]);
+                    parts.push(at);
+                }
+            }
+        }
+        if near.is_empty() && parts.iter().copied().eq(0..parts.len()) {
+            parts.clear();
+        }
+        self.systems[line].parts = parts;
+    }
+
+    /// Makes room for a new part `at`, which starts in this clef and key,
+    /// on all lines but `line`.
+    fn insert_part(&mut self, line: usize, at: usize, (clef, key): (Option<RawClef>, Option<i8>)) {
+        let mut first = true;
+        for (i, system) in self.systems.iter_mut().enumerate() {
+            if i != line {
+                let parts = (0..system.staves.len()).map(|k| system.part_of(k));
+                let moved: Vec<usize> = parts.map(|p| p + (p >= at) as usize).collect();
+                if !system.parts.is_empty() || !moved.iter().copied().eq(0..moved.len()) {
+                    system.parts = moved;
+                }
+            }
+            for bar in &mut system.bars {
+                if bar.keys.len() >= at {
+                    bar.keys.insert(at, key.or(Some(0)).filter(|_| first));
+                }
+                if !bar.clefs.is_empty() && bar.clefs.len() >= at {
+                    bar.clefs.insert(at, clef.filter(|_| first));
+                }
+                first = false;
+            }
+        }
+    }
+
     /// The time, keys and clefs in force after the first `lines` lines.
     fn in_force(&self, lines: usize) -> InForce {
         let mut now = InForce::default();
@@ -534,18 +641,42 @@ impl Structure {
     /// systems recognized get the parts these bars say. Returns the numbers
     /// the parts left had.
     pub fn drop_unused_parts(&mut self, pages: &mut [RawPage]) -> Vec<usize> {
-        for line in self.systems.iter().filter(|s| !s.added) {
-            let page = pages.get_mut(line.page);
-            if let Some(system) = page.and_then(|p| p.systems.get_mut(line.system)) {
-                system.parts.clone_from(&line.parts);
+        for line in &self.systems {
+            let Some(page) = pages.get_mut(line.page) else {
+                continue;
+            };
+            if line.sources.is_empty() {
+                let system = page.systems.get_mut(line.system).filter(|_| !line.added);
+                if let Some(system) = system {
+                    system.parts.clone_from(&line.parts);
+                }
+                continue;
+            }
+            for k in 0..line.staves.len() {
+                let Some((system, staff)) = line.source(k) else {
+                    continue;
+                };
+                if let Some(system) = page.systems.get_mut(system) {
+                    let mut parts: Vec<usize> = (0..system.staves.len())
+                        .map(|k| system.part_of(k))
+                        .collect();
+                    if let Some(part) = parts.get_mut(staff) {
+                        *part = line.part_of(k);
+                        system.parts = parts;
+                    }
+                }
             }
         }
         let lines = self.systems.iter();
         let mut used: Vec<usize> = lines
             .flat_map(|s| (0..s.staves.len()).map(|k| s.part_of(k)))
             .collect();
-        for system in pages.iter().flat_map(|p| &p.systems) {
-            used.extend((0..system.staves.len()).map(|k| system.part_of(k)));
+        for (page, p) in pages.iter().enumerate() {
+            for (index, system) in p.systems.iter().enumerate() {
+                if !self.is_removed(page, index) && !self.is_placed(page, index) {
+                    used.extend((0..system.staves.len()).map(|k| system.part_of(k)));
+                }
+            }
         }
         used.sort_unstable();
         used.dedup();
@@ -605,7 +736,71 @@ impl InForce {
     }
 }
 
+/// The matching of `staves` staves to `parts` parts, both in order, with
+/// the least `cost(staff, part)`. As few staves as can be get none.
+fn in_order(staves: usize, parts: usize, cost: impl Fn(usize, usize) -> u32) -> Vec<Option<usize>> {
+    const NONE: u32 = 1000;
+    // best[i][j]: the least cost of the staves from i on in the parts from
+    // j on.
+    let mut best = vec![vec![0; parts + 1]; staves + 1];
+    for i in (0..staves).rev() {
+        best[i][parts] = best[i + 1][parts] + NONE;
+        for j in (0..parts).rev() {
+            best[i][j] = (cost(i, j) + best[i + 1][j + 1])
+                .min(best[i][j + 1])
+                .min(NONE + best[i + 1][j]);
+        }
+    }
+    let mut j = 0;
+    (0..staves)
+        .map(|i| {
+            while j < parts {
+                if best[i][j] == cost(i, j) + best[i + 1][j + 1] {
+                    j += 1;
+                    return Some(j - 1);
+                }
+                if best[i][j] == NONE + best[i + 1][j] {
+                    return None;
+                }
+                j += 1;
+            }
+            None
+        })
+        .collect()
+}
+
 impl SystemBars {
+    /// Where staff `staff` was recognized: the system on its page and the
+    /// staff in it. `None` if it was drawn in by hand.
+    pub fn source(&self, staff: usize) -> Option<(usize, usize)> {
+        if self.sources.len() == self.staves.len() {
+            return self.sources.get(staff).copied().flatten();
+        }
+        (!self.added).then_some((self.system, staff))
+    }
+
+    /// Whether staff `staff` was drawn in by hand.
+    fn is_drawn(&self, staff: usize) -> bool {
+        self.source(staff).is_none()
+    }
+
+    /// Its staves as recognized on `page`, those drawn in being empty.
+    /// `None` if it was recognized but isn't there.
+    fn recognized(&self, page: &RawPage) -> Option<RawSystem> {
+        if self.sources.is_empty() && !self.added {
+            return page.systems.get(self.system).cloned();
+        }
+        let staff = |k| {
+            let (system, staff) = self.source(k)?;
+            page.systems.get(system)?.staves.get(staff).cloned()
+        };
+        Some(RawSystem {
+            staves: (0..self.staves.len())
+                .map(|k| staff(k).unwrap_or_default())
+                .collect(),
+            parts: self.parts.clone(),
+        })
+    }
     /// The part of staff `staff`.
     pub fn part_of(&self, staff: usize) -> usize {
         known_parts(&self.parts, self.staves.len()).map_or(staff, |p| p[staff])
@@ -616,7 +811,7 @@ impl SystemBars {
     /// drawn in or its staff's height corrected, no bar was recognized
     /// between these columns, or one was but as a multi-bar rest.
     fn changed(&self, system: &RawSystem, staff: usize, bar: &Bar) -> bool {
-        if self.added {
+        if self.is_drawn(staff) {
             return true;
         }
         let Some(own) = system.staves.get(staff) else {
@@ -719,13 +914,25 @@ impl SystemBars {
                 let staff = system.staves.get(k).unwrap_or(&empty);
                 let (y0, y1) = self.staves.get(k).copied().unwrap_or_default();
                 let space = y1.saturating_sub(y0) as f64 / 4.0;
+                // A staff put on this line from another one can have its
+                // barlines a little beside the line's, on a tilted page or
+                // one written by hand: its bars are still the same ones.
+                let moved = self.source(k).is_some_and(|s| s.0 != self.system);
+                let same_bar = |m: &RawMeasure| {
+                    let b = m.bounds.filter(|_| moved)?;
+                    bars.iter().position(|bar| {
+                        let shared = (b.x1.min(bar.x1) + 1).saturating_sub(b.x0.max(bar.x0));
+                        let longest = (b.x1 + 1).saturating_sub(b.x0);
+                        let longest = longest.max((bar.x1 + 1).saturating_sub(bar.x0));
+                        shared as f64 >= 0.8 * longest as f64
+                    })
+                };
                 // What isn't corrected here stays with a bar that still
                 // starts where it did: a repeat sign ("%").
-                let same_start = |bar: &Bar| {
-                    staff
-                        .measures
-                        .iter()
-                        .find(|m| m.bounds.is_some_and(|b| b.x0 == bar.x0))
+                let same_start = |i: usize| {
+                    staff.measures.iter().find(|m| {
+                        m.bounds.is_some_and(|b| b.x0 == bars[i].x0) || same_bar(m) == Some(i)
+                    })
                 };
                 // What was found reading each bar again, if it was.
                 let again: Vec<Option<&Reread>> = bars
@@ -759,19 +966,19 @@ impl SystemBars {
                         structure: bar.structure.clone(),
                         repeat: music[i]
                             .and_then(|m| m.repeat)
-                            .or_else(|| same_start(bar).and_then(|m| m.repeat)),
+                            .or_else(|| same_start(i).and_then(|m| m.repeat)),
                         events: music[i].map(|m| m.events.clone()).unwrap_or_default(),
                         // A recognized line keeps the chords and markings
                         // it has, which may have been read exactly.
                         chords: again[i]
-                            .filter(|_| self.added)
+                            .filter(|_| self.is_drawn(k))
                             .map(|r| r.measure.chords.clone())
                             .unwrap_or_default(),
                         markings: again[i]
-                            .filter(|_| self.added)
+                            .filter(|_| self.is_drawn(k))
                             .map(|r| r.measure.markings.clone())
                             .unwrap_or_default(),
-                        unread: self.added && music[i].is_none(),
+                        unread: self.is_drawn(k) && music[i].is_none(),
                         ..RawMeasure::default()
                     })
                     .collect();
@@ -792,7 +999,10 @@ impl SystemBars {
                             .enumerate()
                             .map(move |(j, e)| ((m, j), e))
                     })
-                    .map(|(at, e)| (at, e, bar_at(e.x)))
+                    .map(|(at, e)| {
+                        let bar = same_bar(&staff.measures[at.0]);
+                        (at, e, bar.unwrap_or_else(|| bar_at(e.x)))
+                    })
                     .collect();
                 for &(_, event, bar) in &events {
                     // A multi-bar rest has no notes.
@@ -816,7 +1026,9 @@ impl SystemBars {
                     let bar = events
                         .iter()
                         .find(|(at, _, _)| *at == (m, before))
-                        .map_or_else(|| bar_at(column.round() as u32), |e| e.2);
+                        .map(|e| e.2)
+                        .or_else(|| same_bar(&staff.measures[m]))
+                        .unwrap_or_else(|| bar_at(column.round() as u32));
                     let earlier: Vec<&RawEvent> = match music[bar] {
                         // Among the events read again, by its column, as
                         // when it was first placed.
@@ -1257,6 +1469,7 @@ mod tests {
                 staves: vec![(140, 180)],
                 bars: vec![bar(0, 119), bar(120, 199)],
                 parts: Vec::new(),
+                sources: Vec::new(),
             },
         );
         assert_eq!(structure.bar_count(), 6);
@@ -1749,7 +1962,10 @@ mod tests {
                             system: 0,
                             added: true,
                             staves: vec![(500, 540)],
-                            bars, parts: Vec::new(), };
+                            bars,
+                            parts: Vec::new(),
+                            sources: Vec::new(),
+                        };
                         structure.systems.insert(target % systems + 1, line);
                     }
                     3 => bars[i].multi_rest = Some(n),
@@ -1859,6 +2075,155 @@ mod tests {
         assert_eq!(after.parts.len(), 2);
         assert!(after.parts[0].measures[2].reviewed);
         assert_eq!(after.parts[0].measures[2].chosen, empty);
+    }
+
+    #[test]
+    fn a_line_taken_out_is_gone_from_the_score() {
+        let pages = solo_then_two();
+        let mut structure = Structure::of(&pages);
+        let whole = structure.clone();
+        structure.systems.remove(1);
+        // Merely not here, it stays as it was read.
+        assert_eq!(structure.apply(&pages)[0].systems.len(), 2);
+        structure.removed.push((0, 1));
+        assert_eq!(structure.apply(&pages)[0].systems.len(), 1);
+        assert_eq!(structure.without_removed(&pages)[0].systems.len(), 1);
+        assert!(structure.to_reread(&pages, &[false], &[]).is_empty());
+        let after = session(&structure, &pages);
+        assert_eq!(after.parts.len(), 1);
+        assert_eq!(after.parts[0].measures.len(), 2);
+        xml(&after.score());
+        // Nor do its parts count.
+        let mut raw = pages.clone();
+        assert_eq!(structure.drop_unused_parts(&mut raw), [0]);
+        assert_eq!(structure.systems[0].bars[0].keys, [Some(0)]);
+
+        // Saved, it stays out; bars saved before have none taken out.
+        let json = serde_json::to_string(&structure).unwrap();
+        assert_eq!(serde_json::from_str::<Structure>(&json).unwrap(), structure);
+        assert!(!serde_json::to_string(&whole).unwrap().contains("removed"));
+    }
+
+    /// How many events each measure of each part has.
+    fn counts(session: &Session) -> Vec<Vec<usize>> {
+        let of = |m: &crate::session::SessionMeasure| {
+            m.reading().voices.iter().map(|v| v.events.len()).sum()
+        };
+        let parts = session.parts.iter();
+        parts.map(|p| p.measures.iter().map(of).collect()).collect()
+    }
+
+    #[test]
+    fn lines_grouped_into_one_play_together() {
+        // The second line's barline is a little to the left, with a note
+        // where the first line's bar still goes on.
+        let mut pages = page(&[4, 3]);
+        let mut lower = page(&[3, 4])[0].systems.remove(0);
+        for m in &mut lower.staves[0].measures {
+            let b = m.bounds.as_mut().unwrap();
+            (b.y0, b.y1) = (140, 180);
+        }
+        let [first, second] = &mut lower.staves[0].measures[..] else {
+            panic!()
+        };
+        first.bounds.as_mut().unwrap().x1 -= 10;
+        second.bounds.as_mut().unwrap().x0 -= 10;
+        second.events[0].x = WIDTH - 5;
+        pages[0].systems.push(lower);
+
+        let mut structure = Structure::of(&pages);
+        let lower = structure.systems.remove(1);
+        let line = &mut structure.systems[0];
+        line.staves.extend(lower.staves);
+        line.sources = vec![Some((0, 0)), Some((1, 0))];
+        line.parts = vec![0, 1];
+        assert!(structure.to_reread(&pages, &[false], &[]).is_empty());
+        let applied = structure.apply(&pages);
+        let events = applied[0].systems[0].staves.iter().map(|s| {
+            let measures = s.measures.iter().map(|m| m.events.len());
+            measures.collect::<Vec<_>>()
+        });
+        assert_eq!(events.collect::<Vec<_>>(), [[4, 3], [3, 4]]);
+        let grouped = session(&structure, &pages);
+        assert_eq!(grouped.parts.len(), 2);
+        xml(&grouped.score());
+        assert_eq!(structure.drop_unused_parts(&mut pages.clone()), [0, 1]);
+    }
+
+    #[test]
+    fn a_line_split_plays_one_after_the_other() {
+        let mut pages = solo_then_two();
+        pages[0].systems.remove(0);
+        pages[0].systems[0].parts = Vec::new();
+        let mut structure = Structure::of(&pages);
+        let mut lower = structure.systems[0].clone();
+        let upper = &mut structure.systems[0];
+        upper.staves.truncate(1);
+        upper.sources = vec![Some((0, 0))];
+        lower.staves.remove(0);
+        lower.sources = vec![Some((0, 1))];
+        structure.systems.push(lower);
+        let split = session(&structure, &pages);
+        assert_eq!(counts(&split), [[4, 4, 4, 4]]);
+        assert_eq!(structure.drop_unused_parts(&mut pages.clone()), [0]);
+
+        // Without the lower one, its staff is gone.
+        structure.systems.pop();
+        assert_eq!(counts(&session(&structure, &pages)), [[4, 4]]);
+    }
+
+    #[test]
+    fn a_staff_drawn_into_a_line_is_read() {
+        let pages = page(&[4, 4]);
+        let mut structure = Structure::of(&pages);
+        let line = &mut structure.systems[0];
+        line.staves.push((140, 180));
+        line.sources = vec![Some((0, 0)), None];
+        // Also on a page read exactly.
+        let wanted = structure.to_reread(&pages, &[true], &[]);
+        assert_eq!(wanted[0].bars, [(1, 0), (1, 1)]);
+        let line = &structure.systems[0];
+        let mut found = reread(line, 0, 2);
+        found.staff = (140, 180);
+        let applied = structure.apply_with(&pages, &[found]);
+        let events = |k: usize| -> Vec<usize> {
+            let measures = applied[0].systems[0].staves[k].measures.iter();
+            measures.map(|m| m.events.len()).collect()
+        };
+        assert_eq!((events(0), events(1)), (vec![4, 4], vec![2, 0]));
+        assert!(applied[0].systems[0].staves[1].measures[1].unread);
+    }
+
+    #[test]
+    fn staves_found_get_the_parts_they_look_like() {
+        let (treble, bass) = (Some(RawClef::Treble), Some(RawClef::Bass));
+        let pages = solo_then_two();
+        let whole = Structure::of(&pages);
+        let matched = |near: &[usize], looks: &[(Option<RawClef>, Option<i8>)]| {
+            let mut s = whole.clone();
+            let mut line = s.systems[1].clone();
+            line.added = true;
+            line.staves = vec![(0, 0); looks.len()];
+            line.parts = near.to_vec();
+            s.systems.push(line);
+            s.match_parts(2, looks);
+            s
+        };
+        let parts = |s: &Structure| s.systems[2].parts.clone();
+        assert_eq!(parts(&matched(&[1, 2], &[(treble, Some(0))])), [1]);
+        assert_eq!(parts(&matched(&[1, 2], &[(bass, Some(-2))])), [2]);
+        assert_eq!(
+            parts(&matched(&[0], &[(treble, None), (bass, None)])),
+            [0, 2]
+        );
+        // One more than there are parts: the one unlike the others is new.
+        let looks = [treble, Some(RawClef::Percussion), treble, bass];
+        let s = matched(&[1, 2], &looks.map(|c| (c, None)));
+        assert_eq!(parts(&s), [0, 1, 2, 3]);
+        assert_eq!(s.systems[1].parts, [2, 3]);
+        let first = &s.systems[0].bars[0];
+        assert_eq!(first.clefs, looks);
+        assert_eq!(first.keys, [Some(0), Some(0), Some(0), Some(-2)]);
     }
 
     #[test]

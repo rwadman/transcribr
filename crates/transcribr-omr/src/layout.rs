@@ -1458,6 +1458,27 @@ fn group_systems(binary: &GrayImage, staves: &[StaffLayout]) -> Vec<Vec<usize>> 
     groups
 }
 
+/// Those of `staves` (top to bottom) that are one system with the staff
+/// nearest row `y`, if that is no further from it than half its height.
+pub fn system_at(binary: &GrayImage, mut staves: Vec<StaffLayout>, y: f64) -> Vec<Staff> {
+    let off = |s: &Staff| (s.top() - y).max(y - s.bottom()).max(0.0);
+    let nearest = (0..staves.len())
+        .min_by(|&a, &b| off(&staves[a].staff).total_cmp(&off(&staves[b].staff)))
+        .filter(|&i| off(&staves[i].staff) <= 2.0 * staves[i].staff.staff_space);
+    let Some(nearest) = nearest else {
+        return Vec::new();
+    };
+    let lines: Vec<Staff> = staves.iter().map(|s| s.staff.clone()).collect();
+    let clean = remove_staff_lines(binary, &lines);
+    for layout in &mut staves {
+        layout.barlines = find_barlines(&clean, &layout.staff, layout.left, layout.right);
+    }
+    let groups = group_systems(binary, &staves);
+    let group = groups.into_iter().find(|g| g.contains(&nearest));
+    let group = group.into_iter().flatten();
+    group.map(|i| lines[i].clone()).collect()
+}
+
 fn staves_joined(binary: &GrayImage, upper: &StaffLayout, lower: &StaffLayout) -> bool {
     let sp = upper.staff.staff_space;
     let gap_top = (upper.staff.bottom() + sp / 2.0).round() as i64;

@@ -48,8 +48,14 @@ import {
 } from "./parts.js";
 import {
   addLine,
+  betterBars,
+  canGroup,
   clefPicture,
   dropLine,
+  dropStaff,
+  group,
+  keySign,
+  splitLine,
   keyPicture,
   majorName,
   timePicture,
@@ -237,6 +243,10 @@ let leftAt: Key | null = null;
 let splitting = false;
 /// Waiting for a click on a missed line, or a box dragged over it.
 let drawing = false;
+/// What is drawn is staves missing on this line, not a line of its own.
+let drawingOnto: number | null = null;
+/// The staff selected on the current bar's line, counting from the top.
+let currentStaff = 0;
 /// The bars that look like the current one, highlighted on the page.
 let lookalikesOfCurrent: number[] = [];
 
@@ -281,6 +291,19 @@ function toast(message: string, kind: "error" | "done" = "error") {
   toastTimer = window.setTimeout(() => (t.hidden = true), 7000);
 }
 
+/// Says what was done, with a button to undo it until anything else is
+/// changed.
+function toastUndo(message: string, undo: () => void) {
+  toast(message, "done");
+  const button = el("button", { className: "undo" }, "Undo");
+  button.addEventListener("click", undo);
+  $("toast").append(button);
+}
+
+function dropUndo() {
+  if ($("toast").querySelector(".undo")) $("toast").hidden = true;
+}
+
 // ---- Unsaved work ----
 
 /// A bar is being written, and differs from what the editor opened with.
@@ -300,6 +323,7 @@ function tellUnsaved() {
 }
 
 function markChanged() {
+  dropUndo();
   changes++;
   // A tie into a bar is drawn with it, so one bar's music shows in the
   // next one's choices too.
@@ -591,6 +615,7 @@ function showDifferences() {
 
 /// The document as the Rust side has it now.
 function takeOpened(opened: Opened) {
+  dropUndo();
   doc = opened;
   flagged = opened.flagged;
   bars = structuredClone(opened.structure);
@@ -664,7 +689,7 @@ const pageElement = (page: number) => $("pages").querySelector<HTMLElement>(`[da
 /// The boxes over the pages: bars in the bars step, measures to pick
 /// readings for in the notes step.
 function renderOverlay() {
-  document.querySelectorAll(".box, .split-guide, .barline-handle, .line-handle").forEach((box) => box.remove());
+  document.querySelectorAll(".box, .split-guide, .barline-handle, .line-handle, .line-mark, .bracket").forEach((box) => box.remove());
   showBlend();
   renderScore();
   if (step === "bars") {
@@ -853,10 +878,12 @@ function updateLegend() {
     ["linked", "Plays the same as the selected bar"],
     ["lookalike", "Looks similar to it"],
     ["differs", "Unlike the other parts"],
+    ["whole-line", "Its line, all staves"],
+    ["own-staff", "Its staff"],
   ];
   $("legend").replaceChildren(
     ...kinds
-      .filter(([kind]) => $("pages").querySelector(`.box.${kind}`))
+      .filter(([kind]) => $("pages").querySelector(`.box.${kind}, .line-mark.${kind}`))
       .map(([kind, label]) => el("span", { className: "legend-item" }, el("i", { className: `swatch ${kind}` }), label)),
   );
 }
@@ -1179,6 +1206,7 @@ function renderBarBoxes() {
     const size = doc!.pages[system.page];
     const pad = margin(system);
     renderLineHandles(i);
+    renderBracket(i);
     system.bars.forEach((bar, j) => {
       const b = lineBounds(i, bar);
       const box = el("div", { className: "box bar-box" });
@@ -1227,6 +1255,57 @@ function renderBarBoxes() {
     });
   });
   updateBarBoxes();
+}
+
+/// Puts an element over rows `y0` to `y1` of a line's bars.
+function overLine(mark: HTMLElement, line: number, y0: number, y1: number) {
+  const system = bars.systems[line];
+  const size = doc!.pages[system.page];
+  const [x0, x1] = [system.bars[0].x0, system.bars[system.bars.length - 1].x1];
+  Object.assign(mark.style, {
+    left: `${(x0 / size.width) * 100}%`,
+    width: `${((x1 - x0 + 1) / size.width) * 100}%`,
+    top: `${(y0 / size.height) * 100}%`,
+    height: `${((y1 - y0 + 1) / size.height) * 100}%`,
+  });
+  // Under the bars, whose numbers stay readable.
+  const page = pageElement(system.page);
+  page.insertBefore(mark, page.querySelector(".box"));
+}
+
+/// A bracket down the left of a line with several staves: they are played
+/// together.
+function renderBracket(line: number) {
+  const system = bars.systems[line];
+  if (system.staves.length < 2 || system.bars.length === 0) return;
+  const bracket = el("div", { className: "bracket" });
+  overLine(bracket, line, system.staves[0][0], system.staves[system.staves.length - 1][1]);
+}
+
+/// Marks the selected bar's line, and on it each staff, with the key it is
+/// in at that bar: the staves of a line can be in different ones.
+function markLine() {
+  document.querySelectorAll(".line-mark").forEach((mark) => mark.remove());
+  const system = currentBar && bars.systems[currentBar[0]];
+  if (!currentBar || !system || system.bars.length === 0) return;
+  const [line] = currentBar;
+  const count = system.staves.length;
+  if (count > 1) {
+    const { keys } = inForce(bars, currentBar);
+    const parts = partsOf(system);
+    system.staves.forEach(([y0, y1], k) => {
+      // As far as halfway to the next staff.
+      const gaps = [system.staves[k - 1] && y0 - system.staves[k - 1][1], system.staves[k + 1] && system.staves[k + 1][0] - y1];
+      const pad = Math.max(0, Math.min(margin(system), ...gaps.filter((g) => g !== undefined).map((g) => g / 2 - 1)));
+      const strip = el(
+        "div",
+        { className: `line-mark staff-mark${k === currentStaff ? " own-staff" : ""}` },
+        el("span", { className: "staff-name" }, `Staff ${k + 1}`, el("b", {}, keySign(keys[parts[k]] ?? 0))),
+      );
+      overLine(strip, line, y0 - pad, y1 + pad);
+    });
+  }
+  overLine(el("div", { className: "line-mark whole-line" }), line, ...lineEdges(system));
 }
 
 /// Handles along the top and bottom of a line, to drag for its height.
@@ -1348,6 +1427,7 @@ function updateBarBoxes() {
     box.classList.toggle("differs", differencesAt([i, j]).length > 0);
     box.classList.toggle("splitting", splitting && sameBar(currentBar, [i, j]));
   });
+  markLine();
   updateLegend();
 }
 
@@ -1373,6 +1453,11 @@ function clickBar(key: BarKey, e: MouseEvent) {
     }
     return;
   }
+  // The staff nearest the pointer.
+  const { page, staves } = bars.systems[key[0]];
+  const y = pageY(page, e);
+  const off = ([a, b]: [number, number]) => Math.max(a - y, y - b);
+  currentStaff = staves.reduce((best, staff, k) => (off(staff) < off(staves[best]) ? k : best), 0);
   selectBar(key);
 }
 
@@ -1398,6 +1483,7 @@ function moveGuide(key: BarKey, e: MouseEvent) {
 
 function selectBar(key: BarKey | null) {
   currentBar = key;
+  if (key) currentStaff = Math.min(currentStaff, bars.systems[key[0]].staves.length - 1);
   splitting = false;
   $("pages").querySelector(".split-guide")?.remove();
   updateBarBoxes();
@@ -1531,6 +1617,9 @@ function signatureTiles(key: BarKey, parts: number[], change: (f: (bar: Bar) => 
       pick: (value) => change((b) => setClef(b, part, value === "" ? null : (value as ClefName))),
     });
   });
+  if (parts.length > 1) {
+    for (const tiles of [clefTiles, keyTiles]) tiles.forEach((tile, k) => (tile.dataset.staff = String(k)));
+  }
   return [...clefTiles, ...keyTiles, timeTile];
 }
 
@@ -1548,7 +1637,9 @@ function showBar(key: BarKey | null) {
   const n = numberBars(bars)[i][j];
   $("bar-title").textContent = span(bar) > 1 ? `Bars ${n}–${n + span(bar) - 1}` : `Bar ${n}`;
   const line = bars.systems.slice(0, i + 1).filter((s) => s.page === system.page).length;
-  $("bar-where").textContent = `page ${system.page + 1} · line ${line}`;
+  const staves = system.staves.length;
+  $("bar-where").textContent =
+    `page ${system.page + 1} · line ${line}` + (staves > 1 ? ` · staff ${currentStaff + 1} of ${staves}` : "");
   $("bar-reasons").replaceChildren(
     ...(bar.flags.length
       ? bar.flags.map((f) => el("li", {}, BAR_REASONS[f] ?? reason(f)))
@@ -1557,7 +1648,10 @@ function showBar(key: BarKey | null) {
   drawPagePart($<HTMLCanvasElement>("bar-crop"), system.page, lineBounds(i, bar), system.staves[0][1] - system.staves[0][0]);
 
   $("bar-signatures").replaceChildren(...signatureTiles(key, partsOf(system), changeBar));
-  showLineParts(i);
+  for (const tile of $("bar-signatures").querySelectorAll<HTMLElement>("[data-staff]")) {
+    tile.classList.toggle("own", Number(tile.dataset.staff) === currentStaff);
+  }
+  showStaves(i);
 
   const resting = bar.multi_rest !== null && bar.multi_rest >= 2;
   $<HTMLInputElement>("bar-rest").checked = resting;
@@ -1577,40 +1671,89 @@ function showBar(key: BarKey | null) {
     );
   }
 
-  $("remove-line").hidden = !system.added;
+  $("remove-line").hidden = bars.systems.length < 2;
+  $("remove-line").textContent = staves > 1 ? `Remove the whole line (${staves} staves)` : "Remove this line";
   ($("bar-join-prev") as HTMLButtonElement).disabled = j === 0;
   ($("bar-join-next") as HTMLButtonElement).disabled = j + 1 >= system.bars.length;
   $("bar-split").classList.toggle("on", splitting);
   $("bar-split-hint").hidden = !splitting;
 }
 
-/// Which part each staff of a line is, to correct where who plays changes.
-function showLineParts(line: number) {
+/// The staves of a line: which part each is, to correct where who plays
+/// changes, and which belong on it.
+function showStaves(line: number) {
   const count = partCount(bars);
-  $("line-parts-field").hidden = count < 2;
-  if (count < 2) return;
   const system = bars.systems[line];
   const own = partsOf(system);
   $("line-parts").replaceChildren(
-    ...own.map((part, staff) => {
-      const select = el("select", { ariaLabel: `Staff ${staff + 1}` });
-      for (let p = 0; p < count; p++) {
-        if (p === part || !own.includes(p)) select.append(new Option(`Part ${p + 1}`, String(p), false, p === part));
+    ...own.flatMap((part, staff) => {
+      const name = el("button", { className: "staff-pick", title: "Show it on the page" }, `Staff ${staff + 1}`);
+      name.addEventListener("click", () => selectStaff(staff));
+      const row = el("div", { className: `staff-row${own.length > 1 && staff === currentStaff ? " own" : ""}` }, name);
+      if (count > 1) {
+        const select = el("select", { ariaLabel: `Staff ${staff + 1}` });
+        for (let p = 0; p < count; p++) {
+          if (p === part || !own.includes(p)) select.append(new Option(`Part ${p + 1}`, String(p), false, p === part));
+        }
+        select.append(new Option("A part of its own", "new"));
+        select.addEventListener("change", () => {
+          const to = select.value === "new" ? "new" : Number(select.value);
+          if (setPart(bars, line, staff, to)) changed();
+        });
+        row.append(select);
       }
-      select.append(new Option("A part of its own", "new"));
-      select.addEventListener("change", () => {
-        const to = select.value === "new" ? "new" : Number(select.value);
-        if (setPart(bars, line, staff, to)) changed();
-      });
-      return el("label", {}, own.length > 1 ? `Staff ${staff + 1}` : "Its staff", select);
+      if (own.length === 1) return [row];
+      const remove = el("button", { className: "staff-remove", title: "Remove this staff", ariaLabel: `Remove staff ${staff + 1}` }, "×");
+      remove.addEventListener("click", () => regroup(`Staff ${staff + 1} removed.`, () => (dropStaff(bars, line, staff), line)));
+      row.append(remove);
+      if (staff === 0) return [row];
+      const title = "The staves from here down are a line of their own, played after those above";
+      const apart = el("button", { className: "link staff-split", title }, "Separate here");
+      apart.addEventListener("click", () => regroup("Made into two lines.", () => (splitLine(bars, line, staff), line)));
+      return [apart, row];
     }),
   );
+  const join = (id: string, other: number) => {
+    const button = $<HTMLButtonElement>(id);
+    button.hidden = !canGroup(bars, line, other);
+    button.onclick = () =>
+      regroup("Made into one line.", () => {
+        const base = betterBars(bars, line, other);
+        return group(bars, base, base === line ? other : line);
+      });
+  };
+  join("group-above", line - 1);
+  join("group-below", line + 1);
   const rest = count - own.length;
   const also = sameParts(bars, line).length - 1;
   $("line-parts-hint").textContent = [
     rest > 0 ? `${rest === 1 ? "The other part rests" : `The other ${rest} parts rest`} on this line.` : "",
-    also > 0 ? `A change also counts for the next ${also === 1 ? "line" : `${also} lines`}, with the same parts.` : "",
+    also > 0 && count > 1 ? `Changing a part also counts for the next ${also === 1 ? "line" : `${also} lines`}, with the same parts.` : "",
   ].filter(Boolean).join(" ");
+}
+
+function selectStaff(staff: number) {
+  if (!currentBar || !bars.systems[currentBar[0]].staves[staff]) return;
+  currentStaff = staff;
+  updateBarBoxes();
+  showBar(currentBar);
+}
+
+/// Changes which staves and lines there are, and selects the line whose
+/// index `f` returns, if any. It can be undone.
+function regroup(message: string, f: () => number | null) {
+  const before = structuredClone(bars);
+  const [at, staff] = [currentBar, currentStaff];
+  const line = f();
+  currentBar = line === null ? null : [line, Math.min(at?.[1] ?? 0, bars.systems[line].bars.length - 1)];
+  currentStaff = line === null ? 0 : Math.min(staff, bars.systems[line].staves.length - 1);
+  splitting = false;
+  changed();
+  toastUndo(message, () => {
+    bars = before;
+    [currentBar, currentStaff] = [at, staff];
+    changed();
+  });
 }
 
 /// With no bar selected: each line's bars, to compare with the sheet.
@@ -1626,11 +1769,17 @@ function showLines() {
       const item = el(
         "button",
         { className: `line${unsure ? " unsure" : ""}` },
-        el("span", {}, `Page ${system.page + 1}, line ${line}${system.added ? " (drawn in)" : ""}`),
+        el(
+          "span",
+          {},
+          `Page ${system.page + 1}, line ${line}${system.staves.length > 1 ? ` · ${system.staves.length} staves` : ""}${system.added ? " (drawn in)" : ""}`,
+        ),
         el("span", { className: "hint" }, first === last ? `bar ${first}` : `bars ${first}–${last}`),
       );
       item.addEventListener("click", () => selectBar([i, 0]));
-      return el("li", {}, item);
+      const remove = el("button", { className: "line-remove", title: "Remove this line", ariaLabel: "Remove this line" }, "×");
+      remove.addEventListener("click", () => removeLine(i));
+      return bars.systems.length > 1 ? el("li", {}, item, remove) : el("li", {}, item);
     }),
   );
 }
@@ -1738,12 +1887,21 @@ async function confirmBars() {
   enterNotes();
 }
 
-function setDrawing(on: boolean) {
+/// Waits for a missed line to be shown, or (`onto`) a staff missing on that
+/// line.
+function setDrawing(on: boolean, onto: number | null = null) {
   drawing = on;
+  drawingOnto = on ? onto : null;
+  $("pages").querySelector(".ghost")?.remove();
+  $("draw-what").textContent =
+    onto === null
+      ? "Click on the missed line, or drag a box over all its staves."
+      : "Click on the missing staff, or drag a box over it.";
+  $("add-staff").classList.toggle("on", on && onto !== null);
   splitting = false;
   $("pages").classList.toggle("drawing", on);
   $("draw-hint").hidden = !on;
-  $("add-line").classList.toggle("on", on);
+  $("add-line").classList.toggle("on", on && onto === null);
   $("pages").querySelector(".split-guide")?.remove();
 }
 
@@ -1798,43 +1956,86 @@ function onStaffLines(page: number, x0: number, x1: number, staves: [number, num
   return staves.map(([a, b]) => [a + best.by, b + best.by]);
 }
 
-/// Adds the line missed at a click: as wide and as tall as the lines
-/// around it, on the staff lines there.
-function placeLine(page: number, y: number) {
+/// The line likely missed at row `y`: like those around it if there's room,
+/// else one staff. `null` if there is nothing to go by, or no room.
+function lineAt(page: number, y: number) {
   const like = linePlaced(bars, page, y);
-  if (!like) {
+  if (!like) return null;
+  const size = doc!.pages[page];
+  const fits = (staves: [number, number][]) =>
+    staves[0][0] >= 0 && staves[staves.length - 1][1] < size.height && !overlapping(bars, page, staves);
+  const [x0, x1] = [Math.min(like.x0, size.width - 3), Math.min(like.x1, size.width - 1)];
+  const height = like.staves[0][1] - like.staves[0][0];
+  const top = Math.round(y - height / 2);
+  const one: [number, number][] = [[top, top + height]];
+  const found = (drawingOnto === null ? [like.staves, one] : [one])
+    .map((staves) => onStaffLines(page, x0, x1, staves))
+    .find(fits);
+  return found ? { x0, x1, staves: found, parts: like.parts } : null;
+}
+
+/// Adds the line missed at a click.
+function placeLine(page: number, y: number) {
+  if (!linePlaced(bars, page, y)) {
     toast("There's no other line to go by: drag a box over this one.");
     return;
   }
-  const size = doc!.pages[page];
-  const [x0, x1] = [Math.min(like.x0, size.width - 3), Math.min(like.x1, size.width - 1)];
-  const staves = onStaffLines(page, x0, x1, like.staves);
-  if (staves[0][0] < 0 || staves[staves.length - 1][1] >= size.height || overlapping(bars, page, staves)) {
+  const at = lineAt(page, y);
+  if (!at) {
     toast("There's no room for a line there: click in the middle of the missed one, or drag a box over it.");
     return;
   }
-  takeLine(addLine(bars, page, x0, x1, staves, like.parts));
+  takeLine(addLine(bars, page, at.x0, at.x1, at.staves, at.parts), y);
 }
 
-/// Shows a line just added, then finds its bars on the page, with their
-/// clefs, keys and times. It stays one bar if none are found.
-async function takeLine(line: number) {
+/// While drawing, the staff a click would start from.
+let ghostRow = -1;
+function moveGhost(e: MouseEvent) {
+  if (!drawing || e.buttons) return;
+  const pageEl = (e.target as HTMLElement).closest<HTMLElement>(".page");
+  if (!pageEl) return;
+  const page = Number(pageEl.dataset.page);
+  const y = pageY(page, e);
+  if (y === ghostRow && pageEl.querySelector(".ghost")) return;
+  ghostRow = y;
+  $("pages").querySelector(".ghost")?.remove();
+  const at = lineAt(page, y);
+  if (!at) return;
+  const size = doc!.pages[page];
+  const [top, bottom] = [at.staves[0][0], at.staves[at.staves.length - 1][1]];
+  const ghost = el("div", { className: "draw-box ghost" });
+  Object.assign(ghost.style, {
+    left: `${(at.x0 / size.width) * 100}%`,
+    width: `${((at.x1 - at.x0) / size.width) * 100}%`,
+    top: `${(top / size.height) * 100}%`,
+    height: `${((bottom - top) / size.height) * 100}%`,
+  });
+  pageEl.append(ghost);
+}
+
+/// Shows a line just added (at a click on row `clicked`, else in a box),
+/// then finds its staves and bars on the page, with their clefs, keys and
+/// times. It stays as drawn if none are found. Staves missing on a line
+/// then go there.
+async function takeLine(line: number, clicked: number | null = null) {
+  const onto = drawingOnto === null ? null : drawingOnto + (line <= drawingOnto ? 1 : 0);
   setDrawing(false);
   currentBar = [line, 0];
+  currentStaff = 0;
   changed();
   selectBar([line, 0]);
+  const drawn = bars.systems[line].bars[0];
   // This takes a moment: nothing can be changed meanwhile.
-  $("rereading-title").textContent = "Finding the bars…";
+  $("rereading-title").textContent = onto === null ? "Finding the staves and bars…" : "Finding the staff…";
   $("rereading-detail").textContent = "";
   $("rereading").hidden = false;
   try {
-    const found = await invoke<Structure | null>("find_bars", { structure: bars, line });
-    if (found) {
-      bars = found;
-      currentBar = [line, 0];
-      changed();
-      selectBar([line, 0]);
-    } else {
+    const found = await invoke<Structure | null>("find_bars", { structure: bars, line, clicked });
+    if (found) bars = found;
+    const now = bars.systems[line];
+    if (!found) {
+      toast("Couldn't find any staff lines there: it stays as you drew it.");
+    } else if (onto === null && now.bars.length === 1 && now.bars[0].x0 === drawn.x0 && now.bars[0].x1 === drawn.x1) {
       toast("Couldn't find any bars there: add the barlines yourself.");
     }
   } catch (e) {
@@ -1842,6 +2043,19 @@ async function takeLine(line: number) {
   } finally {
     $("rereading").hidden = true;
   }
+  let at = line;
+  if (onto !== null) {
+    const [top] = bars.systems[line].staves[0];
+    if (canGroup(bars, onto, line)) {
+      at = group(bars, onto, line);
+      currentStaff = Math.max(0, bars.systems[at].staves.findIndex(([y0]) => y0 === top));
+    } else {
+      toast("That staff is beside the line, so it's a line of its own.");
+    }
+  }
+  currentBar = [at, 0];
+  changed();
+  selectBar([at, 0]);
 }
 
 /// Adds a missed line where the page is clicked, or where a box is drawn
@@ -1853,6 +2067,7 @@ function drawLine(e: MouseEvent) {
   const page = Number(pageEl.dataset.page);
   const size = doc!.pages[page];
   const start = { x: pageX(page, e), y: pageY(page, e) };
+  pageEl.querySelector(".ghost")?.remove();
   const box = el("div", { className: "draw-box" });
   pageEl.append(box);
   let end = start;
@@ -1880,7 +2095,8 @@ function drawLine(e: MouseEvent) {
     if (x1 - x0 < 20 && y1 - y0 < 10) placeLine(page, start.y);
     // Else too thin to be a line.
     else if (x1 - x0 >= 20 && y1 - y0 >= 10) {
-      const { staves, parts } = evenStaves(bars, y0, y1);
+      const { staves, parts } =
+        drawingOnto === null ? evenStaves(bars, y0, y1) : { staves: [[y0, y1] as [number, number]], parts: undefined };
       takeLine(addLine(bars, page, x0, x1, staves, parts));
     }
   };
@@ -1888,11 +2104,9 @@ function drawLine(e: MouseEvent) {
   document.addEventListener("mouseup", up);
 }
 
-function removeLine() {
-  if (!currentBar || !bars.systems[currentBar[0]].added) return;
-  dropLine(bars, currentBar[0]);
-  currentBar = null;
-  changed();
+function removeLine(line: number) {
+  if (bars.systems.length < 2) return;
+  regroup("Line removed.", () => (dropLine(bars, line), null));
 }
 
 function barKey(e: KeyboardEvent): boolean {
@@ -1903,6 +2117,8 @@ function barKey(e: KeyboardEvent): boolean {
   } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
     const k = nextBar(e.key === "ArrowRight" ? 1 : -1);
     if (k) selectBar(k);
+  } else if (currentBar && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+    selectStaff(currentStaff + (e.key === "ArrowDown" ? 1 : -1));
   } else if (e.key === "Escape") {
     if (splitting) {
       splitting = false;
@@ -3097,7 +3313,11 @@ $("bar-split").addEventListener("click", () => {
 });
 $("bar-join-next").addEventListener("click", () => joinBars(currentBar));
 $("add-line").addEventListener("click", () => setDrawing(!drawing));
-$("remove-line").addEventListener("click", removeLine);
+$("remove-line").addEventListener("click", () => currentBar && removeLine(currentBar[0]));
+$("add-staff").addEventListener("click", () => {
+  if (currentBar) setDrawing(!(drawing && drawingOnto !== null), currentBar[0]);
+});
+$("pages").addEventListener("mousemove", moveGhost);
 $("pages").addEventListener("mousedown", drawLine);
 $("bar-join-prev").addEventListener("click", () => {
   if (currentBar && currentBar[1] > 0) joinBars([currentBar[0], currentBar[1] - 1]);

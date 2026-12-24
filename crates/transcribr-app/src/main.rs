@@ -538,14 +538,16 @@ async fn set_structure(
     })
 }
 
-/// Finds the bars of a line just drawn in, with their clefs, keys and
-/// times. Returns the bars with them; `None` if none were found. Nothing
+/// Finds the staves and bars of a line just drawn in, or `clicked` at that
+/// row, with their clefs, keys and times. Returns the bars with them;
+/// `None` if no staff was found. Nothing
 /// is kept yet: the window has the bars while they are being checked.
 #[tauri::command]
 async fn find_bars(
     state: State<'_, AppState>,
     structure: Structure,
     line: usize,
+    clicked: Option<u32>,
 ) -> Result<Option<Structure>, String> {
     let page = state.with_doc(|doc| {
         let page = structure.systems.get(line).ok_or("no such line")?.page;
@@ -553,7 +555,7 @@ async fn find_bars(
     })?;
     tauri::async_runtime::spawn_blocking(move || {
         let mut structure = structure;
-        doc::find_bars(&mut structure, line, &page).then_some(structure)
+        doc::find_bars(&mut structure, line, &page, clicked).then_some(structure)
     })
     .await
     .map_err(|e| e.to_string())

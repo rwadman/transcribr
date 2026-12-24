@@ -371,13 +371,33 @@ const mouse = (target, type, x, y) =>
       check(setPart(structuredClone(s), 0, 0, 'new') && !setPart(s, 2, 0, 2), 'parts: two staves of a line are never the same part');
       check(setPart(s, 2, 0, 0) && parts() === '0 0 01 01' && signs(2) === upper && signs(1) === '[[3,"treble"]]',
         'parts: and back, leaving no part without a staff: ' + parts());
+
+      // Lines put together, taken apart and taken out.
+      const { group, splitLine, dropStaff, dropLine, canGroup } = await import('/structure.js');
+      const own = (system, y, keys, bars = 1) => ({ page: 0, system, staves: [[y, y + 40]],
+        bars: Array.from({ length: bars }, (_, j) => ({ ...bar(j ? [null] : keys, j ? [null] : ['treble']), x0: j * 100, x1: j * 100 + 99 })) });
+      const g = { systems: [own(0, 0, [2], 2), own(1, 100, [-1], 2), own(2, 300, [2], 2), own(3, 400, [-1], 2)] };
+      const all = () => JSON.stringify(g.systems.map((l) => [l.staves.map(([y]) => y), l.parts, l.sources]));
+      const keysAt = (i) => { const f = inForce(g, [i, 0]); return g.systems[i].parts.map((p) => f.keys[p]).join(); };
+      check(canGroup(g, 0, 1) && group(g, 0, 1) === 0 && all() === '[[[0,100],[0,1],[[0,0],[1,0]]],[[300],[0],null],[[400],[0],null]]',
+        'group: two lines are one, their staves different parts: ' + all());
+      check(keysAt(0) === '2,-1' && keysAt(1) === '2' && keysAt(2) === '-1' && !g.removed, 'group: all keep their keys: ' + [0, 1, 2].map(keysAt));
+      check(group(g, 2, 1) === 1 && all().endsWith('[[300,400],[0,1],[[2,0],[3,0]]]]') && keysAt(1) === '2,-1',
+        'group: the next ones like them: ' + all() + keysAt(1));
+      splitLine(g, 1, 1);
+      check(all().endsWith('[[300],[0],[[2,0]]],[[400],[0],[[3,0]]]]') && keysAt(2) === '-1', 'group: and apart again: ' + all());
+      dropStaff(g, 0, 0);
+      check(all().startsWith('[[[100],[1],[[1,0]]]') && JSON.stringify(g.removed) === '[[0,0]]' && keysAt(0) === '-1',
+        'group: a staff taken out stays out: ' + all() + JSON.stringify(g.removed));
+      dropLine(g, 0);
+      check(g.systems.length === 2 && JSON.stringify(g.removed) === '[[0,0],[0,1]]' && keysAt(0) === '2', 'group: and a line: ' + JSON.stringify(g.removed));
     }
 
     check(!window.__unsaved, 'bars: nothing to save yet');
     $('.bar-box[data-key="0/1"]').click();
     await wait(100);
     check(text('#bar-title') === 'Bar 2', 'bars: bar 2 selected, title ' + text('#bar-title'));
-    check($('#line-parts-field').hidden, 'parts: nothing to choose with one part');
+    check($$('#line-parts .staff-row').length === 1 && !$('#line-parts select') && !$('.staff-remove'), 'parts: nothing to choose with one part');
     check($$('#barline-after button').length === 6, 'bars: six barline choices');
     check($('#bar-crop').width > 0, 'bars: the crop is drawn');
     button('#barline-after', 'End + start').click();
@@ -1174,6 +1194,67 @@ const mouse = (target, type, x, y) =>
     $('#step-notes').click();
     await until(() => stepAt() === 'step-notes');
     check(called('set_structure') === reads + 1 && !$('#step-export').disabled, 'steps: changed bars are read again');
+
+    // Last, as it leaves the bars otherwise.
+    $('#step-bars').click();
+    await wait(100);
+    // Any line can be taken out, and back.
+    $('.bar-box[data-key="0/1"]').click();
+    await wait(50);
+    check($$('.line-mark.whole-line').length === 1 && $$('.staff-mark').length === 0, 'lines: the selected one is marked, its only staff is not');
+    $('#remove-line').click();
+    await wait(50);
+    check(text('#status').startsWith('4 bars on 1 line') && signs() === '0/0 4/4 ♮', 'lines: one removed: ' + text('#status') + signs());
+    check(!$('.line-mark') && !$('.line-remove'), 'lines: the only one left stays');
+    $('#toast .undo').click();
+    await wait(50);
+    check(text('#status').startsWith('8 bars on 2 lines') && $('#toast').hidden, 'lines: undone: ' + text('#status'));
+
+    // Two lines played together: one with two staves, each marked.
+    const staffMarks = () => $$('.staff-mark').map((m) => m.textContent + (m.classList.contains('own-staff') ? '*' : '')).join();
+    check($('#group-above').hidden && !$('#group-below').hidden, 'group: the first line has only one below');
+    $('#group-below').click();
+    await wait(50);
+    check(text('#status').startsWith('4 bars on 1 line') && $$('.bracket').length === 1, 'group: one line of two staves: ' + text('#status'));
+    check(staffMarks() === 'Staff 1♮*,Staff 2♮', 'group: both staves are marked: ' + staffMarks());
+    const lower = $$('.staff-mark')[1].getBoundingClientRect();
+    mouse($('.bar-box[data-key="0/2"]'), 'click', lower.x + lower.width * 0.6, lower.y + lower.height / 2);
+    await wait(50);
+    check(staffMarks() === 'Staff 1♮,Staff 2♮*' && text('#bar-where').endsWith('staff 2 of 2'), 'group: a click picks the staff: ' + staffMarks() + text('#bar-where'));
+    pickSign('#bar-signatures .own .key', '-2');
+    await wait(50);
+    check(staffMarks() === 'Staff 1♮,Staff 22♭*', 'group: each in its own key: ' + staffMarks());
+    key('ArrowUp');
+    check(staffMarks().startsWith('Staff 1♮*'), 'group: the arrows go between staves: ' + staffMarks());
+    button('#line-parts', 'Separate here').click();
+    await wait(50);
+    check(text('#status').startsWith('8 bars on 2 lines') && !$('.bracket'), 'group: separated: ' + text('#status'));
+    $('#toast .undo').click();
+    await wait(50);
+    $$('.staff-remove')[1].click();
+    await wait(50);
+    check(text('#status').startsWith('4 bars on 1 line') && $$('#line-parts .staff-row').length === 1, 'group: a staff removed: ' + text('#status'));
+
+    // The staff it lost, drawn in again on that line.
+    $('#add-staff').click();
+    await wait(50);
+    check(!$('#draw-hint').hidden && text('#draw-what').includes('missing staff'), 'staff: it waits for one');
+    const sheet = $('.page').getBoundingClientRect();
+    const there = [sheet.x + 0.3 * sheet.width, sheet.y + (521 / 1400) * sheet.height];
+    mouse($('.page img'), 'mousemove', ...there);
+    check($$('.ghost').length === 1, 'staff: it shows where a click would put it');
+    mouse($('.page img'), 'mousedown', ...there);
+    window.__findBars = true;
+    mouse(document, 'mouseup', ...there);
+    await wait(100);
+    window.__findBars = false;
+    check(text('#status').startsWith('4 bars on 1 line') && staffMarks().includes('Staff 2') && staffMarks().endsWith('*') && !$('.ghost'),
+      'staff: it is on that line: ' + text('#status') + staffMarks());
+    // All as it was: two lines again.
+    button('#line-parts', 'Separate here').click();
+    await wait(50);
+    check(text('#status').startsWith('8 bars on 2 lines'), 'staff: two lines again: ' + text('#status'));
+
   } catch (e) {
     failures.push('the steps stopped: ' + (e.stack || e));
   }

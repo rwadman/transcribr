@@ -369,12 +369,14 @@ mod tests {
     /// Bars for a blank page: one line of `count`, in `key`.
     fn bars(count: u32, key: i8) -> Structure {
         Structure {
+            removed: Vec::new(),
             systems: vec![SystemBars {
                 page: 0,
                 system: 0,
                 added: true,
                 staves: vec![(20, 40)],
                 parts: Vec::new(),
+                sources: Vec::new(),
                 bars: (0..count)
                     .map(|i| Bar {
                         x0: i * 20,
