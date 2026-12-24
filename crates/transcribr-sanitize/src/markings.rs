@@ -1,15 +1,15 @@
-//! The chord symbols, dynamics, hairpins, rehearsal and tempo marks and
-//! text of a review session, as a person sees and changes them: each at a place in
-//! its bar, a hairpin as one thing from where it starts to where it ends
-//! (in that bar or a later one).
+//! The chord symbols, dynamics, hairpins, slurs, rehearsal and tempo marks
+//! and text of a review session, as a person sees and changes them: each at
+//! a place in its bar, a hairpin or slur as one thing from where it starts
+//! to where it ends (in that bar or a later one).
 //!
-//! The session keeps them as they were read ([`RawMarking`]), a hairpin's
-//! two ends apart. A marking someone placed has its exact offset; one
+//! The session keeps them as they were read ([`RawMarking`]), the two
+//! ends of a hairpin or slur apart. A marking someone placed has its exact offset; one
 //! that was read, and left alone, still follows the notes it was printed
 //! at if another reading is chosen.
 
 use serde::{Deserialize, Serialize};
-use transcribr_ir::{MeasureAttributes, Rational};
+use transcribr_ir::{Event, MeasureAttributes, Rational};
 
 use crate::session::{notes, Place};
 use crate::{ChoiceError, Fraction, RawChord, RawMarking, RawMarkingKind, Session, SessionPart};
@@ -40,6 +40,15 @@ pub enum MarkingKind {
         to_measure: usize,
         to: Fraction,
     },
+    /// Over the notes of `voice` (counting from 0), from the one at the
+    /// marking's place to the one at `to` in measure `to_measure` of the
+    /// part: this one or a later one.
+    Slur {
+        #[serde(default)]
+        voice: usize,
+        to_measure: usize,
+        to: Fraction,
+    },
     Rehearsal {
         text: String,
     },
@@ -62,17 +71,22 @@ pub enum MarkingKind {
 /// What there is to show and change in a bar.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct BarMarkings {
-    /// In order of place. A hairpin is listed in the bar it starts in.
+    /// In order of place. A hairpin or slur is listed in the bar it starts in.
     pub markings: Vec<Marking>,
     /// The measures where hairpins start that run into this one.
     pub hairpins_from: Vec<usize>,
+    /// The same of slurs.
+    pub slurs_from: Vec<usize>,
+    /// Where each voice's notes start, rests left out: what a slur can go
+    /// from and to.
+    pub notes: Vec<Vec<Fraction>>,
     /// Places to put something: the beats, and where notes start.
     pub places: Vec<Fraction>,
     /// The note value of a beat (4: quarters).
     pub beat_den: u32,
 }
 
-/// One end of a hairpin: a place in a measure, and which of the measure's
+/// One end of a hairpin or slur: a place in a measure, and which of the measure's
 /// markings it is (none yet, if it has been moved or made up).
 #[derive(Clone, Copy, Debug)]
 struct End {
@@ -91,18 +105,60 @@ impl End {
     }
 }
 
+/// What goes from one place to another.
 #[derive(Clone, Copy, Debug)]
-struct Hairpin {
-    crescendo: bool,
+enum LineKind {
+    Hairpin { crescendo: bool },
+    Slur { voice: usize },
+}
+
+impl LineKind {
+    /// Lines on the same track can't be open at the same time: hairpins, or
+    /// the slurs of one voice.
+    fn track(&self) -> Option<usize> {
+        match *self {
+            LineKind::Hairpin { .. } => None,
+            LineKind::Slur { voice } => Some(voice),
+        }
+    }
+
+    fn start(&self) -> RawMarkingKind {
+        match *self {
+            LineKind::Hairpin { crescendo } => RawMarkingKind::WedgeStart { crescendo },
+            LineKind::Slur { voice } => RawMarkingKind::SlurStart { voice },
+        }
+    }
+
+    fn stop(&self) -> RawMarkingKind {
+        match *self {
+            LineKind::Hairpin { .. } => RawMarkingKind::WedgeStop,
+            LineKind::Slur { voice } => RawMarkingKind::SlurStop { voice },
+        }
+    }
+}
+
+/// A hairpin or slur.
+#[derive(Clone, Copy, Debug)]
+struct Line {
+    kind: LineKind,
     below: bool,
     start: End,
     stop: End,
 }
 
+/// A slur over the notes of a voice, from one measure and offset in it to
+/// another.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Slur {
+    pub voice: usize,
+    pub from: (usize, Rational),
+    pub to: (usize, Rational),
+}
+
 /// Where a listed marking comes from.
 enum Source {
     Raw(usize),
-    Hairpin(Hairpin),
+    Line(Line),
     Chord(usize),
 }
 
@@ -111,6 +167,15 @@ pub(crate) fn is_wedge(marking: &RawMarking) -> bool {
         marking.kind,
         RawMarkingKind::WedgeStart { .. } | RawMarkingKind::WedgeStop
     )
+}
+
+/// Whether it is one end of a hairpin or slur.
+fn is_end(marking: &RawMarking) -> bool {
+    is_wedge(marking)
+        || matches!(
+            marking.kind,
+            RawMarkingKind::SlurStart { .. } | RawMarkingKind::SlurStop { .. }
+        )
 }
 
 /// `kind` at exactly `offset`.
@@ -146,14 +211,15 @@ impl SessionPart {
         )
     }
 
-    /// The part's hairpins, paired as [`Session::score`] pairs them: one
-    /// that starts inside another ends that one, and what isn't paired
-    /// isn't there.
-    fn hairpins(&self) -> Vec<Hairpin> {
+    /// The part's hairpins and slurs. Hairpins are paired as
+    /// [`Session::score`] pairs them: one that starts inside another ends
+    /// that one. What isn't paired isn't there, and a slur always has its
+    /// own stop, so one still open where the next starts has lost it.
+    fn lines(&self) -> Vec<Line> {
         let mut out = Vec::new();
-        let mut open: Option<Hairpin> = None;
+        let mut open: Vec<Line> = Vec::new();
         for (measure, m) in self.measures.iter().enumerate() {
-            if !m.markings.iter().any(is_wedge) {
+            if !m.markings.iter().any(is_end) {
                 continue;
             }
             for (offset, raw, marking) in self.place(measure).in_order(&m.markings) {
@@ -162,32 +228,59 @@ impl SessionPart {
                     offset,
                     raw: Some(raw),
                 };
-                match marking.kind {
+                let (track, starts) = match marking.kind {
                     RawMarkingKind::WedgeStart { crescendo } => {
-                        out.extend(open.take().map(|h| Hairpin {
-                            stop: End { raw: None, ..here },
-                            ..h
-                        }));
-                        open = Some(Hairpin {
-                            crescendo,
-                            below: marking.below,
-                            start: here,
-                            stop: here,
-                        });
+                        (None, Some(LineKind::Hairpin { crescendo }))
                     }
-                    RawMarkingKind::WedgeStop => {
-                        out.extend(open.take().map(|h| Hairpin { stop: here, ..h }));
+                    RawMarkingKind::WedgeStop => (None, None),
+                    RawMarkingKind::SlurStart { voice } => {
+                        (Some(voice), Some(LineKind::Slur { voice }))
                     }
+                    RawMarkingKind::SlurStop { voice } => (Some(voice), None),
+                    _ => continue,
+                };
+                let before = open
+                    .iter()
+                    .position(|l| l.kind.track() == track)
+                    .map(|i| open.remove(i));
+                match (before, starts) {
+                    (Some(line), None) => out.push(Line { stop: here, ..line }),
+                    (Some(line), Some(_)) if track.is_none() => out.push(Line {
+                        stop: End { raw: None, ..here },
+                        ..line
+                    }),
                     _ => {}
                 }
+                open.extend(starts.map(|kind| Line {
+                    kind,
+                    below: marking.below,
+                    start: here,
+                    stop: here,
+                }));
             }
         }
-        out.retain(|h| h.start.at() < h.stop.at());
+        out.retain(|l| l.start.at() < l.stop.at());
+        out.sort_by_key(|l| l.start.at());
         out
     }
 
+    /// Its slurs.
+    pub(crate) fn slurs(&self) -> Vec<Slur> {
+        self.lines()
+            .into_iter()
+            .filter_map(|l| match l.kind {
+                LineKind::Slur { voice } => Some(Slur {
+                    voice,
+                    from: l.start.at(),
+                    to: l.stop.at(),
+                }),
+                LineKind::Hairpin { .. } => None,
+            })
+            .collect()
+    }
+
     /// The markings of a measure, each with where it comes from.
-    fn listed(&self, measure: usize, hairpins: &[Hairpin]) -> Vec<(Marking, Source)> {
+    fn listed(&self, measure: usize, lines: &[Line]) -> Vec<(Marking, Source)> {
         let raw = &self.measures[measure].markings;
         let mut out: Vec<(Rational, Marking, Source)> = Vec::new();
         for (offset, index, marking) in self.place(measure).in_order(raw) {
@@ -204,7 +297,10 @@ impl SessionPart {
                     dotted,
                     per_minute,
                 },
-                RawMarkingKind::WedgeStart { .. } | RawMarkingKind::WedgeStop => continue,
+                RawMarkingKind::WedgeStart { .. }
+                | RawMarkingKind::WedgeStop
+                | RawMarkingKind::SlurStart { .. }
+                | RawMarkingKind::SlurStop { .. } => continue,
             };
             let marking = Marking {
                 offset: Fraction::of(offset),
@@ -213,17 +309,25 @@ impl SessionPart {
             };
             out.push((offset, marking, Source::Raw(index)));
         }
-        for h in hairpins.iter().filter(|h| h.start.measure == measure) {
+        for l in lines.iter().filter(|l| l.start.measure == measure) {
+            let (to_measure, to) = (l.stop.measure, Fraction::of(l.stop.offset));
             let marking = Marking {
-                offset: Fraction::of(h.start.offset),
-                below: h.below,
-                kind: MarkingKind::Hairpin {
-                    crescendo: h.crescendo,
-                    to_measure: h.stop.measure,
-                    to: Fraction::of(h.stop.offset),
+                offset: Fraction::of(l.start.offset),
+                below: l.below,
+                kind: match l.kind {
+                    LineKind::Hairpin { crescendo } => MarkingKind::Hairpin {
+                        crescendo,
+                        to_measure,
+                        to,
+                    },
+                    LineKind::Slur { voice } => MarkingKind::Slur {
+                        voice,
+                        to_measure,
+                        to,
+                    },
                 },
             };
-            out.push((h.start.offset, marking, Source::Hairpin(*h)));
+            out.push((l.start.offset, marking, Source::Line(*l)));
         }
         // One that can't be made out isn't in the score, nor here.
         let place = self.place(measure);
@@ -282,7 +386,8 @@ impl SessionPart {
                     Ok(())
                 }
             }
-            &MarkingKind::Hairpin { to_measure, to, .. } => {
+            &MarkingKind::Hairpin { to_measure, to, .. }
+            | &MarkingKind::Slur { to_measure, to, .. } => {
                 if to_measure >= self.measures.len() {
                     return Err("it ends in a bar that isn't there");
                 }
@@ -291,6 +396,9 @@ impl SessionPart {
                     .ok_or("its end isn't in the bar")?;
                 if (to_measure, stop) <= (measure, start) {
                     return Err("it ends before it starts");
+                }
+                if matches!(marking.kind, MarkingKind::Slur { voice, .. } if voice >= 4) {
+                    return Err("there is no such voice");
                 }
                 Ok(())
             }
@@ -307,11 +415,11 @@ impl Session {
         Ok(p)
     }
 
-    /// The chord symbols, dynamics, hairpins, rehearsal and tempo marks
-    /// and text of a measure.
+    /// The chord symbols, dynamics, hairpins, slurs, rehearsal and tempo
+    /// marks and text of a measure.
     pub fn markings(&self, part: usize, measure: usize) -> Result<BarMarkings, ChoiceError> {
         let p = self.part_with(part, measure)?;
-        let hairpins = p.hairpins();
+        let lines = p.lines();
         let beat_den = p.measures[..=measure]
             .iter()
             .rev()
@@ -322,35 +430,53 @@ impl Session {
             .map(|beat| Rational::new(beat, i64::from(beat_den)))
             .take_while(|&o| o < length)
             .collect();
-        let (notes, _) = notes(p.reading(measure), length, MeasureAttributes::default());
-        for voice in notes.voices() {
+        let (music, _) = notes(p.reading(measure), length, MeasureAttributes::default());
+        let mut notes = Vec::new();
+        for voice in music.voices() {
             let mut at = Rational::ZERO;
+            let mut starts = Vec::new();
             for event in voice.events() {
                 places.push(at);
+                if matches!(event, Event::Chord { .. }) {
+                    starts.push(Fraction::of(at));
+                }
                 at = at + event.duration();
             }
+            notes.push(starts);
         }
+        let from = |slurs: bool| {
+            lines
+                .iter()
+                .filter(|l| l.kind.track().is_some() == slurs && l.start.measure < measure)
+                // A hairpin that ends as the bar starts isn't in it; a slur
+                // is, on its first note.
+                .filter(|l| match slurs {
+                    true => l.stop.measure >= measure,
+                    false => l.stop.at() > (measure, Rational::ZERO),
+                })
+                .map(|l| l.start.measure)
+                .collect()
+        };
         places.sort();
         places.dedup();
         Ok(BarMarkings {
             markings: p
-                .listed(measure, &hairpins)
+                .listed(measure, &lines)
                 .into_iter()
                 .map(|(m, _)| m)
                 .collect(),
-            hairpins_from: hairpins
-                .iter()
-                .filter(|h| h.start.measure < measure && h.stop.at() > (measure, Rational::ZERO))
-                .map(|h| h.start.measure)
-                .collect(),
+            hairpins_from: from(false),
+            slurs_from: from(true),
+            notes,
             places: places.into_iter().map(Fraction::of).collect(),
             beat_den,
         })
     }
 
-    /// Replaces a measure's markings with `markings`. Hairpins that start
-    /// in other measures stay, but only one can be open at a time: where
-    /// two would overlap, the earlier one ends where the later one starts.
+    /// Replaces a measure's markings with `markings`. Hairpins and slurs
+    /// that start in other measures stay, but only one hairpin, and one slur
+    /// of a voice, can be open at a time: where two would overlap, the
+    /// earlier one ends where the later one starts.
     pub fn set_markings(
         &mut self,
         part: usize,
@@ -366,13 +492,13 @@ impl Session {
                     reason,
                 })?;
         }
-        let mut hairpins = p.hairpins();
+        let mut lines = p.lines();
         // What hasn't changed stays as it was read.
-        let mut before = p.listed(measure, &hairpins);
+        let mut before = p.listed(measure, &lines);
         if before.iter().map(|(m, _)| m).eq(markings) {
             return Ok(());
         }
-        hairpins.retain(|h| h.start.measure != measure);
+        lines.retain(|l| l.start.measure != measure);
         let mut others: Vec<RawMarking> = Vec::new();
         // Chord symbols that aren't listed stay too.
         let mut chords: Vec<RawChord> = p.measures[measure]
@@ -392,8 +518,8 @@ impl Session {
                     others.push(p.measures[measure].markings[i].clone());
                     continue;
                 }
-                (_, Some(Source::Hairpin(h))) => {
-                    hairpins.push(h);
+                (_, Some(Source::Line(l))) => {
+                    lines.push(l);
                     continue;
                 }
                 (_, Some(Source::Chord(i))) => {
@@ -409,26 +535,26 @@ impl Session {
                     continue;
                 }
                 (
-                    &MarkingKind::Hairpin {
-                        crescendo,
-                        to_measure,
-                        to,
-                    },
+                    &MarkingKind::Hairpin { to_measure, to, .. }
+                    | &MarkingKind::Slur { to_measure, to, .. },
                     None,
                 ) => {
-                    hairpins.push(Hairpin {
-                        crescendo,
+                    let end = |measure, offset| End {
+                        measure,
+                        offset,
+                        raw: None,
+                    };
+                    lines.push(Line {
+                        kind: match marking.kind {
+                            MarkingKind::Hairpin { crescendo, .. } => {
+                                LineKind::Hairpin { crescendo }
+                            }
+                            MarkingKind::Slur { voice, .. } => LineKind::Slur { voice },
+                            _ => continue,
+                        },
                         below: marking.below,
-                        start: End {
-                            measure,
-                            offset,
-                            raw: None,
-                        },
-                        stop: End {
-                            measure: to_measure,
-                            offset: to.to_offset().unwrap_or(Rational::ZERO),
-                            raw: None,
-                        },
+                        start: end(measure, offset),
+                        stop: end(to_measure, to.to_offset().unwrap_or(Rational::ZERO)),
                     });
                     continue;
                 }
@@ -457,14 +583,18 @@ impl Session {
             others.push(placed(kind, offset, marking.below));
         }
 
-        hairpins.sort_by_key(|h| h.start.at());
-        for i in 1..hairpins.len() {
-            let next = hairpins[i].start;
-            if hairpins[i - 1].stop.at() > next.at() {
-                hairpins[i - 1].stop = End { raw: None, ..next };
+        lines.sort_by_key(|l| l.start.at());
+        for i in 0..lines.len() {
+            let track = lines[i].kind.track();
+            let Some(next) = lines[i + 1..].iter().find(|l| l.kind.track() == track) else {
+                continue;
+            };
+            let next = next.start;
+            if lines[i].stop.at() > next.at() {
+                lines[i].stop = End { raw: None, ..next };
             }
         }
-        hairpins.retain(|h| h.start.at() < h.stop.at());
+        lines.retain(|l| l.start.at() < l.stop.at());
 
         for (at, m) in self.parts[part].measures.iter_mut().enumerate() {
             let mut now: Vec<RawMarking> = m
@@ -472,25 +602,22 @@ impl Session {
                 .iter()
                 .enumerate()
                 .filter(|(i, raw)| {
-                    if is_wedge(raw) {
-                        hairpins
+                    if is_end(raw) {
+                        lines
                             .iter()
-                            .any(|h| h.start.is(at, *i) || h.stop.is(at, *i))
+                            .any(|l| l.start.is(at, *i) || l.stop.is(at, *i))
                     } else {
                         at != measure
                     }
                 })
                 .map(|(_, raw)| raw.clone())
                 .collect();
-            for h in &hairpins {
-                if h.start.measure == at && h.start.raw.is_none() {
-                    let kind = RawMarkingKind::WedgeStart {
-                        crescendo: h.crescendo,
-                    };
-                    now.push(placed(kind, h.start.offset, h.below));
+            for l in &lines {
+                if l.start.measure == at && l.start.raw.is_none() {
+                    now.push(placed(l.kind.start(), l.start.offset, l.below));
                 }
-                if h.stop.measure == at && h.stop.raw.is_none() {
-                    now.push(placed(RawMarkingKind::WedgeStop, h.stop.offset, h.below));
+                if l.stop.measure == at && l.stop.raw.is_none() {
+                    now.push(placed(l.kind.stop(), l.stop.offset, l.below));
                 }
             }
             if at == measure {
@@ -509,31 +636,82 @@ impl Session {
     }
 
     /// The markings of a measure for showing it alone: a hairpin from
-    /// before it starts with it, and one that goes on ends with it.
+    /// before it starts with it, and one that goes on ends with it. Slurs
+    /// are left out ([`Session::slurs_around`]).
     pub fn markings_alone(&self, part: usize, measure: usize) -> Vec<RawMarking> {
         let Ok(p) = self.part_with(part, measure) else {
             return Vec::new();
         };
         let raw = &p.measures[measure].markings;
-        let mut out: Vec<RawMarking> = raw.iter().filter(|m| !is_wedge(m)).cloned().collect();
-        for h in p.hairpins() {
-            if h.start.measure > measure || h.stop.at() <= (measure, Rational::ZERO) {
+        let mut out: Vec<RawMarking> = raw.iter().filter(|m| !is_end(m)).cloned().collect();
+        for l in p.lines() {
+            if matches!(l.kind, LineKind::Slur { .. })
+                || l.start.measure > measure
+                || l.stop.at() <= (measure, Rational::ZERO)
+            {
                 continue;
             }
             let end = |end: End, kind: RawMarkingKind, cut: Rational| {
                 if end.measure != measure {
-                    placed(kind, cut, h.below)
+                    placed(kind, cut, l.below)
                 } else if let Some(i) = end.raw {
                     raw[i].clone()
                 } else {
-                    placed(kind, end.offset, h.below)
+                    placed(kind, end.offset, l.below)
                 }
             };
-            let start = RawMarkingKind::WedgeStart {
-                crescendo: h.crescendo,
+            out.push(end(l.start, l.kind.start(), Rational::ZERO));
+            out.push(end(l.stop, l.kind.stop(), p.length(measure)));
+        }
+        out
+    }
+
+    /// The voices with a slur into `measure` from an earlier one, and those
+    /// with one on to a later one.
+    pub fn slurs_across(&self, part: usize, measure: usize) -> (Vec<usize>, Vec<usize>) {
+        let slurs = self.parts.get(part).map(SessionPart::slurs);
+        let slurs = slurs.unwrap_or_default();
+        let into = slurs
+            .iter()
+            .filter(|s| s.from.0 < measure && s.to.0 >= measure);
+        let on = slurs
+            .iter()
+            .filter(|s| s.from.0 <= measure && s.to.0 > measure);
+        (
+            into.map(|s| s.voice).collect(),
+            on.map(|s| s.voice).collect(),
+        )
+    }
+
+    /// The ends of the slurs at `measure`, for showing it with the measures
+    /// from `first` on before it: each with the one of those it goes in,
+    /// counting from 0. One from further back starts with the first. One
+    /// that goes on ends with the measure, or if `onward`, at the start of
+    /// another shown after it.
+    pub fn slurs_around(
+        &self,
+        part: usize,
+        first: usize,
+        measure: usize,
+        onward: bool,
+    ) -> Vec<(usize, RawMarking)> {
+        let Ok(p) = self.part_with(part, measure) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for Slur { voice, from, to } in p.slurs() {
+            if from.0 > measure || to.0 < measure {
+                continue;
+            }
+            let from = from.max((first, Rational::ZERO));
+            let to = match (to.0 > measure, onward) {
+                (false, _) => to,
+                (true, true) => (measure + 1, Rational::ZERO),
+                (true, false) => (measure, p.length(measure)),
             };
-            out.push(end(h.start, start, Rational::ZERO));
-            out.push(end(h.stop, RawMarkingKind::WedgeStop, p.length(measure)));
+            let kind = LineKind::Slur { voice };
+            out.push((from.0 - first, placed(kind.start(), from.1, false)));
+            out.push((to.0 - first, placed(kind.stop(), to.1, false)));
         }
         out
     }
@@ -764,6 +942,113 @@ mod tests {
         );
     }
 
+    fn slur(voice: usize, from: Fraction, to_measure: usize, to: Fraction) -> Marking {
+        Marking {
+            offset: from,
+            below: false,
+            kind: MarkingKind::Slur {
+                voice,
+                to_measure,
+                to,
+            },
+        }
+    }
+
+    /// The slurs in the score, each as the (measure, event) of its ends.
+    fn slurred(session: &Session) -> Vec<((usize, usize), (usize, usize))> {
+        let score = session.score();
+        assert!(!transcribr_musicxml::write_verified(&score).fell_back_to_skeleton);
+        let mut starts = Vec::new();
+        let mut stops = std::collections::BTreeMap::new();
+        for (m, measure) in score.parts()[0].measures().iter().enumerate() {
+            for voice in measure.voices() {
+                for (e, event) in voice.events().iter().enumerate() {
+                    if let Event::Chord {
+                        slur_starts,
+                        slur_stops,
+                        ..
+                    } = event
+                    {
+                        starts.extend(slur_starts.iter().map(|&id| (id, (m, e))));
+                        stops.extend(slur_stops.iter().map(|&id| (id, (m, e))));
+                    }
+                }
+            }
+        }
+        starts.iter().map(|(id, at)| (*at, stops[id])).collect()
+    }
+
+    #[test]
+    fn slurs_go_over_bars_and_are_taken_away_whole() {
+        let mut s = session(vec![vec![], vec![], vec![]]);
+        // Two in a row, the second from the note the first ends at, and a
+        // hairpin at the same time.
+        let first = slur(0, at(1, 2), 1, at(1, 4));
+        s.set_markings(0, 0, &[first.clone(), hairpin(at(0, 1), 2, at(1, 1))])
+            .unwrap();
+        s.set_markings(0, 1, &[slur(0, at(1, 4), 2, at(0, 1))])
+            .unwrap();
+        assert_eq!(slurred(&s), [((0, 2), (1, 1)), ((1, 1), (2, 0))]);
+        let last = s.markings(0, 2).unwrap();
+        assert_eq!((last.slurs_from, last.hairpins_from), (vec![1], vec![0]));
+        assert_eq!(last.notes, [[at(0, 1), at(1, 4), at(1, 2), at(3, 4)]]);
+
+        // Saved, and kept when the bars are read again.
+        let saved = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Session>(&saved).unwrap(), s);
+        let mut again = Session::from_pages(&pages(vec![vec![], vec![], vec![]]));
+        again.keep_choices(&s);
+        assert_eq!(slurred(&again), slurred(&s));
+
+        // One that starts inside another ends it there.
+        s.set_markings(0, 1, &[slur(0, at(0, 1), 1, at(3, 4))])
+            .unwrap();
+        assert_eq!(slurred(&s), [((0, 2), (1, 0)), ((1, 0), (1, 3))]);
+
+        s.set_markings(0, 1, &[]).unwrap();
+        s.set_markings(0, 0, &[]).unwrap();
+        assert!(slurred(&s).is_empty());
+        assert!(s.parts[0].measures.iter().all(|m| m.markings.is_empty()));
+
+        for bad in [
+            slur(0, at(1, 2), 0, at(1, 2)),
+            slur(0, at(1, 2), 3, at(0, 1)),
+            slur(9, at(0, 1), 1, at(0, 1)),
+        ] {
+            assert!(s.set_markings(0, 0, &[bad]).is_err());
+        }
+    }
+
+    #[test]
+    fn a_slur_keeps_to_the_notes_there_are() {
+        let mut s = session(vec![vec![], vec![], vec![]]);
+        s.set_markings(0, 0, &[slur(0, at(3, 4), 2, at(0, 1))])
+            .unwrap();
+        // The last bar now starts with a rest: it ends on the note before.
+        let events = &mut s.parts[0].measures[2].readings[0].voices[0].events;
+        events[0] = crate::ReadingEvent::Rest {
+            duration: at(1, 4),
+            marks: Vec::new(),
+        };
+        assert_eq!(slurred(&s), [((0, 3), (1, 3))]);
+        // Nothing left to go to: no slur, and the rest is as it was.
+        for m in [1, 2] {
+            s.parts[0].measures[m].readings[0].voices.clear();
+        }
+        assert!(slurred(&s).is_empty());
+    }
+
+    #[test]
+    fn a_slur_that_lost_its_end_does_not_run_on() {
+        let mut s = session(vec![vec![], vec![], vec![]]);
+        s.set_markings(0, 0, &[slur(0, at(0, 1), 1, at(0, 1))])
+            .unwrap();
+        s.set_markings(0, 2, &[slur(0, at(0, 1), 2, at(1, 2))])
+            .unwrap();
+        s.parts[0].measures[1].markings.clear();
+        assert_eq!(slurred(&s), [((2, 0), (2, 2))]);
+    }
+
     #[test]
     fn a_bar_alone_shows_its_part_of_a_hairpin() {
         let mut s = session(vec![vec![], vec![], vec![]]);
@@ -940,6 +1225,8 @@ mod tests {
                 let mut markings = if keep { here.markings } else { Vec::new() };
                 markings.push(new.clone());
                 markings.push(dynamic("mf", offset));
+                let over = slur(to_measure % 2, offset, to_measure, ends[to.index(ends.len())]);
+                markings.push(over.clone());
                 markings.push(Marking {
                     offset,
                     below: false,
@@ -955,6 +1242,7 @@ mod tests {
                 prop_assert!(now.contains(&dynamic("mf", offset)));
                 if alone && to_measure == measure {
                     prop_assert!(now.contains(&new));
+                    prop_assert!(now.contains(&over));
                 }
                 // Setting what's there changes nothing.
                 let same = s.clone();

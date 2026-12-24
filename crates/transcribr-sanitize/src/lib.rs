@@ -30,7 +30,10 @@ pub use session::{
 };
 pub use structure::{Bar, Reread, RereadLine, Structure, SystemBars};
 
-use transcribr_ir::{Clef, ClefSign, Heading, Measure, Pitch, Score, SpanRegistry, Time};
+use markings::Slur;
+use transcribr_ir::{
+    Clef, ClefSign, Event, Heading, Measure, Pitch, Rational, Score, SpanRegistry, Time,
+};
 
 /// Everything recognized on one page, top to bottom. Like the review
 /// session, it is plain data (serde), so that work saved half done can
@@ -192,6 +195,14 @@ pub enum RawMarkingKind {
         crescendo: bool,
     },
     WedgeStop,
+    /// A slur over the notes of a voice (counting from 0), from the note
+    /// it's at to the one its stop is at.
+    SlurStart {
+        voice: usize,
+    },
+    SlurStop {
+        voice: usize,
+    },
     Rehearsal(String),
     /// Beats a minute of a note value (`beat_den`: 4 for quarters).
     Tempo {
@@ -343,6 +354,44 @@ pub(crate) fn consensus_time(raws: &[Option<&RawMeasure>]) -> (Option<Time>, boo
         .copied();
     let disputed = readings.iter().any(|t| *t != best);
     (best, disputed)
+}
+
+/// Puts `slur` over the notes of its voice: from the first one where it
+/// starts or after to the last one where it ends or before. Over fewer than two notes there is none.
+pub(crate) fn link_slur(
+    measures: &mut [Measure],
+    Slur { voice, from, to }: Slur,
+    registry: &mut SpanRegistry,
+) {
+    let mut ends: Option<((usize, usize), (usize, usize))> = None;
+    for (m, measure) in measures.iter().enumerate().take(to.0 + 1).skip(from.0) {
+        let Some(v) = measure.voices().get(voice) else {
+            continue;
+        };
+        let mut at = Rational::ZERO;
+        for (e, event) in v.events().iter().enumerate() {
+            let end = at + event.duration();
+            // A note still sounding there counts as there.
+            let within = (m, end) > from && (m, at) <= to;
+            if within && matches!(event, Event::Chord { .. }) {
+                ends = Some((ends.map_or((m, e), |(first, _)| first), (m, e)));
+            }
+            at = end;
+        }
+    }
+    let Some((first, last)) = ends.filter(|(first, last)| first != last) else {
+        return;
+    };
+    let id = registry.open();
+    let mut slurs = |(m, e): (usize, usize), start: bool| {
+        let ends = measures[m].voice_mut(voice).and_then(|v| v.slurs_mut(e));
+        if let Some((starts, stops)) = ends {
+            if start { starts } else { stops }.push(id);
+        }
+    };
+    slurs(first, true);
+    slurs(last, false);
+    let _ = registry.close(id);
 }
 
 pub(crate) fn four_four() -> Time {

@@ -116,6 +116,8 @@ pub fn arb_measure() -> impl Strategy<Value = RawMeasure> {
                     Just(RawMarkingKind::WedgeStart { crescendo: true }),
                     Just(RawMarkingKind::WedgeStart { crescendo: false }),
                     Just(RawMarkingKind::WedgeStop),
+                    (0usize..3).prop_map(|voice| RawMarkingKind::SlurStart { voice }),
+                    (0usize..3).prop_map(|voice| RawMarkingKind::SlurStop { voice }),
                     Just(RawMarkingKind::Rehearsal("A".into())),
                     Just(RawMarkingKind::Tempo {
                         beat_den: 4,

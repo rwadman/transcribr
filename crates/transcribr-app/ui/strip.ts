@@ -2,7 +2,7 @@
 // below a staff: click where to add, drag to move.
 
 import { el } from "./dom.js";
-import { BarMarkings, BEATS, chordParts, compare, Marking, placeName } from "./markings.js";
+import { BarMarkings, BEATS, chordParts, compare, isLine, Marking, placeName } from "./markings.js";
 import { Fraction, glyph } from "./rhythm.js";
 
 export interface StripView {
@@ -26,8 +26,8 @@ export interface StripActions {
 }
 
 /// Whether it can go below the staff too: chord symbols, rehearsal and
-/// tempo marks can't.
-export const movable = (m: Marking) => m.kind !== "rehearsal" && m.kind !== "tempo" && m.kind !== "chord";
+/// tempo marks can't, and a slur goes by its notes' stems.
+export const movable = (m: Marking) => m.kind !== "rehearsal" && m.kind !== "tempo" && m.kind !== "chord" && m.kind !== "slur";
 
 /// A chord symbol, what follows its root a little smaller and raised.
 export function chordFace(text: string): HTMLElement {
@@ -42,6 +42,8 @@ export function face(m: Marking): Node {
       return el("i", { className: "dynamic" }, m.text);
     case "hairpin":
       return hairpin(m.crescendo);
+    case "slur":
+      return slur();
     case "tempo": {
       const node = el("span", { className: "tempo" });
       node.innerHTML = glyph(false, Math.log2(m.beat_den), m.dotted ? 1 : 0);
@@ -62,6 +64,12 @@ export function hairpin(crescendo: boolean): HTMLElement {
   const node = el("span", { className: "wedge", title: crescendo ? "Crescendo" : "Diminuendo" });
   const path = crescendo ? "M100 1L0 10L100 19" : "M0 1L100 10L0 19";
   node.innerHTML = `<svg viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true"><path d="${path}" vector-effect="non-scaling-stroke"/></svg>`;
+  return node;
+}
+
+export function slur(): HTMLElement {
+  const node = el("span", { className: "wedge slur", title: "Slur" });
+  node.innerHTML = `<svg viewBox="0 0 100 20" preserveAspectRatio="none" aria-hidden="true"><path d="M1 18C20 -2 80 -2 99 18" vector-effect="non-scaling-stroke"/></svg>`;
   return node;
 }
 
@@ -95,23 +103,26 @@ export function strip(view: StripView, actions: StripActions): HTMLElement {
     actions.place(nearest(now.places, across(e.clientX - box.x - 0.04 * box.width)));
   });
 
-  const here = (m: Marking) => m.kind === "hairpin" && m.to_measure === measure;
-  /// Moves `m` by `by` (in whole notes); of a hairpin, one end or both.
+  const here = (m: Marking) => isLine(m) && m.to_measure === measure;
+  /// Where it can start: a slur, at the notes of its voice.
+  const placesOf = (m: Marking) => (m.kind === "slur" ? now.notes[m.voice] ?? [] : now.places);
+  /// Moves `m` by `by` (in whole notes); of a hairpin or slur, one end or both.
   const moved = (m: Marking, by: number, end: "start" | "stop" | null): Marking => {
     const to = { ...m };
-    if (m.kind !== "hairpin" || to.kind !== "hairpin") {
+    if (!isLine(m) || !isLine(to)) {
       to.offset = nearest(now.places, value(m.offset) + by);
       return to;
     }
     if (end !== "stop") {
-      const free = now.places.filter((f) => end === null || !here(m) || compare(f, m.to) < 0);
+      const free = placesOf(m).filter((f) => end === null || !here(m) || compare(f, m.to) < 0);
       if (free.length) to.offset = nearest(free, value(m.offset) + by);
     }
     if (end !== "start" && here(m)) {
-      const free = [...now.places, length].filter((f) => compare(f, to.offset) > 0);
+      const free = [...placesOf(m), ...(m.kind === "slur" ? [] : [length])].filter((f) => compare(f, to.offset) > 0);
       if (free.length) to.to = nearest(free, value(m.to) + (end === null ? value(to.offset) - value(m.offset) : by));
     }
-    return to;
+    // One that has no other note to go to stays as it was.
+    return isLine(to) && here(to) && compare(to.offset, to.to) >= 0 ? m : to;
   };
 
   const stacked = new Map<string, number>();
@@ -121,11 +132,11 @@ export function strip(view: StripView, actions: StripActions): HTMLElement {
     const show = (as: Marking) => {
       mark.classList.toggle("below", as.below);
       mark.style.left = `${percent(as.offset)}%`;
-      if (as.kind === "hairpin") mark.style.width = `${(as.to_measure === measure ? percent(as.to) : 100) - percent(as.offset)}%`;
+      if (isLine(as)) mark.style.width = `${(as.to_measure === measure ? percent(as.to) : 100) - percent(as.offset)}%`;
       mark.title = `${placeName(as.offset, now.beat_den)}: drag to move, ⌫ removes`;
     };
     show(m);
-    if (m.kind === "hairpin") {
+    if (isLine(m)) {
       mark.append(el("span", { className: "grip from" }));
       mark.append(here(m) ? el("span", { className: "grip till" }) : el("span", { className: "on-to" }, `→ ${view.number(m.to_measure)}`));
     } else {
@@ -160,8 +171,9 @@ export function strip(view: StripView, actions: StripActions): HTMLElement {
     });
     mark.addEventListener("keydown", (e) => {
       if (e.metaKey || e.ctrlKey) return;
-      const at = now.places.findIndex((f) => compare(f, m.offset) === 0);
-      const next = now.places[at + (e.key === "ArrowRight" ? 1 : -1)];
+      const places = placesOf(m);
+      const at = places.findIndex((f) => compare(f, m.offset) === 0);
+      const next = places[at + (e.key === "ArrowRight" ? 1 : -1)];
       if (e.key === "Backspace" || e.key === "Delete") actions.remove(m);
       else if (e.key === "Enter" || e.key === " ") actions.pick(m);
       else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {

@@ -243,7 +243,8 @@ fn symbol_cache(page: &GrayImage) -> Option<PathBuf> {
     let dir = std::env::var_os("TRANSCRIBR_SYMBOL_CACHE").filter(|d| !d.is_empty())?;
     let mut hash = DefaultHasher::new();
     (page.dimensions(), page.as_raw()).hash(&mut hash);
-    for model in [detector_path(), text_reader_path()] {
+    let words = ocr_paths().map(|(_, reader)| reader);
+    for model in [detector_path(), text_reader_path(), words] {
         let data = model.as_ref().and_then(|p| std::fs::metadata(p).ok());
         let changed = data.as_ref().and_then(|m| m.modified().ok());
         (model, data.map(|m| m.len()), changed).hash(&mut hash);
@@ -270,50 +271,183 @@ fn find_symbols(page: &GrayImage) -> Option<Vec<Found>> {
     let staff_space = transcribr_detector::staff_space(page)?;
     let found = detector.detect(page, staff_space, 0.3).ok()?;
     let mut reader = text_reader().and_then(|r| r.lock().ok());
+    let mut words = ocr().and_then(|o| o.lock().ok());
     let rehearsal = detector.class("rehearsalText");
     let marks: Vec<_> = found
         .iter()
         .filter(|d| Some(d.class) == rehearsal && d.score >= TEXT_SCORE)
         .map(|d| (d.x0, d.y0, d.x1, d.y1))
         .collect();
-    Some(
-        found
-            .into_iter()
-            .map(|d| {
-                let class = detector.classes()[d.class].clone();
-                let is_text = matches!(
-                    class.as_str(),
-                    "chordText" | "rehearsalText" | "text" | "metNote" | "volta"
-                );
-                // A line of words is read to where its ink ends, or to
-                // the rehearsal mark after it.
-                let x1 = if class == "text" && reader.is_some() {
-                    transcribr_detector::line_end(page, (d.x0, d.y0, d.x1, d.y1), &marks)
-                } else {
-                    d.x1
-                };
-                let text = reader
-                    .as_mut()
-                    .filter(|_| is_text && d.score >= TEXT_SCORE)
-                    .and_then(|r| r.read(page, (d.x0, d.y0, x1, d.y1)).ok())
-                    .filter(|(text, sure)| {
-                        !text.is_empty()
-                            && (*sure >= TEXT_SURE
-                                || (*sure >= JUMP_SURE && transcribr_omr::is_jump(text)))
-                    })
-                    .map(|(text, _)| text);
-                Found {
-                    class,
-                    score: d.score,
-                    x0: d.x0 as f64,
-                    y0: d.y0 as f64,
-                    x1: x1 as f64,
-                    y1: d.y1 as f64,
-                    text,
-                }
+    let mut symbols: Vec<Found> = found
+        .into_iter()
+        .map(|d| {
+            let class = detector.classes()[d.class].clone();
+            let is_text = matches!(
+                class.as_str(),
+                "chordText" | "rehearsalText" | "text" | "metNote" | "volta"
+            );
+            // A line of words is read to where its ink ends, or to
+            // the rehearsal mark after it.
+            let x1 = if class == "text" && (reader.is_some() || words.is_some()) {
+                transcribr_detector::line_end(page, (d.x0, d.y0, d.x1, d.y1), &marks)
+            } else {
+                d.x1
+            };
+            let text = reader
+                .as_mut()
+                .filter(|_| is_text && d.score >= TEXT_SCORE)
+                .and_then(|r| r.read(page, (d.x0, d.y0, x1, d.y1)).ok())
+                .filter(|(text, sure)| {
+                    !text.is_empty()
+                        && (*sure >= TEXT_SURE
+                            || (*sure >= JUMP_SURE && transcribr_omr::is_jump(text)))
+                })
+                .map(|(text, _)| text);
+            let text = match words.as_mut() {
+                Some(ocr) if d.score >= TEXT_SCORE => in_words(&class, text, || {
+                    ocr.read_box(page, (d.x0, d.y0, x1, d.y1)).ok()
+                }),
+                _ => text,
+            };
+            Found {
+                class,
+                score: d.score,
+                x0: d.x0 as f64,
+                y0: d.y0 as f64,
+                x1: x1 as f64,
+                y1: d.y1 as f64,
+                text,
+            }
+        })
+        .collect();
+    if let Some(ocr) = words.as_mut() {
+        let numbers = tuplet_texts(page, &symbols, staff_space as f64, ocr);
+        symbols.extend(numbers);
+    }
+    Some(symbols)
+}
+
+/// What a box of `class` says. The text reader, whose reading is `text`,
+/// knows chord symbols and music's signs, and `words` reads the reader of
+/// titles and names, that is better at everything else.
+fn in_words(
+    class: &str,
+    text: Option<String>,
+    words: impl FnOnce() -> Option<(String, f32)>,
+) -> Option<String> {
+    let has_sign = |t: &String| t.chars().any(|c| "♭♮♯𝄪𝄫△Δø°♩♪𝅗𝅘𝅝".contains(c));
+    let jump = |t: &String| transcribr_omr::is_jump(t);
+    let chord = |t: &String| class == "text" && transcribr_omr::chord_sequence(t);
+    if !matches!(class, "text" | "rehearsalText")
+        || text.as_ref().is_some_and(|t| has_sign(t) || chord(t))
+    {
+        return text;
+    }
+    // A dashed line after the words is no part of them.
+    let line = |c: char| c == '_' || c.is_whitespace();
+    let read = words()
+        .map(|(said, sure)| {
+            let said: Vec<&str> = said.split(line).filter(|w| !w.is_empty()).collect();
+            (said.join(" "), sure)
+        })
+        .filter(|(said, sure)| !said.is_empty() && *sure >= TEXT_SURE)
+        .filter(|(said, _)| class != "text" || is_wordy(said));
+    match read.map(|(said, _)| said) {
+        Some(said) if text.as_ref().is_some_and(jump) && !jump(&said) => text,
+        // A letter by itself in a frame.
+        Some(said) if class == "rehearsalText" && said == "0" => Some("O".into()),
+        Some(said) => Some(said),
+        None => text,
+    }
+}
+
+/// Whether `text` can be words, and not a scrap of a chord symbol written by
+/// hand ("BMI", "Dm(7)", "ma 7") or of the music.
+fn is_wordy(text: &str) -> bool {
+    let plain: String = text
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    let quality = |t: &str| {
+        ["maj", "mi", "ma", "m", "dim", "sus"].iter().any(|q| {
+            t.strip_prefix(q).is_some_and(|rest| {
+                rest.chars()
+                    .all(|c| "il1".contains(c) || c.is_ascii_digit())
             })
-            .collect(),
-    )
+        })
+    };
+    let root = plain.strip_prefix(|c: char| ('a'..='g').contains(&c) || c == '0');
+    let flat = root.and_then(|r| r.strip_prefix('b'));
+    let letters = plain.chars().filter(|c| c.is_alphabetic()).count();
+    letters >= 3
+        && ![Some(plain.as_str()), root, flat]
+            .into_iter()
+            .flatten()
+            .any(quality)
+}
+
+/// The tuplet numbers printed in the gaps of the brackets among `found`,
+/// as the reader of titles and names reads them.
+fn tuplet_texts(page: &GrayImage, found: &[Found], sp: f64, ocr: &mut Ocr) -> Vec<Found> {
+    let read = |(x0, x1, heights): (f64, f64, [f64; 2])| {
+        heights
+            .into_iter()
+            .filter_map(|y| {
+                let (x0, y0, x1, y1) = ink_around(page, (x0, x1), y, sp)?;
+                let area = (x0 as f32, y0 as f32, x1 as f32, y1 as f32);
+                let (text, sure) = ocr.read_box(page, area).ok()?;
+                let text = text.replace(' ', "");
+                transcribr_omr::tuplet_ratio(&text)?;
+                (sure >= TEXT_SURE).then_some(Found {
+                    class: transcribr_omr::learned::TUPLET_TEXT.into(),
+                    score: sure,
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    text: Some(text),
+                })
+            })
+            .max_by(|a, b| a.score.total_cmp(&b.score))
+    };
+    transcribr_omr::learned::bracket_gaps(found, sp)
+        .into_iter()
+        .filter_map(read)
+        .collect()
+}
+
+/// The box of the ink between the columns `x`, in the rows around `y` that
+/// have some without a break: a number printed there. `None` if it isn't as
+/// high as one.
+fn ink_around(page: &GrayImage, x: (f64, f64), y: f64, sp: f64) -> Option<(f64, f64, f64, f64)> {
+    let clamp = |v: f64, size: u32| (v.round().max(0.0) as u32).min(size);
+    // Not the ends of the bracket's line.
+    let (left, right) = (
+        clamp(x.0 + 0.1 * sp, page.width()),
+        clamp(x.1 - 0.1 * sp, page.width()),
+    );
+    let (top, bottom) = (
+        clamp(y - 1.4 * sp, page.height()),
+        clamp(y + 1.4 * sp, page.height()),
+    );
+    let ink = |x: u32, y: u32| page.get_pixel(x, y).0[0] < 128;
+    let row = |y: &u32| (left..right).any(|x| ink(x, *y));
+    let middle = clamp(y, page.height());
+    let near = (0.4 * sp) as u32;
+    let start = (middle.saturating_sub(near).max(top)..(middle + near).min(bottom))
+        .filter(row)
+        .min_by_key(|y| y.abs_diff(middle))?;
+    let y0 = (top..=start).rev().take_while(row).last()?;
+    let y1 = (start..bottom).take_while(row).last()? + 1;
+    let high = (y1 - y0) as f64 / sp;
+    if !(0.6..=2.4).contains(&high) {
+        return None;
+    }
+    let column = |x: &u32| (y0..y1).any(|y| ink(*x, y));
+    let x0 = (left..right).find(column)?;
+    let x1 = (left..right).rev().find(column)? + 1;
+    Some((x0 as f64, y0 as f64, x1 as f64, y1 as f64))
 }
 
 /// Load → preprocess → layout and symbols (PLAN.md §3) for every page of
@@ -359,6 +493,14 @@ pub fn recognize(
         let mut layout = transcribr_omr::analyze_page_with(&image, found.as_deref());
         layout.header = read_header(&display, &layout);
         heading::set(&mut layout, display.dimensions());
+        // The detector's boxes on the heading aren't the first staff's text.
+        let music = found.and_then(|f| heading::without_heading(f, &layout));
+        if let Some(music) = music {
+            let header = std::mem::take(&mut layout.header);
+            layout = transcribr_omr::analyze_page_with(&image, Some(&music));
+            layout.header = header;
+            heading::set(&mut layout, display.dimensions());
+        }
         let page = RecognizedPage {
             image,
             display,
@@ -531,8 +673,8 @@ pub fn is_mxl(path: &Path) -> bool {
 
 /// A measure to show as notation: a verified MusicXML score with the
 /// clef, key and time in force there. Around the measure are the ones
-/// that ties lead in from and out to, if any, so that those ties, and an
-/// accidental one carries in, are written as they will be in the score.
+/// that ties and slurs lead in from and out to, if any, so that those, and
+/// an accidental a tie carries in, are written as they will be in the score.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snippet {
     pub musicxml: String,
@@ -682,18 +824,25 @@ fn snippet(session: &Session, part: usize, measure: usize, reading: &Reading) ->
         one.reviewed = true;
         one
     };
-    let write = |measures| {
-        let score = Session {
-            parts: vec![transcribr_sanitize::SessionPart {
-                name: String::new(),
-                measures,
-            }],
-            instrument: None,
-            heading: Default::default(),
-        }
-        .score();
-        transcribr_musicxml::write_beamed(&score)
-    };
+    // `measures` are those from `first` on, and one more if `onward`.
+    let write =
+        |mut measures: Vec<transcribr_sanitize::SessionMeasure>, first: usize, onward: bool| {
+            for (at, end) in session.slurs_around(part, first, measure, onward) {
+                if let Some(m) = measures.get_mut(at) {
+                    m.markings.push(end);
+                }
+            }
+            let score = Session {
+                parts: vec![transcribr_sanitize::SessionPart {
+                    name: String::new(),
+                    measures,
+                }],
+                instrument: None,
+                heading: Default::default(),
+            }
+            .score();
+            transcribr_musicxml::write_beamed(&score)
+        };
 
     // The measures before, as far back as ties lead on into this one.
     let mut first = measure;
@@ -704,12 +853,18 @@ fn snippet(session: &Session, part: usize, measure: usize, reading: &Reading) ->
     {
         first -= 1;
     }
-    let after = tied_to(reading, source.measures[measure].length);
+    // Or the one that a slur leads in from.
+    let (into, on) = session.slurs_across(part, measure);
+    if first == measure && !into.is_empty() {
+        first -= 1;
+    }
+    let after = led_to(reading, source.measures[measure].length, &on);
     if first < measure || after.is_some() {
         let mut measures: Vec<_> = (first..measure)
             .map(|at| alone(at, source.reading(at).clone(), in_force(at)))
             .collect();
         measures.push(alone(measure, reading.clone(), in_force(measure)));
+        let onward = after.is_some();
         if let Some(after) = after {
             let mut next = alone(measure, after, Attributes::default());
             next.chords.clear();
@@ -717,7 +872,7 @@ fn snippet(session: &Session, part: usize, measure: usize, reading: &Reading) ->
             next.structure = Default::default();
             measures.push(next);
         }
-        let written = write(measures);
+        let written = write(measures, first, onward);
         if !written.fell_back_to_skeleton {
             let snippet = Snippet {
                 musicxml: written.musicxml,
@@ -726,7 +881,8 @@ fn snippet(session: &Session, part: usize, measure: usize, reading: &Reading) ->
             return (snippet, false);
         }
     }
-    let written = write(vec![alone(measure, reading.clone(), in_force(measure))]);
+    let alone = alone(measure, reading.clone(), in_force(measure));
+    let written = write(vec![alone], measure, false);
     let snippet = Snippet {
         musicxml: written.musicxml,
         measure: 1,
@@ -753,11 +909,27 @@ fn held_through(reading: &Reading) -> bool {
     voices.any(|v| v.events.len() == 1 && !tied_out(v).is_empty())
 }
 
-/// A measure of `length` starting with the notes `reading` ties on to,
-/// for its ties to lead to whatever the next measure was read as (it may
-/// not be right yet). `None` if it ties nothing on.
-fn tied_to(reading: &Reading, length: Fraction) -> Option<Reading> {
-    if !ties_on(reading) {
+/// A measure of `length` starting with the notes `reading` ties on to, and
+/// in the voices `slurred` on, with a note where theirs ends: for its ties
+/// and slurs to lead to whatever the next measure was read as (it may not
+/// be right yet). `None` if nothing leads on.
+fn led_to(reading: &Reading, length: Fraction, slurred: &[usize]) -> Option<Reading> {
+    let last_notes = |voice: &ReadingVoice| {
+        voice.events.iter().rev().find_map(|e| match e {
+            ReadingEvent::Notes { pitches, .. } => Some(pitches.clone()),
+            ReadingEvent::Rest { .. } => None,
+        })
+    };
+    let led: Vec<Vec<SessionPitch>> = reading
+        .voices
+        .iter()
+        .enumerate()
+        .map(|(v, voice)| match tied_out(voice) {
+            [] if slurred.contains(&v) => last_notes(voice).unwrap_or_default(),
+            tied => tied.to_vec(),
+        })
+        .collect();
+    if led.iter().all(Vec::is_empty) {
         return None;
     }
     // The length in plain note values, longest first.
@@ -773,13 +945,11 @@ fn tied_to(reading: &Reading, length: Fraction) -> Option<Reading> {
             };
         }
     }
-    let voices = reading
-        .voices
+    let voices = led
         .iter()
-        .map(|voice| {
-            let tied = tied_out(voice);
+        .map(|led| {
             let events = values.iter().enumerate().map(|(i, &duration)| {
-                if i > 0 || tied.is_empty() {
+                if i > 0 || led.is_empty() {
                     return ReadingEvent::Rest {
                         duration,
                         marks: Vec::new(),
@@ -788,7 +958,7 @@ fn tied_to(reading: &Reading, length: Fraction) -> Option<Reading> {
                 ReadingEvent::Notes {
                     marks: Vec::new(),
                     duration,
-                    pitches: tied.to_vec(),
+                    pitches: led.clone(),
                     tied: Vec::new(),
                     slash: false,
                     cross: false,
@@ -810,6 +980,57 @@ fn tied_to(reading: &Reading, length: Fraction) -> Option<Reading> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scraps_of_chords_are_not_words() {
+        for scrap in [
+            "BMI", "DmI(7)", "MI'", "(ma 7)", "0mIll", "F#mi7", "Ebmaj7", "b9", "xo",
+        ] {
+            assert!(!is_wordy(scrap), "{scrap}");
+        }
+        for text in [
+            "Slow",
+            "Solo",
+            "Medium",
+            "Ej för långsamt",
+            "dim. poco",
+            "Fine",
+            "BRIDGE",
+        ] {
+            assert!(is_wordy(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn words_are_read_by_the_reader_that_knows_them() {
+        let said = |class: &str, own: Option<&str>, words: Option<(&str, f32)>| {
+            in_words(class, own.map(String::from), || {
+                words.map(|(t, s)| (t.to_string(), s))
+            })
+        };
+        let some = |t: &str| Some(t.to_string());
+        assert_eq!(
+            said("text", some("otro").as_deref(), Some(("OUTRO", 0.9))),
+            some("OUTRO")
+        );
+        assert_eq!(said("rehearsalText", None, Some(("0", 0.6))), some("O"));
+        // Music's signs, chord symbols and jumps are the other's.
+        assert_eq!(
+            said("text", Some("♩=120"), Some(("J=120", 0.9))),
+            some("♩=120")
+        );
+        assert_eq!(
+            said("chordText", Some("B♭7"), Some(("Bb7", 0.9))),
+            some("B♭7")
+        );
+        assert_eq!(
+            said("text", Some("D.S. al Coda"), Some(("Os al Coda", 0.9))),
+            some("D.S. al Coda")
+        );
+        // Not when it isn't sure.
+        assert_eq!(said("text", Some("Solo"), Some(("S§", 0.3))), some("Solo"));
+    }
+
     use transcribr_ir::Rational;
     use transcribr_sanitize::{
         Bounds, RawEvent, RawEventKind, RawHead, RawMeasure, RawPage, RawStaff, RawSystem,
@@ -1107,6 +1328,44 @@ mod tests {
         assert_eq!(&mxl.bytes[..2], b"PK");
         assert!(is_mxl(Path::new("a/b.MXL")));
         assert!(!is_mxl(Path::new("a/b.musicxml")));
+    }
+
+    #[test]
+    fn a_bar_shows_the_slurs_across_its_barlines() {
+        let mut session = Session::from_pages(&[page()]);
+        let at = |num, den| Fraction { num, den };
+        let slur = Marking {
+            offset: at(1, 4),
+            below: false,
+            kind: transcribr_sanitize::MarkingKind::Slur {
+                voice: 0,
+                to_measure: 2,
+                to: at(1, 4),
+            },
+        };
+        set_markings(&mut session, 0, 0, &[slur]).unwrap();
+        // How many slurs start and stop in each measure of a bar's snippet,
+        // and which is the bar.
+        let shown = |measure| {
+            let snippet = placed_musicxml(&session, 0, measure).unwrap().snippet;
+            let ends: Vec<(usize, usize)> = snippet
+                .musicxml
+                .split("<measure ")
+                .skip(1)
+                .map(|m| {
+                    let count = |kind: &str| {
+                        m.matches(&format!("<slur number=\"1\" type=\"{kind}\""))
+                            .count()
+                    };
+                    (count("start"), count("stop"))
+                })
+                .collect();
+            (ends, snippet.measure)
+        };
+        assert_eq!(shown(0), (vec![(1, 0), (0, 1)], 1));
+        assert_eq!(shown(1), (vec![(1, 0), (0, 0), (0, 1)], 2));
+        assert_eq!(shown(2), (vec![(1, 0), (0, 1)], 2));
+        assert_eq!(shown(3).0, vec![(0, 0)]);
     }
 
     #[test]

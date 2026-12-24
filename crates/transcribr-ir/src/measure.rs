@@ -5,6 +5,7 @@ use crate::direction::{Direction, DirectionKind};
 use crate::event::{Event, NoteHead};
 use crate::harmony::Harmony;
 use crate::rational::Rational;
+use crate::span::SpanId;
 use crate::structure::Structure;
 
 #[derive(Error, Debug)]
@@ -134,6 +135,20 @@ impl Voice {
     pub fn heads_mut(&mut self, index: usize) -> Option<&mut Vec<NoteHead>> {
         match self.events.get_mut(index)? {
             Event::Chord { notes, .. } => Some(notes),
+            Event::Rest { .. } => None,
+        }
+    }
+
+    /// The slurs that start and that stop at event `index`, if it's a
+    /// chord, to add to them. Like ties, they don't bear on whether the
+    /// voice adds up (the part's slur registry keeps them paired).
+    pub fn slurs_mut(&mut self, index: usize) -> Option<(&mut Vec<SpanId>, &mut Vec<SpanId>)> {
+        match self.events.get_mut(index)? {
+            Event::Chord {
+                slur_starts,
+                slur_stops,
+                ..
+            } => Some((slur_starts, slur_stops)),
             Event::Rest { .. } => None,
         }
     }

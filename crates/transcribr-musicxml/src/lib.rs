@@ -6,6 +6,7 @@ mod guarantee;
 mod merge;
 mod mxl;
 mod note_type;
+mod slurs;
 mod tree;
 mod writer;
 

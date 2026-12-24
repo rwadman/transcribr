@@ -108,6 +108,10 @@
                 <span class="field-label">Barline after</span>
                 <div class="segmented" id="barline-after"></div>
               </div>
+              <div class="field">
+                <span class="field-label" title="Prima volta, seconda volta: the numbered brackets over a repeat's endings">Ending (volta)</span>
+                <div class="segmented" id="ending"></div>
+              </div>
               <div class="field" id="line-parts-field">
                 <span class="field-label">Staves on this line</span>
                 <div class="line-parts" id="line-parts"></div>
@@ -146,7 +150,7 @@
               <ol class="readings" id="readings"></ol>
             </div>
             <details class="markings" id="markings">
-              <summary><b>Chords, dynamics and text</b> <span id="markings-summary"></span></summary>
+              <summary><b>Chords, dynamics, slurs and text</b> <span id="markings-summary"></span></summary>
               <div id="markings-body"></div>
             </details>
             <div class="editor" id="editor" hidden>
@@ -160,7 +164,7 @@
                   <span id="values"></span>
                   <button id="t-dot" title="Dot (.)">Dot <kbd>.</kbd></button>
                   <button id="t-rest" title="Note or rest (0)">Rest <kbd>0</kbd></button>
-                  <button id="t-tie" title="Tie to the next note (+)">Tie <kbd>+</kbd></button>
+                  <button id="t-tie" title="Tie to the next note (T or +)">Tie <kbd>T</kbd></button>
                   <button id="t-triplet" title="Make a triplet, or undo one (⌘3)">Triplet <kbd>⌘3</kbd></button>
                   <button id="t-tuplet" title="Other tuplets (⌘2–⌘9), or a ratio of your own">Tuplet…</button>
                   <button id="t-add" title="Add a note after this one (N)">Add <kbd>N</kbd></button>
@@ -175,18 +179,20 @@
                 </div>
                 <div class="tool-row">
                   <span id="usual-marks"></span>
-                  <button id="t-marks" title="Other articulations, ornaments, falls and slides">More marks…</button>
+                  <button id="t-marks" title="A double dot, and other articulations, ornaments, falls and slides">More marks…</button>
                 </div>
-                <div class="tool-row" id="mark-row" hidden></div>
+                <div class="tool-row" id="mark-row" hidden>
+                  <button id="t-double-dot" title="Double dot">Double dot</button>
+                </div>
               </div>
               <p class="fit" id="fit" role="status"></p>
               <div class="notation draft" id="draft-notation"></div>
               <details class="editor-note">
                 <summary>Keys</summary>
                 Pitch: <kbd>A</kbd>–<kbd>G</kbd> sets it and moves on, <kbd>⇧</kbd>+letter adds to the chord,
-                <kbd>↑</kbd><kbd>↓</kbd> a semitone, <kbd>⌘↑</kbd><kbd>⌘↓</kbd> an octave.
+                <kbd>↑</kbd><kbd>↓</kbd> a semitone, <kbd>⌘↑</kbd><kbd>⌘↓</kbd> an octave, <kbd>J</kbd> spells it the other way (G♯, A♭).
                 Length: <kbd>W</kbd> doubles, <kbd>Q</kbd> halves; with <kbd>⇧</kbd>, to the next value, dots included.
-                Tuplets: <kbd>⌘2</kbd>–<kbd>⌘9</kbd>.
+                Ties: <kbd>T</kbd> or <kbd>+</kbd>. Tuplets: <kbd>⌘2</kbd>–<kbd>⌘9</kbd>.
                 Marks: <kbd>⇧S</kbd> staccato, <kbd>⇧N</kbd> tenuto, <kbd>⇧V</kbd> accent, <kbd>⇧O</kbd> marcato.
               </details>
               <div class="editor-actions">
