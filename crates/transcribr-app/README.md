@@ -36,7 +36,7 @@ Who plays can change through a piece: a soloist alone, then a choir
 without the soloist. Which part each staff belongs to is told by the names
 beside the staves (on scans too), else by clef, key and who played before
 (`crates/transcribr-omr/src/parts.rs`), and the parts not on a line rest
-there. "Parts on this line", among a bar's fields when checking the bars,
+there. "Staves on this line", among a bar's fields when checking the bars,
 changes it for that line and those after it with the same parts. If no
 names are printed, a soloist can't be told from the choir's first part:
 choose "A part of its own" there.
@@ -89,9 +89,22 @@ arrows to move them, ⇧S, ⇧N, ⇧V and ⇧O for staccato, tenuto, accent and
 marcato. Buttons give a note a double dot and its other marks: trills and other ornaments,
 falls, doits, scoops and plops, glissandos, fermatas, breaths. A bar that comes out short is filled up with rests.
 In the Bars step, "+ Missed line" and a click adds a line like the ones
-around it; a dragged box adds one where it is drawn. The line's bars are then found on
-the page, with their clefs, key and time signatures, barlines and multi-bar
+around it; a dragged box adds one where it is drawn. The staves there are
+found on the page (all of the system clicked on, or those in the box) and
+matched to the parts by clef and key, not by the names beside them. Then the
+line's bars are found, with their clefs, key and time signatures, barlines and multi-bar
 rests; if none are found it stays a single bar, to split by hand.
+
+A line is a whole system: every staff played at the same time, with a
+bracket beside them if there are several. The selected bar's line is
+outlined, and the staff clicked on it shaded (↑ and ↓ go to the others), each
+staff with the key it is in. Any line can be removed. "Staves on this line"
+removes one staff, adds one that was missed, and separates the staves from
+one down into a line of their own; "Group with line above" or "below" makes
+two lines one, with the bars of one of them. Removing, separating and grouping
+can be undone until the next change. All staves of a line share its barlines:
+they can't be moved on one staff alone. A staff grouped with others keeps its
+notes in their own bars even if its barlines are a little off.
 
 The app is its own Cargo workspace, so the library crates' CI doesn't
 need a webview. It builds into the main `target/` directory, where
@@ -106,7 +119,8 @@ session and the place in it) and the page images, so the sheets aren't
 needed again and nothing is recognized anew. A score of one part is saved
 as version 1, which older versions of the app can open; several parts are
 version 2. If some lines leave out the staves of some parts, they are
-versions 3 and 4, which older versions refuse. A change to those types that an older file can't be read with
+versions 3 and 4, and 4 more than that if lines or staves were removed or
+regrouped; older versions refuse those. A change to those types that an older file can't be read with
 needs a new version in `src/work.rs`, and a way to read the old one.
 
 Closing the window, quitting and opening another sheet ask first if there

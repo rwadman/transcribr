@@ -27,6 +27,9 @@ const PARTS: u32 = 2;
 /// Added to either if some lines leave out the staves of some parts, which
 /// older versions would give to the wrong ones.
 const LEFT_OUT: u32 = 2;
+/// Added if recognized lines or staves were taken out or put together
+/// otherwise, which older versions would undo.
+const REGROUPED: u32 = 4;
 
 /// The review step someone was at, and what they had selected there:
 /// (line, bar) in the bars step, (part, measure) in the notes step.
@@ -128,16 +131,21 @@ fn write<W: Write + Seek>(project: &Project, to: W) -> Result<W, String> {
     } else {
         0
     };
+    let regrouped = if parts.iter().any(Part::is_regrouped) {
+        REGROUPED
+    } else {
+        0
+    };
     let json = if several {
         serde_json::to_vec(&Parts {
-            version: PARTS + left_out,
+            version: PARTS + left_out + regrouped,
             current: project.current_index(),
             parts,
         })
     } else {
         let part = parts.pop().ok_or("there is nothing to save")?;
         serde_json::to_vec(&OnePart {
-            version: ONE_PART + left_out,
+            version: ONE_PART + left_out + regrouped,
             part,
         })
     }
@@ -180,10 +188,11 @@ fn read<R: Read + Seek>(from: R) -> Result<Project, String> {
     };
     let json = entry("work.json")?;
     let Version { version } = serde_json::from_slice(&json).map_err(|e| damaged(e.to_string()))?;
-    if version > PARTS + LEFT_OUT {
+    if version > PARTS + LEFT_OUT + REGROUPED {
         return Err("it was saved by a newer version of transcribr".into());
     }
-    if version % LEFT_OUT == ONE_PART {
+    // Odd: what is added is even.
+    if version % 2 == ONE_PART {
         let part: Part = serde_json::from_slice(&json).map_err(|e| damaged(e.to_string()))?;
         let doc = part.into_doc(|i| entry(&page_name(None, i)))?;
         return Ok(Project::new(vec![doc], 0));
@@ -211,6 +220,11 @@ impl Part {
         raw.map(|s| &s.parts)
             .chain(self.structure.systems.iter().map(|s| &s.parts))
             .any(|parts| !parts.iter().copied().eq(0..parts.len()))
+    }
+
+    fn is_regrouped(&self) -> bool {
+        let mut lines = self.structure.systems.iter();
+        !self.structure.removed.is_empty() || lines.any(|l| !l.sources.is_empty())
     }
 
     fn of(doc: &Doc) -> Part {
@@ -542,7 +556,7 @@ mod tests {
         let error = |file| read(file).err().unwrap();
         assert!(error(Cursor::new(b"nonsense".to_vec())).contains("damaged"));
         assert!(error(with_json("{}")).contains("damaged"));
-        assert!(error(with_json(r#"{"version": 5}"#)).contains("newer version"));
+        assert!(error(with_json(r#"{"version": 9}"#)).contains("newer version"));
         let none = r#"{"version": 2, "current": 0, "parts": []}"#;
         assert!(error(with_json(none)).contains("damaged"));
 
@@ -552,6 +566,21 @@ mod tests {
         let mut cut = saved(&one(doc()));
         cut.truncate(cut.len() / 2);
         assert!(error(Cursor::new(cut)).contains("damaged"));
+    }
+
+    #[test]
+    fn work_with_lines_taken_out_is_saved_as_a_newer_version() {
+        let mut doc = doc();
+        let second = doc.raw[0].systems[0].clone();
+        doc.raw[0].systems.push(second);
+        doc.structure.removed.push((0, 1));
+        doc.set_structure(doc.structure.clone());
+        let file = saved(&one(doc));
+        assert_eq!(json(&file)["version"], 5);
+        let mut project = read(Cursor::new(file)).unwrap();
+        let again = project.part(0).unwrap();
+        assert_eq!(again.structure.removed, [(0, 1)]);
+        assert_eq!(again.session.parts[0].measures.len(), 2);
     }
 
     #[test]

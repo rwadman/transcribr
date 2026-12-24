@@ -6,8 +6,8 @@
 use image::GrayImage;
 use transcribr_input::preprocess::{binarize_sauvola, denoise};
 use transcribr_omr::{
-    detect_staves, fit_staff, given_staff, middle, on_staff, read_given, GivenBar, Staff,
-    StaffLayout,
+    detect_staves, fit_staff, given_staff, middle, on_staff, read_given, system_at, GivenBar,
+    Staff, StaffLayout,
 };
 use transcribr_sanitize::{RawSystem, Reread, RereadLine, Structure, SystemBars};
 
@@ -70,6 +70,53 @@ fn columns(line: &SystemBars, width: u32) -> (u32, u32) {
     let x0 = line.bars.iter().map(|b| b.x0).min().unwrap_or(0);
     let x1 = line.bars.iter().map(|b| b.x1).max().unwrap_or(width);
     (x0, x1)
+}
+
+/// Finds the staves of line `line` of `structure`, which someone has just
+/// drawn in, on `page` (as for [`reread()`]): those in the box drawn, or if
+/// it was `clicked` instead, all of the system at that row. Those the line
+/// has now are a guess by the lines around it, which is kept if more of its
+/// staves are there than are found otherwise. `None` if none are found.
+pub fn find_staves(
+    structure: &Structure,
+    line: usize,
+    page: &GrayImage,
+    clicked: Option<u32>,
+) -> Option<Vec<(u32, u32)>> {
+    let drawn = structure.systems.get(line)?;
+    let others = others_on_page(structure, line);
+    let ink = match clicked {
+        Some(_) => denoise(&binarize_sauvola(page, 25, 0.2)),
+        None => Strip::around(page, drawn)?.ink(),
+    };
+    let (x0, x1) = columns(drawn, page.width());
+    let free = |staff: &Staff| {
+        let mut taken = others.iter().flat_map(|l| &l.staves);
+        !taken.any(|s| s.0 as f64 <= staff.bottom() && s.1 as f64 >= staff.top())
+    };
+    let staves = detect_staves(&ink).into_iter().filter(free);
+    let found: Vec<Staff> = match clicked {
+        Some(y) => {
+            let staves = staves.map(|s| on_staff(&ink, s, (x0, x1))).collect();
+            system_at(&ink, staves, y as f64)
+        }
+        None => {
+            let top = drawn.staves.iter().map(|s| s.0).min()? as f64;
+            let bottom = drawn.staves.iter().map(|s| s.1).max()? as f64;
+            staves
+                .filter(|s| (top..=bottom).contains(&s.line_ys[2]))
+                .collect()
+        }
+    };
+    let fit = |s: &(u32, u32)| fit_staff(&ink, s.0 as f64, s.1 as f64, x0, x1);
+    let guess: Option<Vec<Staff>> = drawn.staves.iter().map(fit).collect();
+    let guess = guess.filter(|g| {
+        let apart = g.windows(2).all(|w| w[0].bottom() < w[1].top());
+        g.len() > found.len() && apart && g.iter().all(free)
+    });
+    let staves = guess.unwrap_or(found);
+    let rows = |s: &Staff| (s.top().floor().max(0.0) as u32, s.bottom().ceil() as u32);
+    (!staves.is_empty()).then(|| staves.iter().map(rows).collect())
 }
 
 /// Finds the bars of line `line` of `structure`, which someone has just

@@ -248,12 +248,12 @@ impl Doc {
     pub fn append(&mut self, next: Doc) {
         let first = self.raw.len();
         let mut added = next.structure;
+        let kept = added.without_removed(&next.raw);
         // On its own, its first bar had to state a time and key even if
         // the page doesn't: here they go on from before.
-        let read = Structure::of(&next.raw);
+        let read = Structure::of(&kept);
         if let (Some(bar), Some(read)) = (first_bar(&mut added), first_bar(&mut read.clone())) {
-            let measures: Vec<_> = next
-                .raw
+            let measures: Vec<_> = kept
                 .iter()
                 .find_map(|p| p.systems.first())
                 .iter()
@@ -290,6 +290,10 @@ impl Doc {
             system.page += first;
         }
         self.structure.systems.extend(added.systems);
+        let removed = added.removed.into_iter();
+        self.structure
+            .removed
+            .extend(removed.map(|(page, system)| (page + first, system)));
         self.refresh_from_bars();
     }
 
@@ -319,7 +323,14 @@ impl Doc {
         for system in &mut systems {
             system.page -= page;
         }
-        let mut structure = Structure { systems };
+        let (mut removed, own): (Vec<_>, Vec<_>) = std::mem::take(&mut self.structure.removed)
+            .into_iter()
+            .partition(|&(p, _)| p >= page);
+        self.structure.removed = own;
+        for (p, _) in &mut removed {
+            *p -= page;
+        }
+        let mut structure = Structure { systems, removed };
         // Its first bar states the time, key and clef: as read for it on
         // its own where it didn't change before, else as they were.
         let (mut time, mut keys, mut clefs) = (None, Vec::new(), Vec::new());
@@ -343,7 +354,7 @@ impl Doc {
             .map(|(key, clef)| (key.flatten(), clef.flatten()))
             .unzip();
         self.structure.drop_unused_parts(&mut self.raw);
-        let read = Structure::of(&raw);
+        let read = Structure::of(&structure.without_removed(&raw));
         if let Some(read) = read.systems.first().and_then(|s| s.bars.first()) {
             time = read.time.or(time);
             for (k, key) in read.keys.iter().enumerate() {
@@ -484,13 +495,28 @@ pub fn reread(
     transcribr_pipeline::reread(structure, lines, page, on_line)
 }
 
-/// Finds the bars of line `line` of `structure`, just drawn in, on its
-/// page `png`, with their clefs, keys and times, and puts them there.
-/// Returns whether there were any.
-pub fn find_bars(structure: &mut Structure, line: usize, png: &[u8]) -> bool {
-    decoded(png)
-        .and_then(|page| transcribr_pipeline::find_bars(structure, line, &page))
-        .is_some_and(|read| structure.fill_line(line, &read))
+/// Finds the staves and bars of line `line` of `structure`, just drawn in
+/// (or `clicked` at that row), on its page, given as PNG, and which parts
+/// the staves are. Returns whether there were any staves. This takes a
+/// moment.
+pub fn find_bars(structure: &mut Structure, line: usize, png: &[u8], clicked: Option<u32>) -> bool {
+    let Some(page) = decoded(png) else {
+        return false;
+    };
+    let staves = transcribr_pipeline::find_staves(structure, line, &page, clicked);
+    let any = staves.is_some();
+    if let Some(staves) = staves {
+        structure.systems[line].staves = staves;
+    }
+    let read = transcribr_pipeline::find_bars(structure, line, &page);
+    if read.is_some_and(|read| structure.fill_line(line, &read)) {
+        return true;
+    }
+    if any {
+        let staves = structure.systems[line].staves.len();
+        structure.match_parts(line, &vec![(None, None); staves]);
+    }
+    any
 }
 
 fn decoded(png: &[u8]) -> Option<image::GrayImage> {
@@ -788,7 +814,11 @@ pub(crate) mod tests {
             line.staves = vec![staff];
             line.bars.truncate(1);
             (line.bars[0].x0, line.bars[0].x1) = (x0, x1);
-            assert!(find_bars(&mut structure, 1, &doc.pages[0]));
+            // Two staves are expected, but there is one.
+            if x0 == 20 {
+                structure.systems[1].staves = vec![(225, 284), (285, 345)];
+            }
+            assert!(find_bars(&mut structure, 1, &doc.pages[0], None));
             let line = &mut structure.systems[1];
             assert!(line.added);
             (line.added, line.system) = (false, 1);
@@ -798,11 +828,19 @@ pub(crate) mod tests {
             *left = 40;
             assert_eq!(&structure, as_read, "drawn at {staff:?}");
         }
+        // Clicked on, with two staves guessed around it.
+        let mut structure = as_read.clone();
+        structure.systems[1].added = true;
+        structure.systems[1].staves = vec![(265, 305), (320, 360)];
+        structure.systems[1].bars.truncate(1);
+        assert!(find_bars(&mut structure, 1, &doc.pages[0], Some(290)));
+        assert_eq!(structure.systems[1].staves, as_read.systems[1].staves);
+        assert_eq!(structure.systems[1].bars.len(), 2);
         // No staff there: it stays as drawn.
         let mut structure = as_read.clone();
         structure.systems[1].staves = vec![(365, 395)];
         let drawn = structure.clone();
-        assert!(!find_bars(&mut structure, 1, &doc.pages[0]));
+        assert!(!find_bars(&mut structure, 1, &doc.pages[0], None));
         assert_eq!(structure, drawn);
     }
 
@@ -900,5 +938,28 @@ pub(crate) mod tests {
         let bar = &second.structure.systems[0].bars[0];
         assert_eq!(bar.keys, [Some(2), Some(3)]);
         assert_eq!(bar.clefs, [Some(treble), Some(bass)]);
+    }
+
+    #[test]
+    fn lines_taken_out_stay_out_when_parts_are_joined_and_split() {
+        let mut first = sheet();
+        let mut second = sheet();
+        let lines = second.structure.systems.len();
+        let gone = second.structure.systems.remove(1);
+        second.structure.removed.push((0, gone.system));
+        second.set_structure(second.structure.clone());
+        let alone = second.session.parts[0].measures.len();
+        let before = first.session.parts[0].measures.len();
+        assert!(alone < before);
+
+        first.append(second);
+        assert_eq!(first.structure.removed, [(1, gone.system)]);
+        assert_eq!(first.session.parts[0].measures.len(), before + alone);
+
+        let second = first.split_off(1).unwrap();
+        assert!(first.structure.removed.is_empty());
+        assert_eq!(second.structure.removed, [(0, gone.system)]);
+        assert_eq!(second.structure.systems.len(), lines - 1);
+        assert_eq!(second.session.parts[0].measures.len(), alone);
     }
 }

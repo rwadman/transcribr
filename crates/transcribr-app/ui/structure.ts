@@ -77,11 +77,17 @@ export interface SystemBars {
   /// The part each staff belongs to; missing or empty: staff n is part n.
   /// Parts with no staff here rest.
   parts?: number[];
+  /// Where each staff was recognized (the system on its page and the staff
+  /// in it), or `null` for one drawn in, once staves have been put together
+  /// or taken apart. Missing or empty: they are those of `system`.
+  sources?: ([number, number] | null)[];
   bars: Bar[];
 }
 
 export interface Structure {
   systems: SystemBars[];
+  /// The systems recognized that were taken out: page and index there.
+  removed?: [number, number][];
 }
 
 /// The part of each staff of a line.
@@ -100,64 +106,224 @@ export function sameParts(s: Structure, line: number): number[] {
   return lines;
 }
 
+/// The time, and each staff's key and clef, in force in a bar.
+type Signs = { time: [number, number] | null; keys: (number | null)[]; clefs: (ClefName | null)[] };
+
+/// What is in force in every bar of each line, to state the changes again
+/// (`restate`) once the lines or their staves are others.
+function signsOf(s: Structure): Map<SystemBars, Signs[]> {
+  let time: Signs["time"] = null;
+  const keys: Signs["keys"] = [];
+  const clefs: Signs["clefs"] = [];
+  return new Map(
+    s.systems.map((l) => [
+      l,
+      l.bars.map((bar): Signs => {
+        time = bar.time ?? time;
+        bar.keys.forEach((k, p) => (keys[p] = k ?? keys[p] ?? null));
+        (bar.clefs ?? []).forEach((c, p) => (clefs[p] = c ?? clefs[p] ?? null));
+        const parts = partsOf(l);
+        return { time, keys: parts.map((p) => keys[p] ?? null), clefs: parts.map((p) => clefs[p] ?? null) };
+      }),
+    ]),
+  );
+}
+
+/// Numbers the parts anew, those left with no staff being gone, and states
+/// the keys and clefs where they change, so that each staff keeps those in
+/// `signs`. Times too if `times`; else only what the piece starts in.
+function restate(s: Structure, signs: Map<SystemBars, Signs[]>, times: boolean) {
+  const used = [...new Set(s.systems.flatMap(partsOf))].sort((a, b) => a - b);
+  for (const l of s.systems) l.parts = partsOf(l).map((p) => used.indexOf(p));
+
+  // The piece's first bar states what every part starts in.
+  const hasClefs = s.systems.some((l) => l.bars.some((b) => b.clefs?.length));
+  const keys: Signs["keys"] = used.map(() => null);
+  const clefs: Signs["clefs"] = used.map(() => null);
+  for (const l of s.systems) {
+    l.parts!.forEach((p, k) => {
+      for (const own of signs.get(l)!) {
+        keys[p] ??= own.keys[k];
+        clefs[p] ??= own.clefs[k];
+      }
+    });
+  }
+  let time: Signs["time"] = null;
+  let first = true;
+  for (const l of s.systems) {
+    l.bars.forEach((bar, j) => {
+      const own = signs.get(l)![j];
+      const now: Signs["time"] = times || first ? own.time : bar.time;
+      bar.time = now && (!time || timeName(now) !== timeName(time)) ? now : null;
+      time = bar.time ?? time;
+      bar.keys = first ? keys.map((k) => k ?? 0) : used.map(() => null);
+      const barClefs: Signs["clefs"] = first ? [...clefs] : used.map(() => null);
+      l.parts!.forEach((p, k) => {
+        if (own.keys[k] !== null && own.keys[k] !== (keys[p] ?? 0)) bar.keys[p] = keys[p] = own.keys[k];
+        if (own.clefs[k] !== null && own.clefs[k] !== clefs[p]) barClefs[p] = clefs[p] = own.clefs[k];
+      });
+      if (hasClefs) bar.clefs = barClefs;
+      first = false;
+    });
+  }
+}
+
 /// Makes staff `staff` of line `line`, and of the lines after it with the
 /// same parts, part `part`, or a part of its own (`"new"`), which goes next
-/// to the one it was: under it if that plays on a line before. The staves keep their keys and clefs, and parts left with
-/// no staff are gone. Returns whether anything changed.
+/// to the one it was: under it if that plays on a line before. The staves
+/// keep their keys and clefs. Returns whether anything changed.
 export function setPart(s: Structure, line: number, staff: number, part: number | "new"): boolean {
   const was = partsOf(s.systems[line])[staff];
   if (part !== "new" && partsOf(s.systems[line]).includes(part)) return false;
   const lines = sameParts(s, line);
-  const added = s.systems.slice(0, line).some((l) => partsOf(l).includes(was)) ? was + 1 : was;
-
-  // Each staff's key and clef in every bar, to state the changes again.
-  type Signs = { keys: (number | null)[]; clefs: (ClefName | null)[] };
-  const now: Signs = { keys: [], clefs: [] };
-  const inForceAt = s.systems.map((l) =>
-    l.bars.map((bar): Signs => {
-      bar.keys.forEach((k, p) => (now.keys[p] = k ?? now.keys[p] ?? null));
-      (bar.clefs ?? []).forEach((c, p) => (now.clefs[p] = c ?? now.clefs[p] ?? null));
-      const parts = partsOf(l);
-      return { keys: parts.map((p) => now.keys[p] ?? null), clefs: parts.map((p) => now.clefs[p] ?? null) };
-    }),
-  );
-
-  const placed = s.systems.map((l, i) =>
-    partsOf(l).map((p, k) => {
-      if (lines.includes(i) && k === staff) return part === "new" ? added : part;
-      return part === "new" && p >= added ? p + 1 : p;
-    }),
-  );
-  const used = [...new Set(placed.flat())].sort((a, b) => a - b);
-  s.systems.forEach((l, i) => (l.parts = placed[i].map((p) => used.indexOf(p))));
-
-  // The piece's first bar states what every part starts in.
-  const hasClefs = s.systems.some((l) => l.bars.some((b) => b.clefs?.length));
-  const keys: (number | null)[] = used.map(() => null);
-  const clefs: (ClefName | null)[] = used.map(() => null);
-  s.systems.forEach((l, i) =>
-    l.parts!.forEach((p, k) => {
-      for (const signs of inForceAt[i]) {
-        keys[p] ??= signs.keys[k];
-        clefs[p] ??= signs.clefs[k];
-      }
-    }),
-  );
-  let first = true;
-  s.systems.forEach((l, i) =>
-    l.bars.forEach((bar, j) => {
-      bar.keys = first ? keys.map((k) => k ?? 0) : used.map(() => null);
-      const barClefs: (ClefName | null)[] = first ? [...clefs] : used.map(() => null);
-      l.parts!.forEach((p, k) => {
-        const signs = inForceAt[i][j];
-        if (signs.keys[k] !== null && signs.keys[k] !== (keys[p] ?? 0)) bar.keys[p] = keys[p] = signs.keys[k];
-        if (signs.clefs[k] !== null && signs.clefs[k] !== clefs[p]) barClefs[p] = clefs[p] = signs.clefs[k];
-      });
-      if (hasClefs) bar.clefs = barClefs;
-      first = false;
-    }),
-  );
+  const before = s.systems.slice(0, line).some((l) => partsOf(l).includes(was));
+  const signs = signsOf(s);
+  for (const i of lines) {
+    const parts = [...partsOf(s.systems[i])];
+    // Halfway to the next one: they are numbered anew.
+    parts[staff] = part === "new" ? was + (before ? 0.5 : -0.5) : part;
+    s.systems[i].parts = parts;
+  }
+  restate(s, signs, true);
   return true;
+}
+
+/// Where each staff of a line was recognized.
+const sourcesOf = (l: SystemBars): ([number, number] | null)[] =>
+  l.sources?.length === l.staves.length
+    ? l.sources
+    : l.staves.map((_, k) => (l.added ? null : [l.system, k]));
+
+/// Gives a line these staves, by where they were recognized: if nowhere,
+/// it is one drawn in.
+function setSources(l: SystemBars, sources: ([number, number] | null)[]) {
+  const own = sources.filter((from) => from !== null);
+  l.added = own.length === 0;
+  l.sources = l.added ? [] : sources;
+  if (!l.added && !own.some(([system]) => system === l.system)) l.system = own[0][0];
+}
+
+/// Makes `change`, noting the recognized systems it leaves with no staff on
+/// any line as taken out: else they would be back when the notes are read.
+function noting(s: Structure, change: () => void) {
+  const placed = () =>
+    s.systems.flatMap((l) => sourcesOf(l).flatMap((from): [number, number][] => (from ? [[l.page, from[0]]] : [])));
+  const has = (all: [number, number][], [page, system]: [number, number]) =>
+    all.some(([p, i]) => p === page && i === system);
+  const before = placed();
+  change();
+  const now = placed();
+  const removed = s.removed ?? [];
+  for (const one of before) if (!has(now, one) && !has(removed, one)) removed.push(one);
+  if (removed.length) s.removed = removed;
+}
+
+/// Removes staff `staff` of a line that has others.
+export function dropStaff(s: Structure, line: number, staff: number) {
+  const l = s.systems[line];
+  const signs = signsOf(s);
+  const without = <T>(all: T[]) => all.filter((_, k) => k !== staff);
+  const [parts, sources] = [without(partsOf(l)), without(sourcesOf(l))];
+  noting(s, () => {
+    l.staves = without(l.staves);
+    l.parts = parts;
+    setSources(l, sources);
+  });
+  signs.set(l, signs.get(l)!.map((b) => ({ ...b, keys: without(b.keys), clefs: without(b.clefs) })));
+  restate(s, signs, true);
+}
+
+/// Whether lines `a` and `b` can be one: they are on the same page, neither
+/// beside the other.
+export function canGroup(s: Structure, a: number, b: number): boolean {
+  const [one, other] = [s.systems[a], s.systems[b]];
+  return !!one && !!other && one.page === other.page && !one.staves.some((x) => other.staves.some((y) => touch(x, y)));
+}
+
+const touch = (a: [number, number], b: [number, number]) => a[0] <= b[1] && a[1] >= b[0];
+
+/// Of two lines, the one whose bars are likelier right: recognized rather
+/// than drawn in, then with more bars.
+export function betterBars(s: Structure, a: number, b: number): number {
+  const [one, other] = [s.systems[a], s.systems[b]];
+  if (!one.added !== !other.added) return one.added ? b : a;
+  return other.bars.length > one.bars.length ? b : a;
+}
+
+/// Puts the staves of line `other` on line `base`, which keeps its bars.
+/// Staves that were the same part get different ones: those of a line with
+/// as many staves, else parts not on it, or new ones. Returns its index.
+export function group(s: Structure, base: number, other: number): number {
+  const [to, from] = [s.systems[base], s.systems[other]];
+  const signs = signsOf(s);
+  const staves = [to, from]
+    .flatMap((l) =>
+      l.staves.map((at, k) => ({ l, k, at, part: partsOf(l)[k], source: sourcesOf(l)[k] })),
+    )
+    .sort((a, b) => a.at[0] - b.at[0]);
+
+  let parts = staves.map((x) => x.part);
+  if (!parts.every((p, k) => k === 0 || p > parts[k - 1])) {
+    const like = s.systems.find((l) => l !== to && l !== from && l.staves.length === staves.length);
+    const taken = partsOf(to);
+    const count = partCount(s);
+    let last = -1;
+    parts = like
+      ? [...partsOf(like)]
+      : staves.map((x, k) => {
+          if (x.l === to) return (last = x.part);
+          const next = staves.slice(k).find((y) => y.l === to)?.part ?? count;
+          let free = Math.floor(last) + 1;
+          while (free < next && taken.includes(free)) free++;
+          // A new one goes between the two around it.
+          return (last = free < next ? free : (last + Math.floor(last) + 1) / 2);
+        });
+  }
+
+  const theirs = signs.get(from)!;
+  const together = to.bars.map((bar, j): Signs => {
+    const middle = (bar.x0 + bar.x1) / 2;
+    const at = Math.max(0, from.bars.filter((b) => b.x0 <= middle).length - 1);
+    const of = (l: SystemBars) => (l === to ? signs.get(to)![j] : theirs[at]);
+    return {
+      time: of(to).time,
+      keys: staves.map((x) => of(x.l)?.keys[x.k] ?? null),
+      clefs: staves.map((x) => of(x.l)?.clefs[x.k] ?? null),
+    };
+  });
+  noting(s, () => {
+    to.staves = staves.map((x) => x.at);
+    to.parts = parts;
+    setSources(to, staves.map((x) => x.source));
+    s.systems.splice(other, 1);
+  });
+  signs.set(to, together);
+  restate(s, signs, true);
+  return other < base ? base - 1 : base;
+}
+
+/// Makes the staves of a line from `staff` on a line of their own, after
+/// it, with the same bars. They get the parts of a line with as many
+/// staves, else those the line itself starts with.
+export function splitLine(s: Structure, line: number, staff: number) {
+  const upper = s.systems[line];
+  const signs = signsOf(s);
+  const lower: SystemBars = structuredClone(upper);
+  const [parts, sources, own] = [partsOf(upper), sourcesOf(upper), signs.get(upper)!];
+  const count = upper.staves.length - staff;
+  const like = s.systems.find((l) => l !== upper && l.staves.length === count);
+  const theirs = like ? partsOf(like) : count <= staff ? parts.slice(0, count) : parts.slice(staff);
+  const share = (l: SystemBars, from: number, to: number | undefined, as: number[]) => {
+    l.staves = l.staves.slice(from, to);
+    l.parts = [...as];
+    setSources(l, sources.slice(from, to));
+    signs.set(l, own.map((b) => ({ ...b, keys: b.keys.slice(from, to), clefs: b.clefs.slice(from, to) })));
+  };
+  share(upper, 0, staff, parts.slice(0, staff));
+  share(lower, staff, undefined, theirs);
+  for (const bar of lower.bars) bar.flags = [];
+  s.systems.splice(line + 1, 0, lower);
+  restate(s, signs, true);
 }
 
 /// A bar, by system and its place in it.
@@ -505,10 +671,9 @@ export function linePlaced(s: Structure, page: number, y: number) {
   return { ...longest, staves: near[0].staves.map(([a, b]): [number, number] => [a + by, b + by]), parts: near[0].parts };
 }
 
-/// Whether `staves` lie over a line that is there already.
+/// Whether any of `staves` lies over a staff that is there already.
 export function overlapping(s: Structure, page: number, staves: [number, number][]): boolean {
-  const [y0, y1] = [staves[0][0], staves[staves.length - 1][1]];
-  return s.systems.some((l) => l.page === page && l.bars.length > 0 && top(l) <= y1 && bottom(l) >= y0);
+  return s.systems.some((l) => l.page === page && l.staves.some((a) => staves.some((b) => touch(a, b))));
 }
 
 /// Draws in a line recognition missed: one bar over columns `x0..x1` of
@@ -560,23 +725,18 @@ export function addLine(
   return at;
 }
 
-/// Removes a line. If it was the first, the next one states the time, keys
-/// and clefs in force there.
+/// Removes a line. The others keep their keys and clefs, and if it was the
+/// first, the next one states the time in force there.
 export function dropLine(s: Structure, line: number) {
-  const next = s.systems[line + 1]?.bars[0];
-  if (line === 0 && next) {
-    const { time, keys, clefs } = inForce(s, [1, 0]);
-    next.time = time;
-    next.keys = next.keys.map((_, k) => keys[k] ?? null);
-    if (next.clefs) next.clefs = next.clefs.map((_, k) => clefs[k] ?? null);
-  }
-  s.systems.splice(line, 1);
+  const signs = signsOf(s);
+  noting(s, () => s.systems.splice(line, 1));
+  restate(s, signs, false);
 }
 
 const MAJOR = ["C♭", "G♭", "D♭", "A♭", "E♭", "B♭", "F", "C", "G", "D", "A", "E", "B", "F♯", "C♯"];
 
 /// "2♭", or "♮" for no sharps or flats.
-const keySign = (fifths: number) => (fifths === 0 ? "♮" : `${Math.abs(fifths)}${fifths < 0 ? "♭" : "♯"}`);
+export const keySign = (fifths: number) => (fifths === 0 ? "♮" : `${Math.abs(fifths)}${fifths < 0 ? "♭" : "♯"}`);
 
 const staffLines = [12, 16, 20, 24, 28].map((y) => `<path d="M3 ${y}H41"/>`).join("");
 const picture = (what: string) => `<svg viewBox="0 0 44 40" aria-hidden="true">${what}</svg>`;

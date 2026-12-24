@@ -19,7 +19,7 @@
       <div class="status" id="status"></div>
       <nav class="actions" id="review-actions" hidden>
         <button id="add-part" title="Add another part of the same piece, to make one score of them">+ Add part…</button>
-        <button id="add-line" title="Draw in a line of music that wasn't found (L)">+ Missed line</button>
+        <button id="add-line" title="Add a line of music that wasn't found, with all its staves (L)">+ Missed line</button>
         <button id="prev" title="Previous bar to check">← Previous</button>
         <button id="next" title="Next bar to check">Next →</button>
         <button id="to-export" class="primary" title="Go on to export the score">Notes look right →</button>
@@ -79,6 +79,7 @@
           <div class="panel-empty" id="panel-bars-empty" hidden>
             <h2>First, check the bars</h2>
             <p>The notes are read into these bars, so get them right first: how many there are, their barlines, and the time and key signatures (shown by a bar's number where they change). Orange bars are the ones transcribr isn't sure of. Click a bar to change it. Drag a barline sideways to move it, or the top or bottom of a line to change its height. If a whole line wasn't found, use <b>+ Missed line</b> and click where it is.</p>
+            <p>A line is everything played at the same time: in a score, all its staves together, with a bracket beside them. Click a staff to see both marked, and to add, remove or separate staves.</p>
             <div id="differences"></div>
             <ol class="lines" id="lines"></ol>
           </div>
@@ -112,8 +113,13 @@
                 <div class="segmented" id="ending"></div>
               </div>
               <div class="field" id="line-parts-field">
-                <span class="field-label">Parts on this line</span>
+                <span class="field-label">Staves on this line</span>
                 <div class="line-parts" id="line-parts"></div>
+                <div class="line-tools">
+                  <button id="add-staff" title="Add a staff of this line that wasn't found">+ Missed staff</button>
+                  <button id="group-above" title="The line above is played together with this one">Group with line above</button>
+                  <button id="group-below" title="The line below is played together with this one">Group with line below</button>
+                </div>
                 <span class="field-hint" id="line-parts-hint"></span>
               </div>
             </div>
@@ -121,7 +127,7 @@
               <button id="bar-split" title="Add a barline in this bar (B)">Add a barline <kbd>B</kbd></button>
               <button id="bar-join-prev" title="Remove the barline before this bar">Join with previous</button>
               <button id="bar-join-next" title="Remove the barline after this bar (J)">Join with next <kbd>J</kbd></button>
-              <button id="remove-line" title="Remove this line you drew in">Remove this line</button>
+              <button id="remove-line" title="Remove this line: it isn't music, or is there twice">Remove this line</button>
             </div>
             <p class="split-hint" id="bar-split-hint" hidden>Click in the bar where the barline goes. <kbd>Esc</kbd> cancels.</p>
           </div>
@@ -234,7 +240,7 @@
     </dialog>
     <div class="toast" id="toast" role="alert" hidden></div>
     <div class="draw-hint" id="pick-hint" hidden><span id="pick-text"></span> <kbd>Esc</kbd> <span id="pick-done"></span></div>
-    <div class="draw-hint" id="draw-hint" hidden>Click in the middle of the missed line, or drag a box from the top of its first staff to the bottom of its last. <kbd>Esc</kbd> cancels.</div>
+    <div class="draw-hint" id="draw-hint" hidden><span id="draw-what"></span> <kbd>Esc</kbd> cancels.</div>
     <div class="drop-hint" id="drop-hint" hidden>Drop to open</div>
   </body>
 </html>
