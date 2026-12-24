@@ -589,7 +589,7 @@ fn run_transcribr(
 }
 
 fn pct(num: usize, den: usize) -> Option<f64> {
-    (den > 0).then(|| 100.0 * num as f64 / den as f64)
+    (den > 0).then_some(100.0 * num as f64 / den as f64)
 }
 
 fn f1(matched: usize, truth: usize, pred: usize) -> Option<f64> {
