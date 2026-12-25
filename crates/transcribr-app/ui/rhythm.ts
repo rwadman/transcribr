@@ -209,18 +209,17 @@ export class Draft {
   selected = 0;
   /// The value of a note added at the end.
   next = { value: 2, dots: 0 };
+  /// What each voice of the measure before ties on into this one.
+  tiedFrom: Pitch[][] = [];
   private nextTuplet = 0;
 
   /// `reading` as notes; a measure rest becomes rests filling `length`.
   /// New notes with no neighbour get `pitch`; typed ones are in `key`.
-  /// `tiedFrom` is what each voice of the measure before ties on into
-  /// this one.
   constructor(
     reading: Reading,
     private length: Fraction,
     private pitch: Pitch,
     private key = 0,
-    private tiedFrom: Pitch[][] = [],
   ) {
     this.voices = reading.voices.map((voice) => {
       const ids = voice.tuplets.map((t) => this.addTuplet({ actual: t.actual, normal: t.normal }));
@@ -255,14 +254,20 @@ export class Draft {
     return this.selected === this.notes.length;
   }
 
+  /// Whether the voice's notes take up the whole bar.
+  get full(): boolean {
+    const total = this.notes.map((n) => this.duration(n)).reduce(plus, { num: 0, den: 1 });
+    return minus(this.length, total).num <= 0;
+  }
+
   /// The pitches of the voice's first note tied in from the measure
   /// before: as on the Rust side, a voice ties into the same voice, or
   /// the first if there are fewer here, on the same line and octave.
-  tiedIn(): Pitch[] {
-    const first = this.notes[0];
+  tiedIn(voice = this.voice): Pitch[] {
+    const first = this.voices[voice][0];
     if (!first || first.rest) return [];
     return this.tiedFrom
-      .filter((_, v) => (v < this.voices.length ? v : 0) === this.voice)
+      .filter((_, v) => (v < this.voices.length ? v : 0) === voice)
       .flat()
       .filter((p) => first.pitches.some((q) => sameLine(p, q)));
   }

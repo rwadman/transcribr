@@ -53,7 +53,7 @@ export const ACTIONS = {
 export type ActionId = keyof typeof ACTIONS;
 export const ACTION_IDS = Object.keys(ACTIONS) as ActionId[];
 
-const isMac = /^Mac/.test(navigator.platform);
+export const isMac = /^Mac/.test(navigator.platform);
 
 /// Those changed, by what they do.
 let own: Partial<Record<ActionId, string>> = {};

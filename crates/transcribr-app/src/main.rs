@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use doc::{Doc, Opened};
+use doc::{Doc, DraftBar, Drafted, EditedBar, Opened};
 use project::{PlayerView, Project, ProjectView};
 use serde::Serialize;
 use settings::{Appearance, SaveAs, Settings};
@@ -30,7 +30,7 @@ use tauri_plugin_dialog::{
 use transcribr_pipeline::compare::Disagreement;
 use transcribr_pipeline::mscz::{self, Template};
 use transcribr_pipeline::musescore;
-use transcribr_sanitize::{BarMarkings, ChoiceError, Marking, Reading, ReadingError, Structure};
+use transcribr_sanitize::{BarMarkings, ChoiceError, Marking, ReadingError, Structure};
 use work::Place;
 
 /// File types the app opens.
@@ -409,20 +409,26 @@ struct PlacedSnippet {
     hairpins: (bool, bool),
 }
 
-/// One measure as the score has it now, for drawing it over the scan.
-#[tauri::command]
-fn placed_musicxml(state: Here, part: usize, measure: usize) -> Result<PlacedSnippet, String> {
-    state.with_doc(|doc| {
-        let placed = transcribr_pipeline::placed_musicxml(&doc.session, part, measure)
-            .ok_or_else(|| "no such measure".to_string())?;
-        Ok(PlacedSnippet {
+impl From<transcribr_pipeline::PlacedSnippet> for PlacedSnippet {
+    fn from(placed: transcribr_pipeline::PlacedSnippet) -> PlacedSnippet {
+        PlacedSnippet {
             snippet: placed.snippet.into(),
             bars: placed.bars,
             clef: placed.clef,
             key: placed.key,
             time: placed.time,
             hairpins: placed.hairpins,
-        })
+        }
+    }
+}
+
+/// One measure as the score has it now, for drawing it over the scan.
+#[tauri::command]
+fn placed_musicxml(state: Here, part: usize, measure: usize) -> Result<PlacedSnippet, String> {
+    state.with_doc(|doc| {
+        let placed = transcribr_pipeline::placed_musicxml(&doc.session, part, measure)
+            .ok_or_else(|| "no such measure".to_string())?;
+        Ok(placed.into())
     })
 }
 
@@ -450,32 +456,47 @@ impl From<String> for EditError {
     }
 }
 
-/// A reading being written by hand, as notation, if it fits the measure.
+/// A bar being written by hand, as notation, or why it can't be.
+#[derive(Serialize)]
+struct DraftView {
+    snippet: Option<PlacedSnippet>,
+    /// With a snippet: it's too short, and drawn filled up with rests.
+    error: Option<EditError>,
+}
+
+/// Bars next to each other being written by hand.
 #[tauri::command]
-fn draft_musicxml(
-    state: Here,
-    part: usize,
-    measure: usize,
-    reading: Reading,
-) -> Result<Snippet, EditError> {
+fn draft_bars(state: Here, part: usize, bars: Vec<DraftBar>) -> Result<Vec<DraftView>, String> {
     state.with_doc(|doc| {
-        Ok(transcribr_pipeline::draft_musicxml(&doc.session, part, measure, &reading)?.into())
+        let view = |drafted: Drafted| match drafted.drawn {
+            Ok(snippet) => DraftView {
+                snippet: Some(snippet.into()),
+                error: drafted.short.map(EditError::Reading),
+            },
+            Err(e) => DraftView {
+                snippet: None,
+                error: Some(e.into()),
+            },
+        };
+        Ok(doc.draft(part, &bars).into_iter().map(view).collect())
     })
 }
 
 #[derive(Serialize)]
 struct Edited {
-    /// The reading's index in its measure.
-    reading: usize,
+    /// The index of each bar's reading in its measure.
+    readings: Vec<usize>,
     flagged: Vec<(usize, usize)>,
 }
 
-/// Takes a reading written by hand.
+/// Takes bars written by hand: all of them, or none.
 #[tauri::command]
-fn edit(state: Here, part: usize, measure: usize, reading: Reading) -> Result<Edited, EditError> {
+fn edit_bars(state: Here, part: usize, bars: Vec<EditedBar>) -> Result<Edited, EditError> {
     state.change_doc(|doc| {
-        let (reading, flagged) = doc.edit(part, measure, reading)?;
-        Ok(Edited { reading, flagged })
+        Ok(Edited {
+            readings: doc.edit(part, bars)?,
+            flagged: doc.session.flagged(),
+        })
     })
 }
 
@@ -1186,8 +1207,8 @@ fn main() {
             choose,
             reading_musicxml,
             placed_musicxml,
-            draft_musicxml,
-            edit,
+            draft_bars,
+            edit_bars,
             set_structure,
             find_bars,
             link,
