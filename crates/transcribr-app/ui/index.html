@@ -74,12 +74,14 @@
           </div>
           <div class="pages" id="pages"></div>
         </div>
+        <div class="panel-edge" id="panel-edge" role="separator" aria-orientation="vertical" aria-label="Width of the panel" tabindex="0" title="Drag to make the panel wider or narrower; double-click for the usual width"></div>
         <aside class="panel" id="panel">
           <div class="panel-empty" id="panel-empty">
             <h2>Now, check the notes</h2>
             <p id="notes-sure">transcribr was sure of these bars, but it can be wrong. Slide from <b>Scan</b> to <b>Rendered</b> over the page (or press <kbd data-key="blend">R</kbd>) to compare them.</p>
             <p id="notes-unsure">Orange bars are the ones transcribr isn't sure of.</p>
             <p>Click any bar to change it, or use <kbd>→</kbd> to go through them in order. When they match the page, go on with <b>Notes look right</b>.</p>
+            <p>To write several bars next to each other in one go, drag a box over them, or click the first and hold Shift and click the last.</p>
           </div>
           <div class="panel-empty" id="panel-bars-empty" hidden>
             <h2>First, check the bars</h2>
@@ -161,10 +163,10 @@
             </details>
             <div class="editor" id="editor" hidden>
               <div class="section-head">
-                <h3>Your bar</h3>
+                <h3 id="editor-title">Your bar</h3>
                 <div class="voice-tabs" id="voice-tabs"></div>
               </div>
-              <div class="chips" id="chips"></div>
+              <div class="draft-bars" id="chips"></div>
               <div class="tools" id="tools">
                 <div class="tool-row">
                   <span id="values"></span>
@@ -205,7 +207,7 @@
               </details>
               <div class="editor-actions">
                 <button id="edit-cancel">Cancel <kbd>Esc</kbd></button>
-                <button id="edit-use" class="primary">Use this bar <kbd>↵</kbd></button>
+                <button id="edit-use" class="primary"><span id="use-what">Use this bar</span> <kbd>↵</kbd></button>
               </div>
             </div>
           </div>

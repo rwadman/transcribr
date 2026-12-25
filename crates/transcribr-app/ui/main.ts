@@ -22,9 +22,10 @@ import {
   slurStart,
 } from "./markings.js";
 import { el } from "./dom.js";
-import { ActionId, actionOf, keyOf, labelKeys, shown } from "./keys.js";
+import { ActionId, actionOf, isMac, keyOf, labelKeys, shown } from "./keys.js";
 import { closeMenu, Menu, openMenu } from "./menu.js";
-import { PlacedBox, PlacedSnippet, renderSnippet, Snippet } from "./notation.js";
+import { joinLines, joinTies, PlacedBox, PlacedSnippet, renderPlaced, renderSnippet, Snippet } from "./notation.js";
+import { startPanel } from "./panel.js";
 import { alignStaves, drawPages, PlacedEnding, PlacedSystem, PlacedText } from "./rendering.js";
 import { face, hairpin, movable, slur, strip, chordFace } from "./strip.js";
 import {
@@ -175,8 +176,16 @@ interface Place {
 }
 
 interface Edited {
-  reading: number;
+  /// Of each bar, the index of its reading.
+  readings: number[];
   flagged: Key[];
+}
+
+/// A bar being written, drawn, or what's wrong with it. With both, it's
+/// short, and drawn filled up with rests.
+interface DraftView {
+  snippet: PlacedSnippet | null;
+  error: ReadingError | string | null;
 }
 
 interface OpenedFiles extends Opened {
@@ -195,6 +204,32 @@ interface Exported {
 }
 
 type Key = [part: number, measure: number];
+
+/// Bars being written that are on one line of the score, side by side.
+interface WrittenLine {
+  bars: WrittenBar[];
+  /// They are drawn on this, over the room each leaves for it.
+  svg: SVGSVGElement;
+}
+
+/// A bar in the editor.
+interface WrittenBar {
+  measure: number;
+  draft: Draft;
+  /// Its reading when the editor opened.
+  start: string;
+  /// The measure whose music it plays, until something is changed in it.
+  follows: number | null;
+  /// Where its notes are, and whether they add up.
+  row: HTMLElement;
+  chips: HTMLElement;
+  fit: HTMLElement;
+  /// How it looks: in `#draft-notation` by itself, else as a part of its
+  /// line.
+  music: Element | null;
+  /// What `music` was drawn from.
+  drawn: string;
+}
 
 // ---- Tauri, from the global it injects (`app.withGlobalTauri`) ----
 
@@ -253,7 +288,14 @@ let pageImages: HTMLImageElement[] = [];
 let barNumbers: number[][] = [];
 /// Rendered notation by "part/measure/reading", until a change.
 const notation = new Map<string, Promise<string>>();
-/// The rhythm being written for the current measure, if any.
+/// The bars being written: the current one, or a run of them next to each
+/// other, in order.
+let writingBars: WrittenBar[] = [];
+/// The panel is about a run of bars, or was when all but one were left out.
+let runShown = false;
+/// The lines they are on, as in the score.
+let writtenLines: WrittenLine[] = [];
+/// The one of them the keys and buttons go to, if any are being written.
 let draft: Draft | null = null;
 
 /// Checking the bars first, then the notes.
@@ -290,8 +332,6 @@ let blend = 0;
 /// Changes made to the open score, and how many of them are saved.
 let changes = 0;
 let savedChanges = 0;
-/// The rhythm being written, as it was when the editor opened.
-let draftStart = "";
 
 // ---- DOM helpers ----
 
@@ -336,7 +376,7 @@ function dropUndo() {
 // ---- Unsaved work ----
 
 /// A bar is being written, and differs from what the editor opened with.
-const writing = () => draft !== null && JSON.stringify(draft.reading()) !== draftStart;
+const writing = () => writingBars.some((b) => JSON.stringify(b.draft.reading()) !== b.start);
 
 /// Another piece is being opened: the one before it has been given up,
 /// unless that fails.
@@ -777,7 +817,11 @@ function renderOverlay() {
         height: `${((b.y1 - b.y0 + 1 + 2 * pad) / size.height) * 100}%`,
       });
       box.dataset.key = `${p}/${i}`;
-      box.addEventListener("click", () => pickBar([p, i]));
+      box.addEventListener("click", (e) => {
+        if (e.shiftKey && !picking && current) extendTo([p, i]);
+        // With ⌘ (elsewhere Ctrl), the press has done it already.
+        else if (picking || !(e.metaKey || e.ctrlKey)) pickBar([p, i]);
+      });
       pageElement(m.location.page).append(box);
     }),
   );
@@ -970,7 +1014,9 @@ function updateBoxes() {
   const related = group.size + lookalikesOfCurrent.length > 1;
   document.querySelectorAll<HTMLElement>(".box:not(.bar-box)").forEach((box) => {
     const [p, i] = box.dataset.key!.split("/").map(Number);
-    const isCurrent = same(current, [p, i]);
+    const several = writingBars.length > 1;
+    const inRun = several && current?.[0] === p && writingBars.some((b) => b.measure === i);
+    const isCurrent = several ? inRun : same(current, [p, i]);
     const here = !!current && current[0] === p;
     const linked = here && !isCurrent && group.has(i);
     const lookalike = here && lookalikesOfCurrent.includes(i);
@@ -978,6 +1024,7 @@ function updateBoxes() {
     box.classList.toggle("flagged", toCheck);
     box.classList.toggle("reviewed", done);
     box.classList.toggle("current", isCurrent);
+    box.classList.toggle("active", inRun && writingBars.some((b) => b.measure === i && b.draft === draft));
     box.classList.toggle("linked", linked);
     box.classList.toggle("lookalike", lookalike);
     box.querySelectorAll(".bar-number, .relation").forEach((n) => n.remove());
@@ -1219,6 +1266,7 @@ function renderReading([p, i]: Key, r: number): Promise<string> {
 
 function drawCrop(m: Measure) {
   const canvas = $<HTMLCanvasElement>("crop");
+  canvas.style.maxHeight = "";
   const ctx = canvas.getContext("2d")!;
   if (!m.location) {
     canvas.width = 400;
@@ -2699,6 +2747,124 @@ async function pickBar(key: Key) {
   onward();
 }
 
+// ---- Several bars at once ----
+
+/// The first and last of the bars selected.
+function runNow(): [number, number] {
+  if (writingBars.length) return [writingBars[0].measure, writingBars[writingBars.length - 1].measure];
+  return [current![1], current![1]];
+}
+
+/// Shift+click: the bars from the current one to this.
+function extendTo([p, i]: Key) {
+  if (!current) return;
+  if (p !== current[0]) toast("Only bars on the same staff can be written together.");
+  else openEditor(Math.min(i, current[1]), Math.max(i, current[1]));
+}
+
+/// ⌘+click (elsewhere Ctrl+click): takes in the bar next to those selected, or leaves out
+/// the first or last of them.
+function toggleBar([p, i]: Key) {
+  if (!current) {
+    select([p, i]);
+    return;
+  }
+  const [first, last] = runNow();
+  if (p !== current[0]) toast("Only bars on the same staff can be written together.");
+  else if (i === first - 1) openEditor(i, last);
+  else if (i === last + 1) openEditor(first, i);
+  else if (first === last && i === first) return;
+  else if (i === first) openEditor(first + 1, last);
+  else if (i === last) openEditor(first, last - 1);
+  else toast("Only bars next to each other can be written together.");
+}
+
+/// A press on the page in the notes step: with ⌘ (elsewhere Ctrl) it takes in
+/// a bar or leaves it out, and dragged, it selects the bars in a box.
+function pressPage(e: MouseEvent) {
+  const target = e.target as HTMLElement;
+  const pageEl = target.closest<HTMLElement>(".page");
+  if (step !== "notes" || picking || !pageEl || e.button !== 0 || target.closest("button")) return;
+  if (e.metaKey || e.ctrlKey) {
+    // On a Mac, Ctrl+click is a right click.
+    const takes = isMac ? e.metaKey : e.ctrlKey;
+    const key = target.closest<HTMLElement>(".box")?.dataset.key;
+    if (key && takes) toggleBar(key.split("/").map(Number) as Key);
+    return;
+  }
+  // By where on the page it started, which may scroll meanwhile.
+  const page = pageEl.getBoundingClientRect();
+  const from = { x: (e.clientX - page.left) / page.width, y: (e.clientY - page.top) / page.height };
+  let box: HTMLElement | null = null;
+  let run: [part: number, first: number, last: number] | null = null;
+  const move = (ev: MouseEvent) => {
+    if (!box) {
+      if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 5) return;
+      box = el("div", { className: "draw-box" });
+      pageEl.append(box);
+    }
+    const now = pageEl.getBoundingClientRect();
+    const start = { x: now.left + from.x * now.width, y: now.top + from.y * now.height };
+    const [x0, x1] = [Math.min(start.x, ev.clientX), Math.max(start.x, ev.clientX)];
+    const [y0, y1] = [Math.min(start.y, ev.clientY), Math.max(start.y, ev.clientY)];
+    Object.assign(box.style, {
+      left: `${((x0 - now.left) / now.width) * 100}%`,
+      width: `${((x1 - x0) / now.width) * 100}%`,
+      top: `${((y0 - now.top) / now.height) * 100}%`,
+      height: `${((y1 - y0) / now.height) * 100}%`,
+    });
+    run = barsIn(x0, y0, x1, y1);
+    showTouched(run);
+  };
+  const up = () => {
+    document.removeEventListener("mousemove", move);
+    document.removeEventListener("mouseup", up);
+    if (!box) return;
+    box.remove();
+    showTouched(null);
+    // The click that ends the drag isn't one on a bar.
+    const swallow = (ev: MouseEvent) => ev.stopPropagation();
+    document.addEventListener("click", swallow, { capture: true, once: true });
+    setTimeout(() => document.removeEventListener("click", swallow, { capture: true }));
+    if (!run) return;
+    const [p, first, last] = run;
+    if (first === last) {
+      select([p, first]);
+      return;
+    }
+    // Bars of the run being written keep what's written in them.
+    if (current?.[0] !== p) closeEditor();
+    current = [p, first];
+    openEditor(first, last);
+  };
+  document.addEventListener("mousemove", move);
+  document.addEventListener("mouseup", up);
+}
+
+/// The bars in a box on the screen, from the first to the last of them: of
+/// the part with the most in it. One the box barely touches isn't.
+function barsIn(x0: number, y0: number, x1: number, y1: number): [number, number, number] | null {
+  const parts = new Map<number, { area: number; bars: number[] }>();
+  for (const box of document.querySelectorAll<HTMLElement>(".box[data-key]")) {
+    const at = box.getBoundingClientRect();
+    const [w, h] = [Math.min(x1, at.right) - Math.max(x0, at.left), Math.min(y1, at.bottom) - Math.max(y0, at.top)];
+    if (w < Math.min(0.15 * at.width, 0.5 * (x1 - x0)) || h < Math.min(0.3 * at.height, 0.5 * (y1 - y0)) || w < 0 || h < 0) continue;
+    const [p, i] = box.dataset.key!.split("/").map(Number);
+    const part = parts.get(p) ?? { area: 0, bars: [] };
+    parts.set(p, { area: part.area + (w + 1) * (h + 1), bars: [...part.bars, i] });
+  }
+  const [most] = [...parts].sort(([, a], [, b]) => b.area - a.area);
+  return most ? [most[0], Math.min(...most[1].bars), Math.max(...most[1].bars)] : null;
+}
+
+/// Marks the bars letting go of the box would select.
+function showTouched(run: [number, number, number] | null) {
+  document.querySelectorAll<HTMLElement>(".box[data-key]").forEach((box) => {
+    const [p, i] = box.dataset.key!.split("/").map(Number);
+    box.classList.toggle("hovered", !!run && p === run[0] && i >= run[1] && i <= run[2]);
+  });
+}
+
 // ---- Chords, dynamics, slurs and text ----
 
 /// The current bar's, as last sent or received; a text being added has
@@ -3291,39 +3457,213 @@ async function saveMarkings(key: Key, redraw = true): Promise<boolean> {
 
 // ---- Writing the rhythm by hand ----
 
-function openEditor() {
-  if (!current) return;
-  const [p, i] = current;
-  const m = measureAt(current);
+/// What a measure's `reading` ties on into the next one, voice by voice.
+const tiesOut = (reading: Reading | undefined): Pitch[][] =>
+  (reading?.voices ?? []).map((v) => {
+    const last = v.events[v.events.length - 1];
+    return last?.kind === "notes" ? last.tied : [];
+  });
+
+/// `reading` as notes to change, in a measure of the part.
+function draftOf([p, i]: Key, reading: Reading): Draft {
+  const { measures } = doc!.session.parts[p];
   let clef: Clef | null = null;
   let key = 0;
-  for (const earlier of doc!.session.parts[p].measures.slice(0, i + 1)) {
+  for (const earlier of measures.slice(0, i + 1)) {
     clef = earlier.attributes.clef ?? clef;
     key = earlier.attributes.key ?? key;
   }
-  // What the measure before ties on into this one, voice by voice.
-  let tiedFrom: Pitch[][] = [];
-  if (i > 0) {
-    const before = doc!.session.parts[p].measures[sourceOf([p, i - 1])];
-    const reading = before.readings[before.chosen] ?? before.readings[0];
-    tiedFrom = (reading?.voices ?? []).map((v) => {
-      const last = v.events[v.events.length - 1];
-      return last?.kind === "notes" ? last.tied : [];
+  return new Draft(structuredClone(reading), measures[i].length, middleLine(clef), key);
+}
+
+const readingOf = ([p, i]: Key): Reading => {
+  const m = measureAt([p, sourceOf([p, i])]);
+  return m.readings[m.chosen] ?? m.readings[0];
+};
+
+/// "Bar 5", or "Bars 5–8" for a rest of several.
+function barName([p, i]: Key): string {
+  const [n, { count }] = [barNumbers[p][i], measureAt([p, i])];
+  return count > 1 ? `Bars ${n}–${n + count - 1}` : `Bar ${n}`;
+}
+
+/// Opens the editor on the current bar, or on those of its part from
+/// `first` to `last`. What has been written in any of them is kept.
+function openEditor(first = current?.[1], last = first) {
+  if (!current || first === undefined || last === undefined) return;
+  const p = current[0];
+  clearTimeout(peekTimer);
+  peekedFrom = null;
+  const before = new Map(writingBars.map((b) => [b.measure, b]));
+  const at = writingBars.find((b) => b.draft === draft)?.measure;
+  const several = last > first;
+  const measures = Array.from({ length: last - first + 1 }, (_, k) => first + k);
+  writingBars = measures.map((measure) => {
+    const key: Key = [p, measure];
+    const kept = before.get(measure);
+    const own = draftOf(key, readingOf(key));
+    const source = sourceOf(key);
+    const chips = el("div", { className: "voices" });
+    const fit = several ? el("span", { className: "fit" }) : $("fit");
+    const row = el("div", { className: "draft-bar" });
+    if (several) {
+      const m = measureAt(key);
+      const why = source !== measure
+        ? [`same as bar ${barNumbers[p][source]}`]
+        : m.reviewed ? ["checked"] : [...new Set([...m.flags, ...(m.readings[m.chosen]?.flags ?? [])])].map(reason);
+      const about = el("span", { className: "hint", title: why.join(" · ") }, why.join(" · "));
+      row.append(el("div", { className: "draft-head" }, el("b", {}, barName(key)), about, fit), scanOf(key), el("div", { className: "drawn" }));
+    }
+    row.append(chips);
+    const bar: WrittenBar = {
+      measure,
+      draft: kept?.draft ?? own,
+      start: kept?.start ?? JSON.stringify(own.reading()),
+      follows: kept ? kept.follows : source !== measure ? source : null,
+      row, chips, fit,
+      music: several ? null : $("draft-notation"),
+      drawn: "",
+    };
+    row.addEventListener("mousedown", (e) => {
+      if (bar.draft !== draft && !(e.target as HTMLElement).closest("button")) edit(() => writeIn(bar));
     });
+    return bar;
+  });
+  // The anchor a later Shift+click goes from stays, if it's among them.
+  if (current[1] < first || current[1] > last) current = [p, Math.max(first, Math.min(last, current[1]))];
+  draft = (writingBars.find((b) => b.measure === at) ?? writingBars[0]).draft;
+  $("draft-notation").replaceChildren();
+  $("draft-notation").classList.remove("stale");
+  writtenLines = several ? linesOfRun(p) : [];
+  $("chips").replaceChildren(
+    ...(several
+      ? writtenLines.map(({ bars, svg }) => el("div", { className: "draft-line" }, ...bars.map((b) => b.row), svg))
+      : [writingBars[0].row]),
+  );
+  $("panel").classList.toggle("several", several);
+  $("editor-title").textContent = several ? "Your bars" : "Your bar";
+  $("use-what").textContent = several ? "Use these bars" : "Use this bar";
+  // Down to one, or on from one: the rest of the panel is about them too.
+  runShown = several || (before.size > 0 && runShown);
+  if (runShown) {
+    lookalikesOfCurrent = [];
+    showRun(p, measures);
+    updateBoxes();
   }
-  draft = new Draft(structuredClone(m.readings[m.chosen]), m.length, middleLine(clef), key, tiedFrom);
-  draftStart = JSON.stringify(draft.reading());
   $("choose").hidden = true;
   $("measure-signatures").hidden = true;
   $("markings").hidden = true;
   $("same-bars").hidden = true;
   $("editor").hidden = false;
-  $("draft-notation").replaceChildren();
   renderEditor();
 }
 
+/// How high a staff is drawn in the editor of several bars, and the room
+/// over and under it, in staves.
+const RUN_STAFF = 28;
+const RUN_ROOM = 1.1;
+
+/// A bar as it is on the page, from barline to barline.
+function scanOf([p, i]: Key): HTMLCanvasElement {
+  const { measures } = doc!.session.parts[p];
+  const canvas = el("canvas", { className: "scan" });
+  const at = measures[i].location;
+  if (!at) return canvas;
+  const { x0, y0, x1, y1 } = placeOfMeasure(measures, i);
+  const room = RUN_ROOM * (y1 - y0);
+  Object.assign(canvas, { width: x1 - x0 + 1, height: y1 - y0 + 2 * room });
+  const ctx = canvas.getContext("2d")!;
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(pageImages[at.page], -x0, room - y0);
+  return canvas;
+}
+
+/// The bars being written, by the line of the score they are on.
+function linesOfRun(p: number): WrittenLine[] {
+  const lines: WrittenLine[] = [];
+  const { measures } = doc!.session.parts[p];
+  writingBars.forEach((bar, k) => {
+    if (k === 0 || measures[bar.measure].new_system) {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.classList.add("rendering");
+      svg.setAttribute("aria-hidden", "true");
+      lines.push({ bars: [], svg });
+    }
+    lines[lines.length - 1].bars.push(bar);
+  });
+  return lines;
+}
+
+/// Gives the bars of each line the widths they have in the score, or more
+/// if their notes need it.
+function spreadRun(p: number) {
+  const { measures } = doc!.session.parts[p];
+  for (const { bars } of writtenLines) {
+    const places = bars.map((b) => (measures[b.measure].location ? placeOfMeasure(measures, b.measure) : null));
+    const found = places.flatMap((b) => b ?? []);
+    const scale = found.length ? RUN_STAFF / Math.max(1, found[0].y1 - found[0].y0) : 0;
+    bars.forEach((bar, k) => {
+      const b = places[k];
+      bar.row.style.flexBasis = `${b ? Math.floor(scale * (b.x1 - b.x0 + 1)) : 200}px`;
+    });
+  }
+}
+
+/// Draws the bars being written on their lines, those that changed or have
+/// another place now, and joins what goes over the barlines. Stops once
+/// `late` says so.
+async function drawRun(snippets: Map<WrittenBar, PlacedSnippet>, late: () => boolean) {
+  for (const { bars, svg } of writtenLines) {
+    const [first] = bars;
+    const y0 = RUN_ROOM * RUN_STAFF;
+    svg.style.top = `${first.row.querySelector<HTMLElement>(".drawn")!.offsetTop}px`;
+    svg.style.width = `${bars.reduce((sum, b) => sum + b.row.offsetWidth, 0)}px`;
+    for (const bar of bars) {
+      const snippet = snippets.get(bar);
+      if (!snippet) continue;
+      const x0 = bar.row.offsetLeft;
+      const box: PlacedBox = { x0, y0, x1: x0 + bar.row.offsetWidth - 1, y1: y0 + RUN_STAFF, head: null };
+      const from = JSON.stringify([snippet, box]);
+      if (from === bar.drawn) continue;
+      const music = document.createElementNS("http://www.w3.org/2000/svg", "g");
+      music.append(...(await renderPlaced(snippet, box)));
+      if (late()) return;
+      bar.music?.remove();
+      svg.append(music);
+      Object.assign(bar, { music, drawn: from });
+    }
+    const drawings = bars.map((b) => b.music ?? undefined);
+    drawings.forEach((music, k) => joinTies(music, drawings[k + 1]));
+    joinTies(undefined, drawings[0]);
+    joinLines(drawings);
+  }
+}
+
+/// The bars being written, in the head of the panel.
+function showRun(p: number, measures: number[]) {
+  const all = measures.map((i) => measureAt([p, i]));
+  const last = all[all.length - 1];
+  const [from, to] = [barNumbers[p][measures[0]], barNumbers[p][measures[measures.length - 1]] + Math.max(1, last.count) - 1];
+  $("panel-empty").hidden = true;
+  $("panel-measure").hidden = false;
+  $("measure-title").textContent = from === to ? `Bar ${from}` : `Bars ${from}–${to}`;
+  const pages = [...new Set(all.flatMap((m) => (m.location ? [m.location.page + 1] : [])))];
+  const { parts } = doc!.session;
+  $("measure-where").textContent = [
+    parts.length > 1 ? parts[p].name : "",
+    pages.length ? `page${pages.length > 1 ? "s" : ""} ${pages.join(", ")}` : "",
+  ].filter(Boolean).join(" · ");
+  $("reasons").replaceChildren();
+  drawCrop(all[0]);
+}
+
+/// Leaves the editor, without what was written.
 function closeEditor() {
   draft = null;
+  writingBars = [];
+  writtenLines = [];
+  $("panel").classList.remove("several");
   $("choose").hidden = false;
   $("measure-signatures").hidden = false;
   $("markings").hidden = false;
@@ -3332,8 +3672,119 @@ function closeEditor() {
   tellUnsaved();
 }
 
+/// Closes it; after several bars, back to the one it was opened from.
+function cancelEditor() {
+  closeEditor();
+  if (current && runShown) select(current);
+}
+
+/// Has the keys and buttons go to `bar`, at its start or (`atEnd`) after
+/// its last note, in the same voice if it has it.
+function writeIn(bar: WrittenBar, atEnd = false) {
+  const voice = draft?.voice ?? 0;
+  draft = bar.draft;
+  draft.setVoice(voice < draft.voices.length ? voice : 0);
+  if (atEnd) draft.select(draft.notes.length);
+}
+
+/// ← and →, on into the next bar with this voice.
+function moveNote(by: 1 | -1) {
+  const d = draft!;
+  const at = writingBars.findIndex((b) => b.draft === d);
+  const others = by > 0 ? writingBars.slice(at + 1) : writingBars.slice(0, at).reverse();
+  const beside = others.find((b) => d.voice < b.draft.voices.length);
+  if (beside && (by < 0 ? d.selected === 0 : d.atEnd)) writeIn(beside, by < 0);
+  else d.select(d.selected + by);
+}
+
+/// Writes a pitch; after the last note of a full bar, in the next one.
+function writePitch(name: string) {
+  const next = writingBars[writingBars.findIndex((b) => b.draft === draft) + 1];
+  if (next && draft!.voice < next.draft.voices.length && draft!.atEnd && draft!.full) writeIn(next);
+  draft!.write(name);
+}
+
+/// Brings the bars that depend on others up to date with them: those that
+/// play the same as one being written, and ties over the barlines.
+function followOthers() {
+  const p = current![0];
+  for (const bar of writingBars) {
+    const source = writingBars.find((b) => b.measure === bar.follows);
+    if (!source) continue;
+    const reading = source.draft.reading();
+    if (JSON.stringify(reading) !== JSON.stringify(bar.draft.reading())) {
+      const active = bar.draft === draft;
+      bar.draft = draftOf([p, bar.measure], reading);
+      if (active) draft = bar.draft;
+    }
+  }
+  writingBars.forEach(({ measure, draft: d }, k) => {
+    d.tiedFrom = measure === 0 ? [] : tiesOut(k ? writingBars[k - 1].draft.reading() : readingOf([p, measure - 1]));
+  });
+}
+
+/// The notes of a bar being written: of the voice chosen, or with several
+/// bars, of all its voices, under each other.
+function renderChips(bar: WrittenBar) {
+  const { voices, voice } = bar.draft;
+  const shown = writingBars.length > 1 ? voices.map((_, v) => v) : [voice];
+  bar.chips.replaceChildren(...shown.map((v) => voiceChips(bar, v)));
+}
+
+function voiceChips(bar: WrittenBar, voice: number): HTMLElement {
+  const { draft: d } = bar;
+  const notes = d.voices[voice];
+  const active = d === draft && d.voice === voice;
+  const chips = el("div", { className: "chips" });
+  const at = (i: number) =>
+    edit(() => {
+      if (bar.draft !== draft) writeIn(bar);
+      if (draft!.voice !== voice) draft!.setVoice(voice);
+      draft!.select(i);
+    });
+  // Notes in a tuplet are grouped under its number.
+  let group: HTMLElement | null = null;
+  notes.forEach((n, i) => {
+    const chip = el("button", {
+      className: `chip${active && i === d.selected ? " selected" : ""}${n.rest ? " rest" : ""}`,
+      title: `${n.dots ? ["", "dotted ", "double-dotted "][n.dots] : ""}${VALUES[n.value]}${n.rest ? " rest" : ""}${n.marks.map((m) => `, ${markName(m).toLowerCase()}`).join("")}`,
+    });
+    chip.innerHTML =
+      (i === 0 && d.tiedIn(voice).length ? `<span class="tie in" title="Tied from the bar before">‿</span>` : "") +
+      glyph(n.rest, n.value, n.dots) +
+      (n.tied.length ? `<span class="tie">‿</span>` : "");
+    if (!n.rest && !n.slash) chip.append(el("span", { className: "pitch" }, n.pitches.map(pitchName).join(" ")));
+    if (n.marks.length) {
+      const marks = el("span", { className: "note-marks" });
+      marks.innerHTML = n.marks.map((m) => markIcon(m, 13)).join("");
+      chip.append(marks);
+    }
+    chip.addEventListener("click", () => at(i));
+    if (n.tuplet === null) {
+      group = null;
+      chips.append(chip);
+      return;
+    }
+    if (!group || notes[i - 1]?.tuplet !== n.tuplet) {
+      group = el("span", { className: "tuplet" });
+      group.dataset.actual = String(d.ratio(n).actual);
+      chips.append(group);
+    }
+    group.append(chip);
+  });
+  // The end of the voice, where typing adds notes.
+  const end = el("button", {
+    className: `chip end${active && d.atEnd ? " selected" : ""}`,
+    title: "After the last note: type A–G to add a note, 0 a rest",
+  }, "+");
+  end.addEventListener("click", () => at(notes.length));
+  chips.append(end);
+  return chips;
+}
+
 /// Shows the draft, then asks the Rust side whether it fits and draws it.
 function renderEditor() {
+  followOthers();
   tellUnsaved();
   const d = draft!;
   const add = el("button", { className: "voice-add", title: "Add a voice of rests to write in" }, "+ Voice");
@@ -3352,45 +3803,18 @@ function renderEditor() {
     remove,
   );
 
-  // Notes in a tuplet are grouped under its number.
-  const chips = $("chips");
-  chips.replaceChildren();
-  let group: HTMLElement | null = null;
-  d.notes.forEach((n, i) => {
-    const chip = el("button", {
-      className: `chip${i === d.selected ? " selected" : ""}${n.rest ? " rest" : ""}`,
-      title: `${n.dots ? ["", "dotted ", "double-dotted "][n.dots] : ""}${VALUES[n.value]}${n.rest ? " rest" : ""}${n.marks.map((m) => `, ${markName(m).toLowerCase()}`).join("")}`,
-    });
-    chip.innerHTML =
-      (i === 0 && d.tiedIn().length ? `<span class="tie in" title="Tied from the bar before">‿</span>` : "") +
-      glyph(n.rest, n.value, n.dots) +
-      (n.tied.length ? `<span class="tie">‿</span>` : "");
-    if (!n.rest && !n.slash) chip.append(el("span", { className: "pitch" }, n.pitches.map(pitchName).join(" ")));
-    if (n.marks.length) {
-      const marks = el("span", { className: "note-marks" });
-      marks.innerHTML = n.marks.map((m) => markIcon(m, 13)).join("");
-      chip.append(marks);
-    }
-    chip.addEventListener("click", () => edit(() => d.select(i)));
-    if (n.tuplet === null) {
-      group = null;
-      chips.append(chip);
-      return;
-    }
-    if (!group || d.notes[i - 1]?.tuplet !== n.tuplet) {
-      group = el("span", { className: "tuplet" });
-      group.dataset.actual = String(d.ratio(n).actual);
-      chips.append(group);
-    }
-    group.append(chip);
-  });
-  // The end of the voice, where typing adds notes.
-  const end = el("button", {
-    className: `chip end${d.atEnd ? " selected" : ""}`,
-    title: "After the last note: type A–G to add a note, 0 a rest",
-  }, "+");
-  end.addEventListener("click", () => edit(() => d.select(d.notes.length)));
-  chips.append(end);
+  for (const bar of writingBars) {
+    renderChips(bar);
+    bar.row.classList.toggle("on", bar.draft === d);
+  }
+  if (writingBars.length > 1) {
+    spreadRun(current![0]);
+    const { row } = writingBars.find((b) => b.draft === d)!;
+    (row.querySelector(".chip.selected") ?? row).scrollIntoView({ block: "nearest", inline: "nearest" });
+    document.querySelectorAll<HTMLElement>(".box.current").forEach((box) =>
+      box.classList.toggle("active", writingBars.some((b) => b.draft === d && box.dataset.key === `${current![0]}/${b.measure}`)),
+    );
+  }
 
   const note = d.note;
   const value = note ?? d.next;
@@ -3422,38 +3846,60 @@ function renderEditor() {
 }
 
 let drawn = 0;
-/// Whether the draft adds up, and its notation: if it's short, with the
-/// rests that using it will fill it up with. Answers to earlier drafts
+/// Whether the drafts add up, and their notation: of one that's short, with
+/// the rests that using it will fill it up with. Answers to earlier drafts
 /// that arrive late are dropped.
 async function checkDraft() {
   const ticket = ++drawn;
-  const [part, measure] = current!;
-  const fit = $("fit");
-  const music = $("draft-notation");
+  const rows = [...writingBars];
+  const several = rows.length > 1;
   const use = $<HTMLButtonElement>("edit-use");
-  const [reading, padded, voices] = [draft!.reading(), draft!.padded(), draft!.voices.length];
-  const ask = (r: Reading) => invoke<Snippet>("draft_musicxml", { part, measure, reading: r });
+  const problems: string[] = [];
+  const say = (bar: WrittenBar, what: string, ok: boolean) => {
+    if (!ok) problems.push(`${barName([part, bar.measure])}: ${what.charAt(0).toLowerCase()}${what.slice(1)}`);
+    // There is little room over one of several, and more under them.
+    bar.fit.textContent = !several ? what : ok ? "✓" : "!";
+    bar.fit.title = several ? what : "";
+    bar.fit.className = `fit ${ok ? "ok" : "off"}`;
+  };
+  const part = current![0];
+  const bars = rows.map(({ measure, draft: d }) => ({ measure, reading: d.reading(), padded: d.padded() }));
+  let usable = true;
   try {
-    let short: ReadingError | null = null;
-    const snippet = await ask(reading).catch((e) => {
-      if (e?.kind !== "short" || !padded) throw e;
-      short = e as ReadingError;
-      return ask(padded);
-    });
-    const svg = await renderSnippet(snippet);
+    const views = await invoke<DraftView[]>("draft_bars", { part, bars });
     if (ticket !== drawn) return;
-    fit.textContent = short ? `${describe(short, voices)}: rests will fill it` : "Adds up ✓";
-    fit.className = `fit ${short ? "off" : "ok"}`;
-    music.innerHTML = svg;
-    music.classList.remove("stale");
-    use.disabled = false;
+    for (const [k, { snippet, error }] of views.entries()) {
+      const bar = rows[k];
+      const wrong = error && (typeof error === "string" ? error : describe(error, bar.draft.voices.length));
+      if (!snippet) {
+        say(bar, wrong ?? "", false);
+        bar.music?.classList.add("stale");
+        usable = false;
+        continue;
+      }
+      if (!several) {
+        const svg = await renderSnippet(snippet);
+        if (ticket !== drawn) return;
+        bar.music!.innerHTML = svg;
+      }
+      say(bar, wrong ? `${wrong}: rests will fill it` : "Adds up ✓", !wrong);
+      bar.music?.classList.remove("stale");
+    }
+    if (several) {
+      const snippets = views.flatMap(({ snippet }, k): [WrittenBar, PlacedSnippet][] => (snippet ? [[rows[k], snippet]] : []));
+      await drawRun(new Map(snippets), () => ticket !== drawn);
+      if (ticket !== drawn) return;
+    }
   } catch (e) {
     if (ticket !== drawn) return;
-    fit.textContent = typeof e === "string" ? e : describe(e as ReadingError, voices);
-    fit.className = "fit off";
-    music.classList.add("stale");
-    use.disabled = true;
+    usable = false;
+    problems.push(String(e));
+    if (!several) say(rows[0], String(e), false);
   }
+  use.disabled = !usable;
+  if (!several) return;
+  $("fit").textContent = problems.join(" · ") || "All bars add up ✓";
+  $("fit").className = `fit ${problems.length ? "off" : "ok"}`;
 }
 
 /// Makes a change to the draft and shows it.
@@ -3461,30 +3907,47 @@ function edit(change: () => void) {
   if (!draft) return;
   // Keys go to the editor, not to the button last clicked.
   (document.activeElement as HTMLElement | null)?.blur();
+  const followers = writingBars.filter((b) => b.follows !== null);
+  const before = followers.map((b) => JSON.stringify(b.draft.reading()));
   change();
+  // Written in, it no longer plays the same as another.
+  followers.forEach((b, k) => {
+    if (JSON.stringify(b.draft.reading()) !== before[k]) b.follows = null;
+  });
   renderEditor();
 }
 
 async function useDraft() {
   if (!draft || !current) return;
-  const key = current;
-  const [part, measure] = key;
-  // A bar that isn't full is filled up with rests.
-  const reading = draft.padded() ?? draft.reading();
+  const part = current[0];
+  const used = writingBars.map(({ measure, start, follows, draft: d }) => {
+    // A bar that isn't full is filled up with rests. One nothing was
+    // changed in is right as it is, and so is one that follows another.
+    const reading = d.padded() ?? d.reading();
+    const changed = follows === null && JSON.stringify(reading) !== start;
+    return { measure, reading: changed ? reading : null };
+  });
   let edited: Edited;
   try {
-    edited = await invoke<Edited>("edit", { part, measure, reading });
+    edited = await invoke<Edited>("edit_bars", { part, bars: used });
   } catch (e) {
-    toast(`Couldn't use that bar: ${typeof e === "string" ? e : describe(e as ReadingError, draft.voices.length)}`);
+    const what = used.length > 1 ? "those bars" : "that bar";
+    toast(`Couldn't use ${what}: ${typeof e === "string" ? e : describe(e as ReadingError, 1)}`);
     return;
   }
-  const m = measureAt(key);
-  m.readings[edited.reading] = { ...reading, cost: 0, flags: [], by_hand: true };
-  m.chosen = edited.reading;
-  m.reviewed = true;
+  used.forEach(({ measure, reading }, k) => {
+    const m = measureAt([part, measure]);
+    if (reading) {
+      m.readings[edited.readings[k]] = { ...reading, cost: 0, flags: [], by_hand: true };
+      m.same_as = null;
+    }
+    m.chosen = edited.readings[k];
+    m.reviewed = true;
+  });
   flagged = edited.flagged;
-  markChanged();
+  current = [part, used[used.length - 1].measure];
   closeEditor();
+  markChanged();
   onward();
 }
 
@@ -3534,17 +3997,17 @@ function editorKey(e: KeyboardEvent): boolean {
   if (value >= 0) edit(() => d.setValue(value));
   else if (/^[a-g]$/i.test(e.key)) {
     const step = e.key.toUpperCase();
-    edit(() => (e.shiftKey ? d.addToChord(step) : d.write(step)));
+    edit(() => (e.shiftKey ? d.addToChord(step) : writePitch(step)));
   } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
     edit(() => d.transpose(e.key === "ArrowUp" ? 1 : -1));
   }
   else if (e.key === "0") edit(() => d.toggleRest());
   else if (e.key === "+" || e.key === "=") edit(() => d.toggleTie());
   else if (e.key === "Backspace" || e.key === "Delete") edit(() => d.remove());
-  else if (e.key === "ArrowLeft") edit(() => d.select(d.selected - 1));
-  else if (e.key === "ArrowRight") edit(() => d.select(d.selected + 1));
+  else if (e.key === "ArrowLeft") edit(() => moveNote(-1));
+  else if (e.key === "ArrowRight") edit(() => moveNote(1));
   else if (e.key === "Enter") useDraft();
-  else if (e.key === "Escape") closeEditor();
+  else if (e.key === "Escape") cancelEditor();
   else return false;
   return true;
 }
@@ -3687,7 +4150,7 @@ async function saveWork(): Promise<boolean> {
     if (path) {
       savedChanges = saving;
       tellUnsaved();
-      const unfinished = draft ? " The bar you're writing is saved once you use it." : "";
+      const unfinished = !draft ? "" : writingBars.length > 1 ? " The bars you're writing are saved once you use them." : " The bar you're writing is saved once you use it.";
       toast(`Saved ${baseName(path)}. Open it to go on from here.${unfinished}`, "done");
     }
     return path !== null;
@@ -3762,6 +4225,13 @@ $("add-staff").addEventListener("click", () => {
 });
 $("pages").addEventListener("mousemove", moveGhost);
 $("pages").addEventListener("mousedown", drawLine);
+$("pages").addEventListener("mousedown", pressPage);
+/// The page and the panel have other widths now.
+const resized = () => {
+  if (writingBars.length > 1) renderEditor();
+};
+window.addEventListener("resize", resized);
+startPanel(resized);
 $("bar-join-prev").addEventListener("click", () => {
   if (currentBar && currentBar[1] > 0) joinBars([currentBar[0], currentBar[1] - 1]);
 });
@@ -3772,8 +4242,8 @@ $("blend-rendered").addEventListener("click", () => setBlend(1));
 $("save").addEventListener("click", save);
 $("save-work").addEventListener("click", saveWork);
 $("musescore").addEventListener("click", openInMuseScore);
-$("edit-rhythm").addEventListener("click", openEditor);
-$("edit-cancel").addEventListener("click", closeEditor);
+$("edit-rhythm").addEventListener("click", () => openEditor());
+$("edit-cancel").addEventListener("click", cancelEditor);
 $("edit-use").addEventListener("click", useDraft);
 $("values").replaceChildren(
   ...VALUES.slice(0, 6).map((name, value) => {

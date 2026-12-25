@@ -9,13 +9,37 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use transcribr_pipeline::compare::Outline;
-use transcribr_pipeline::{Instrument, RecognizedPage};
+use transcribr_pipeline::{Instrument, PlacedSnippet, RecognizedPage};
 use transcribr_sanitize::{
-    Bar, BarMarkings, Bounds, ChoiceError, Marking, RawPage, Reading, Reread, RereadLine, Session,
-    SessionMeasure, Structure,
+    Bar, BarMarkings, Bounds, ChoiceError, Marking, RawPage, Reading, ReadingError, Reread,
+    RereadLine, Session, SessionMeasure, Structure,
 };
 
 use crate::work::{Place, Step};
+
+/// A bar being written by hand.
+#[derive(Deserialize)]
+pub struct DraftBar {
+    measure: usize,
+    reading: Reading,
+    /// It filled up with rests, for when it's too short.
+    padded: Option<Reading>,
+}
+
+/// How a [`DraftBar`] looks.
+pub struct Drafted {
+    pub drawn: Result<PlacedSnippet, ChoiceError>,
+    /// It's too short: what is drawn is filled up.
+    pub short: Option<ReadingError>,
+}
+
+/// A bar someone is done writing.
+#[derive(Deserialize)]
+pub struct EditedBar {
+    measure: usize,
+    /// `None`: nothing was changed in it.
+    reading: Option<Reading>,
+}
 
 pub struct Doc {
     /// Which document this is while the app runs. Another one when its
@@ -439,16 +463,78 @@ impl Doc {
         self.refresh();
     }
 
-    /// Takes a reading written by hand; returns its index and the
-    /// measures still flagged.
-    pub fn edit(
-        &mut self,
-        part: usize,
-        measure: usize,
-        reading: Reading,
-    ) -> Result<(usize, Vec<(usize, usize)>), ChoiceError> {
-        let index = transcribr_pipeline::edit(&mut self.session, part, measure, reading)?;
-        Ok((index, self.session.flagged()))
+    /// The bars of `part` being written by hand as notation, each as it
+    /// will be with the others as written: a tie from one shows in the
+    /// next.
+    pub fn draft(&self, part: usize, bars: &[DraftBar]) -> Vec<Drafted> {
+        let mut with_all = self.session.clone();
+        let taken: Vec<(&Reading, Option<ReadingError>)> = bars
+            .iter()
+            .map(|bar| {
+                let measure = self
+                    .session
+                    .parts
+                    .get(part)
+                    .and_then(|p| p.measures.get(bar.measure));
+                match (measure.map(|m| m.check(&bar.reading)), &bar.padded) {
+                    (Some(Err(short @ ReadingError::Short { .. })), Some(padded)) => {
+                        (padded, Some(short))
+                    }
+                    _ => (&bar.reading, None),
+                }
+            })
+            .collect();
+        for (bar, (reading, _)) in bars.iter().zip(&taken) {
+            // One that doesn't fit is left as it was, and refused below.
+            if with_all.edit(part, bar.measure, (*reading).clone()).is_ok() {
+                let _ = with_all.unlink(part, bar.measure);
+            }
+        }
+        bars.iter()
+            .zip(taken)
+            .map(|(&DraftBar { measure, .. }, (reading, short))| Drafted {
+                drawn: transcribr_pipeline::draft_musicxml(&with_all, part, measure, reading)
+                    .and_then(|snippet| {
+                        let placed = transcribr_pipeline::placed_musicxml(&with_all, part, measure)
+                            .ok_or(ChoiceError::NoMeasure { part, measure })?;
+                        Ok(PlacedSnippet { snippet, ..placed })
+                    }),
+                short,
+            })
+            .collect()
+    }
+
+    /// Takes the bars of `part` written by hand, all or (if one can't be
+    /// taken) none, and marks them reviewed. One without a reading was right
+    /// as it is; one with a reading plays that from now on, whatever it was
+    /// the same as. Returns the index of each bar's reading.
+    pub fn edit(&mut self, part: usize, bars: Vec<EditedBar>) -> Result<Vec<usize>, ChoiceError> {
+        let mut session = self.session.clone();
+        let mut readings = Vec::with_capacity(bars.len());
+        for EditedBar { measure, reading } in bars {
+            let m = session
+                .parts
+                .get(part)
+                .ok_or(ChoiceError::NoPart(part))?
+                .measures
+                .get(measure)
+                .ok_or(ChoiceError::NoMeasure { part, measure })?;
+            let (chosen, linked) = (m.chosen, m.same_as.is_some());
+            readings.push(match reading {
+                None => {
+                    session.choose(part, measure, chosen)?;
+                    chosen
+                }
+                Some(reading) => {
+                    if linked {
+                        session.unlink(part, measure)?;
+                    }
+                    transcribr_pipeline::edit(&mut session, part, measure, reading)?
+                }
+            });
+        }
+        self.session = session;
+        Ok(readings)
     }
 
     /// Replaces a measure's dynamics, hairpins and text; returns them as
@@ -637,6 +723,66 @@ pub(crate) mod tests {
         assert!(xml.contains("<mf/>") && xml.contains(r#"type="crescendo""#));
         assert!(xml.contains("minor-seventh"));
         assert!(doc.set_markings(0, 7, &markings).is_err());
+    }
+
+    #[test]
+    fn bars_next_to_each_other_are_written_together() {
+        let measure = || RawMeasure::default();
+        let page = RawPage {
+            systems: vec![RawSystem {
+                staves: vec![RawStaff {
+                    measures: vec![measure(), measure(), measure()],
+                }],
+                parts: Vec::new(),
+            }],
+            heading: Heading::default(),
+        };
+        let mut doc = Doc::new(vec![PathBuf::from("/x/a.pdf")], &[blank_page()]);
+        doc.session = Session::from_pages(&[page]);
+        doc.session.link(0, 1, 0).unwrap();
+
+        // As the window sends them: a note held into the next bar, which is
+        // a beat short.
+        let note = |den: u32, tied: &str| {
+            format!(
+                r#"{{"cost": 0, "flags": [], "by_hand": true, "voices": [{{"tuplets": [], "events": [
+                {{"kind": "notes", "duration": {{"num": 1, "den": {den}}}, "tied": [{tied}],
+                  "pitches": [{{"step": "B", "alter": 0, "octave": 4}}]}}]}}]}}"#
+            )
+        };
+        let held = note(1, r#"{"step": "B", "alter": 0, "octave": 4}"#);
+        let (short, full) = (note(2, ""), note(1, ""));
+        let bars: Vec<DraftBar> = serde_json::from_str(&format!(
+            r#"[{{"measure": 0, "reading": {held}, "padded": null}},
+                {{"measure": 1, "reading": {short}, "padded": {full}}},
+                {{"measure": 2, "reading": {short}, "padded": null}}]"#
+        ))
+        .unwrap();
+        let before = doc.session.clone();
+        let drafted = doc.draft(0, &bars);
+        assert_eq!(doc.session, before);
+        assert!(drafted[0].short.is_none() && drafted[1].short.is_some());
+        let second = &drafted[1].drawn.as_ref().unwrap().snippet.musicxml;
+        assert!(second.contains(r#"<tied type="stop"/>"#), "{second}");
+        assert!(drafted[2].drawn.is_err());
+
+        // None is taken if one can't be.
+        let edits = |last: &str| -> Vec<EditedBar> {
+            serde_json::from_str(&format!(
+                r#"[{{"measure": 0, "reading": {held}}}, {{"measure": 1, "reading": {last}}},
+                    {{"measure": 2, "reading": null}}]"#
+            ))
+            .unwrap()
+        };
+        assert!(doc.edit(0, edits(&short)).is_err());
+        assert_eq!(doc.session, before);
+
+        let readings = doc.edit(0, edits(&full)).unwrap();
+        let measures = &doc.session.parts[0].measures;
+        assert!(measures.iter().all(|m| m.reviewed));
+        assert_eq!(measures[1].same_as, None);
+        assert!(measures[1].readings[readings[1]].by_hand);
+        assert!(!measures[2].readings[readings[2]].by_hand);
     }
 
     #[test]

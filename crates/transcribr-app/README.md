@@ -72,6 +72,19 @@ barline where most of them have it on the scan (the bars step shows it where it
 is on each). A slur, tie or hairpin over several bars is one, as far as the line
 goes. So is the bracket of a first or second ending, over the top staff.
 
+Several bars next to each other on a staff can be written in one go when
+checking the notes: drag a box over them, Shift+click the last, or ⌘+click
+(Ctrl+click on Windows and Linux) the one before or after to take it in (and
+the first or last to leave it out). The editor then has all of them side by
+side, on the lines they are on in the score: the scan, the music as written and
+the notes of every voice, lined up bar by bar. The arrows and the note letters
+go on from one bar into the next, and a tie over the barline shows in both. A
+bar that plays the same as another in there changes with it until it is written
+in itself. "Use these bars" takes them all, or none if one can't be taken;
+those left as they were count as checked. A line that is too long for the panel
+scrolls sideways; drag the panel's edge to give it more room. The width is kept
+(double-click the edge for the usual one).
+
 A bar's chord symbols, dynamics, hairpins, slurs, tempo and rehearsal marks and
 other text are under its readings when checking the notes, drawn at their
 beats. Click a beat, then what goes there; click its button again (or press

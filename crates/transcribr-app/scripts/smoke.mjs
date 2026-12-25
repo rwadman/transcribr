@@ -325,19 +325,29 @@ window.__TAURI__ = {
           const bar = { ...(args.measure % 2 ? SNIPPET_BACK : SNIPPET), bars: 1, clef: args.measure % 4 === 0, key: args.measure % 4 === 0, time: args.measure === 0, hairpins: [false, false] };
           return args.measure === 6 ? { ...bar, bars: 4, measure: 1, musicxml: REST } : bar;
         }
-        case 'draft_musicxml': {
-          const error = misfit(args.reading);
+        case 'draft_bars':
+          window.__drafted = structuredClone(args.bars);
+          return args.bars.map(({ measure, reading, padded }) => {
+            const error = misfit(reading) ?? null;
+            const start = measure % 4 === 0;
+            const placed = { ...(measure % 2 ? SNIPPET_BACK : SNIPPET), bars: 1, clef: start, key: start, time: measure === 0, hairpins: [false, false] };
+            return { snippet: !error || (error.kind === 'short' && padded) ? placed : null, error };
+          });
+        case 'edit_bars': {
+          const error = args.bars.map(({ reading }) => reading && misfit(reading)).find(Boolean);
           if (error) throw error;
-          return SNIPPET;
-        }
-        case 'edit': {
-          const error = misfit(args.reading);
-          if (error) throw error;
-          window.__edited = args.reading;
-          const m = measures[args.measure];
-          m.readings.push(args.reading);
-          Object.assign(m, { chosen: m.readings.length - 1, reviewed: true });
-          return { reading: m.chosen, flagged: flagged() };
+          window.__editedBars = structuredClone(args.bars);
+          window.__edited = args.bars[0].reading;
+          const readings = args.bars.map(({ measure, reading }) => {
+            const m = measures[measure];
+            if (reading) {
+              m.readings.push(reading);
+              Object.assign(m, { chosen: m.readings.length - 1, same_as: null });
+            }
+            m.reviewed = true;
+            return m.chosen;
+          });
+          return { readings, flagged: flagged() };
         }
         case 'lookalikes':
           return measures.map((_, i) => i).filter((i) => i !== args.measure && measures[i].readings[0].voices.length
@@ -1181,6 +1191,179 @@ const mouse = (target, type, x, y) =>
     check(JSON.stringify(window.__saved?.place) === '{"step":"notes","selected":[0,2]}',
       'notes: ⌘S saves the place: ' + JSON.stringify(window.__saved?.place));
     check($('#pick-hint').hidden, 'notes: ⌘S is not S');
+
+    // Several bars at once: Shift+click, ⌘+click (Ctrl+click but on a Mac), or a box over them.
+    {
+      const box = (i) => $('.box[data-key="0/' + i + '"]');
+      const click = (i, more = {}) => {
+        for (const type of ['mousedown', 'mouseup', 'click']) box(i).dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, ...more }));
+      };
+      const mac = /^Mac/.test(navigator.platform);
+      const [adding, other] = mac ? [{ metaKey: true }, { ctrlKey: true }] : [{ ctrlKey: true }, { metaKey: true }];
+      const run = () => $$('.box.current').map((b) => b.dataset.key.slice(2)).join();
+      const rows = () => $$('#chips .draft-bar').length;
+      const on = () => text('#chips .draft-bar.on b');
+      const notes = (k) => $$('#chips .draft-bar')[k].querySelectorAll('.pitch').length
+        ? [...$$('#chips .draft-bar')[k].querySelectorAll('.pitch')].map((p) => p.textContent).join(' ') : '';
+      const middle = (i, x = 0.5, y = 0.5) => {
+        const b = box(i).getBoundingClientRect();
+        return [b.left + x * b.width, b.top + y * b.height];
+      };
+      const drag = async (from, to) => {
+        mouse(document.elementFromPoint(...from), 'mousedown', ...from);
+        mouse(document, 'mousemove', (from[0] + to[0]) / 2, (from[1] + to[1]) / 2);
+        mouse(document, 'mousemove', ...to);
+        const seen = [$$('.draw-box').length, $$('.box.hovered').map((b) => b.dataset.key.slice(2)).join()];
+        mouse(document, 'mouseup', ...to);
+        // The browser's click after it, on what both ends are in.
+        mouse($('.page'), 'click', ...to);
+        await wait(200);
+        return seen.join(':');
+      };
+      const was = structuredClone(measures);
+      // Bar 5 plays the same as bar 4.
+      if (source(4) !== 3) {
+        click(4);
+        await wait(100);
+        key('s');
+        click(3);
+        await wait(200);
+      }
+
+      click(1);
+      await wait(100);
+      click(3, { shiftKey: true });
+      await wait(200);
+      check(!$('#editor').hidden && rows() === 3 && run() === '1,2,3', 'several: Shift+click writes bars 2 to 4: ' + run());
+      check(text('#measure-title') === 'Bars 2–4' && text('#edit-use').startsWith('Use these bars'), 'several: and says so: ' + text('#measure-title'));
+      const drawnBars = () => $$('.draft-line > .rendering > g').length;
+      await until(() => drawnBars() === 3);
+      check(drawnBars() === 3, 'several: each is drawn: ' + drawnBars());
+      // Side by side, as on the page: scan, music and notes over each other.
+      const lines = () => $$('.draft-line').map((l) => l.querySelectorAll('.draft-bar').length).join();
+      const edges = $$('.draft-bar').map((b) => b.getBoundingClientRect());
+      check(lines() === '3' && edges.every((b, k) => !k || (b.top === edges[0].top && Math.abs(b.left - edges[k - 1].right) < 1)), 'several: side by side on one line: ' + lines());
+      const staffAt = $$('.draft-line .rendering g.staff > path').map((l) => l.getBoundingClientRect());
+      const [paper] = $$('.draft-line .drawn').map((d) => d.getBoundingClientRect());
+      check(staffAt.length && staffAt.every((l) => l.top > paper.top && l.bottom < paper.bottom), 'several: the staff is drawn in its place');
+      const panel = $('#panel').getBoundingClientRect();
+      check(panel.width < 500 && panel.left >= $('.sheet').getBoundingClientRect().right - 1, 'several: the editor is beside the page');
+      check($$('.draft-line .scan').every((c) => c.getBoundingClientRect().width > 50), 'several: the scan is over each');
+      // Its edge can be dragged, as far as leaves room for the page.
+      const wide = () => Math.round($('#panel').getBoundingClientRect().width);
+      const usual = wide();
+      const pull = (by) => {
+        const { x, width, y } = $('#panel-edge').getBoundingClientRect();
+        mouse($('#panel-edge'), 'mousedown', x + width / 2, y + 100);
+        mouse(document, 'mousemove', x + width / 2 - by, y + 100);
+        mouse(document, 'mouseup', x + width / 2 - by, y + 100);
+      };
+      pull(150);
+      check(wide() === usual + 150 && localStorage.getItem('panel-width') === String(wide()), 'panel: dragged wider, and kept: ' + usual + ' ' + wide());
+      check($$('.draft-bar').length === 3 && !$('#editor').hidden, 'panel: the bars being written stay');
+      pull(5000);
+      check(wide() === innerWidth - 460 && localStorage.getItem('panel-width') === String(wide()), 'panel: no wider than leaves the page room: ' + wide());
+      pull(-5000);
+      check(wide() === 340, 'panel: nor too narrow: ' + wide());
+      $('#panel-edge').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+      check(wide() === 364 && on() === 'Bar 2', 'panel: by the arrows, which leave the bars alone: ' + wide());
+      mouse($('#panel-edge'), 'dblclick', 0, 0);
+      check(wide() === usual && localStorage.getItem('panel-width') === null, 'panel: double-clicked, as usual: ' + wide());
+      check(text('#fit') === 'All bars add up ✓', 'several: all add up: ' + text('#fit'));
+      check($$('.box.active').length === 1 && on() === 'Bar 2', 'several: the first is written in: ' + on());
+      check($('#choose').hidden && $('#markings').hidden && $('#same-bars').hidden, 'several: nothing else is in the way');
+
+      // The arrows and the letters go on over the barlines, and so do ties.
+      for (const k of ['d', 'd', 'd', 'd', 'a']) key(k);
+      await wait(100);
+      check(notes(0) === 'D4 D4 D4 D4' && notes(1).startsWith('A') && on() === 'Bar 3', 'several: letters go on in the next bar: ' + notes(0) + ' | ' + notes(1));
+      key('ArrowLeft');
+      key('ArrowLeft');
+      check(on() === 'Bar 2', 'several: ← goes back over the barline: ' + on());
+      key('ArrowLeft');
+      key('ArrowUp');
+      key('t');
+      key('ArrowRight');
+      key('ArrowRight');
+      check(on() === 'Bar 3', 'several: → goes on over it: ' + on());
+      key('ArrowUp');
+      key('Backspace');
+      await wait(200);
+      check(/^Bar 3: an? .* short of the bar: rests/.test(text('#fit')) && !$('#edit-use').disabled, 'several: which one is short: ' + text('#fit'));
+      check(window.__drafted[0].reading.voices[0].events[3].tied.length === 1, 'several: the tie is in what is drawn');
+
+      // What's written stays while bars are taken in and left out.
+      click(4, other);
+      await wait(100);
+      check(run() === '1,2,3', 'several: the other key, a right click on a Mac, does nothing: ' + run());
+      click(4, adding);
+      await wait(100);
+      check(run() === '1,2,3,4' && notes(0).startsWith('D4 D4 D4'), 'several: ⌘+click takes in the next: ' + run());
+      check($$('#chips .draft-bar')[3].querySelector('.hint').textContent === 'same as bar 4', 'several: a bar that follows another says so');
+      click(1, adding);
+      await wait(100);
+      check(run() === '2,3,4', 'several: and leaves out the first: ' + run());
+      click(6, adding);
+      await wait(100);
+      check(run() === '2,3,4' && text('#toast').includes('next to each other'), 'several: but only neighbours: ' + text('#toast'));
+      $('#toast').textContent = '';
+      key('Escape');
+      await wait(200);
+      check($('#editor').hidden && run() === '2' && !$('#choose').hidden, 'several: Escape leaves them as they were: ' + run());
+
+      // A box, over the line's end.
+      const seen = await drag(middle(2, 0.6), middle(3, 0.5, 0.7));
+      check(seen === '1:2,3' && run() === '2,3' && !$('.draw-box') && !$('.box.hovered'), 'several: a box over bars 3 and 4: ' + seen + ' ' + run());
+      await drag(middle(3, 0.4), middle(5, 0.8));
+      check(rows() > 2 && run().includes('3,4,5') && lines().split(',').length === 2, 'several: over two lines, all between, on two lines: ' + run() + ' ' + lines());
+      // Every voice is there, under the first.
+      button('#voice-tabs', '+ Voice').click();
+      await wait(100);
+      check($$('.draft-bar.on .chips').length === 2 && text('#voice-tabs .on') === 'Voice 2', 'several: a second voice is under the first');
+      key('Escape');
+      await wait(200);
+      check(!$('.panel.several'), 'several: and then the panel is as it was');
+      await drag(middle(5, 0.3), middle(5, 0.6));
+      check($('#editor').hidden && run() === '5' && text('#measure-title') === 'Bar 6', 'several: within one bar, it selects that: ' + run());
+
+      // Bar 4, and bar 5 that plays the same.
+      click(3);
+      await wait(100);
+      click(4, { shiftKey: true });
+      await wait(200);
+      key('c');
+      await wait(100);
+      check(notes(1) === notes(0) && notes(0).startsWith('C'), 'several: a bar follows the one it plays the same as: ' + notes(1));
+      key('Enter');
+      await wait(200);
+      const sent = () => window.__editedBars.map((b) => b.measure + (b.reading ? '+' : '')).join();
+      check(sent() === '3+,4' && $('#editor').hidden, 'several: used, only what changed is new: ' + sent());
+      check([3, 4].every((i) => box(i).classList.contains('reviewed')), 'several: all are checked');
+      check(text('#measure-title') === 'Bar 7', 'several: and on to the next unresolved bar: ' + text('#measure-title'));
+      click(3);
+      await wait(100);
+      click(4, { shiftKey: true });
+      await wait(100);
+      $$('#chips .draft-bar')[1].querySelector('.chip').click();
+      key('d');
+      key('Enter');
+      await wait(200);
+      check(sent() === '3,4+' && measures[4].same_as === null, 'several: written in, it follows no more: ' + sent());
+
+      // As it was, for what comes next.
+      measures.forEach((m, i) => Object.assign(m, structuredClone(was[i])));
+      opened.bars_checked = true;
+      opened.place = { step: 'notes', selected: [0, 2] };
+      const opening = __calls.filter((c) => c === 'open_files').length;
+      window.__answer = 'discard';
+      window.__pick = ['/smoke.pdf'];
+      $('#open-another').click();
+      await until(() => __calls.filter((c) => c === 'open_files').length > opening && !$('#review').hidden && text('#measure-title') === 'Bar 3');
+      await wait(300);
+      window.__pick = undefined;
+      opened.place = null;
+      window.__calls = __calls.filter((c) => c !== 'ask_unsaved');
+    }
 
     // Finishing a bar leads to the next unresolved one, flagged or not:
     // from bar 4 past the linked 5 and 6 to 7, then around to 2.

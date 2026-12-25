@@ -517,7 +517,12 @@ main {
   box-shadow: 0 0 0 3px rgba(47, 111, 224, 0.25);
 }
 
-/* Pointed at in the panel. */
+/* Of several bars being written, the one the keys go to. */
+.box.active {
+  background: rgba(47, 111, 224, 0.16);
+}
+
+/* Pointed at in the panel, or in a box being drawn. */
 .box.hovered {
   border: 2px solid #2f6fe0;
   background: rgba(47, 111, 224, 0.22);
@@ -538,8 +543,23 @@ main {
   white-space: nowrap;
 }
 
+/* Over the panel's border, wide enough to get hold of. */
+.panel-edge {
+  position: relative;
+  z-index: 5;
+  flex: 0 0 9px;
+  margin: 0 -5px 0 -4px;
+  cursor: col-resize;
+}
+
+.panel-edge:is(:hover, :focus-visible, .dragged) {
+  background: linear-gradient(to right, transparent 3px, #2f6fe0 3px 6px, transparent 6px);
+  outline: none;
+}
+
 .panel {
-  width: 440px;
+  /* The page keeps room enough to be read. */
+  width: clamp(340px, var(--panel-width, 440px), 100vw - 460px);
   flex-shrink: 0;
   border-left: 1px solid var(--line);
   background: var(--surface);
@@ -1955,6 +1975,118 @@ span.tempo svg {
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: 10px;
+}
+
+/* Several bars at once: side by side as in the score, with their buttons over
+   them. A line wider than the panel scrolls sideways. */
+.several :is(#reasons, .crop-wrap, #draft-notation) {
+  display: none;
+}
+
+.several .draft-bars {
+  overflow-x: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* One line of the score. */
+.draft-line {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  width: max-content;
+}
+
+.draft-line .draft-bar {
+  flex: 0 0 auto;
+  min-width: min-content;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line);
+}
+
+/* The barlines go on through the notes. */
+.draft-line .chips {
+  flex-wrap: nowrap;
+  gap: 2px;
+  padding: 16px 4px 16px;
+  background: none;
+  border: 0;
+  border-right: 1.5px solid var(--muted);
+  border-radius: 0;
+}
+
+.draft-line .draft-bar:first-child .chips {
+  border-left: 1.5px solid var(--muted);
+}
+
+.draft-line .chip {
+  min-width: 22px;
+  padding: 2px 1px;
+}
+
+.draft-line .tuplet {
+  gap: 2px;
+}
+
+.draft-line .draft-bar.on {
+  background: rgba(47, 111, 224, 0.1);
+}
+
+/* On paper, as the page is, in dark mode too. */
+.draft-line :is(.scan, .drawn) {
+  display: block;
+  width: 100%;
+  height: 90px;
+  background: #fff;
+}
+
+.draft-line .drawn {
+  border-top: 1px dashed #c9ccd4;
+}
+
+.draft-line .rendering {
+  inset: auto;
+  left: 0;
+  height: 90px;
+  opacity: 1;
+  color: #000;
+  overflow: visible;
+}
+
+.rendering .stale {
+  opacity: 0.35;
+}
+
+.draft-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  /* As wide as its bar, whatever it says. */
+  width: 0;
+  min-width: 100%;
+  box-sizing: border-box;
+  padding: 3px 6px;
+  overflow: hidden;
+}
+
+.draft-head b {
+  white-space: nowrap;
+}
+
+.draft-head .hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.draft-head .fit {
+  margin: 0;
+  font-size: 12px;
 }
 
 .chip {
