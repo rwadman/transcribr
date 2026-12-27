@@ -18,6 +18,14 @@ transcribr is sure of all of it. Click a step's name to go to it. Export
 opens once the notes have been read into the bars as they are, so after a
 change to the bars, go by the notes again.
 
+Scans and photos are put straight before they are read. Where that fails,
+"Adjust page" on the page (`ui/adjust.ts`) shows it as it was scanned, to turn
+it, drag its corners into place, and say whether to level and flatten it by its
+staves. That page alone is read again: its bars and notes start over, and the
+bars are to be checked again, but the other pages keep theirs. A page no music
+was found on offers it by itself. PDFs that draw their music don't need it, and
+don't have it.
+
 A bar's clef, time and key signatures can be set in both steps: among its
 fields when checking the bars, and under the picture of the bar when
 checking the notes. A change holds until the next one; the notes are read
@@ -175,7 +183,8 @@ lost.
 "Save progress" (⌘S) writes a `.transcribr` file, which opens like a
 sheet does and goes on where it was left, with all its parts. It is a zip
 of `work.json` (for each part what recognition read, the bars, the review
-session and the place in it) and the page images, so the sheets aren't
+session and the place in it) and the page images, both put straight and as
+they were scanned where that differs, so the sheets aren't
 needed again and nothing is recognized anew. A score of one part is saved
 as version 1, which older versions of the app can open; several parts are
 version 2. If some lines leave out the staves of some parts, they are

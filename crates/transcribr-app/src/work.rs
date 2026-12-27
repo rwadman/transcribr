@@ -11,6 +11,7 @@ use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use transcribr_pipeline::Adjust;
 use transcribr_sanitize::{RawPage, Reread, Session, Structure, SystemBars};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -70,6 +71,9 @@ struct Part {
     /// them. Older versions of the app don't say.
     #[serde(default)]
     stale: Option<bool>,
+    /// How a person had the pages put straight.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    adjusted: Vec<Option<Adjust>>,
     /// Where it starts in a file of several parts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     first_page: Option<usize>,
@@ -165,6 +169,12 @@ fn write<W: Write + Seek>(project: &Project, to: W) -> Result<W, String> {
                 .map_err(|e| e.to_string())?;
             zip.write_all(png).map_err(|e| e.to_string())?;
         }
+        for (i, original) in doc.originals.iter().enumerate() {
+            let Some(png) = original else { continue };
+            zip.start_file(original_name(several.then_some(p), i), stored)
+                .map_err(|e| e.to_string())?;
+            zip.write_all(png).map_err(|e| e.to_string())?;
+        }
     }
     zip.finish().map_err(|e| e.to_string())
 }
@@ -195,7 +205,7 @@ fn read<R: Read + Seek>(from: R) -> Result<Project, String> {
     // Odd: what is added is even.
     if version % 2 == ONE_PART {
         let part: Part = serde_json::from_slice(&json).map_err(|e| damaged(e.to_string()))?;
-        let doc = part.into_doc(|i| entry(&page_name(None, i)))?;
+        let doc = part.into_doc(None, entry)?;
         return Ok(Project::new(vec![doc], 0));
     }
     let work: Parts = serde_json::from_slice(&json).map_err(|e| damaged(e.to_string()))?;
@@ -206,7 +216,7 @@ fn read<R: Read + Seek>(from: R) -> Result<Project, String> {
         .parts
         .into_iter()
         .enumerate()
-        .map(|(p, part)| part.into_doc(|i| entry(&page_name(Some(p), i))))
+        .map(|(p, part)| part.into_doc(Some(p), &mut entry))
         .collect::<Result<_, _>>()?;
     Ok(Project::new(docs, work.current))
 }
@@ -243,12 +253,18 @@ impl Part {
             instrument_picked: doc.instrument_picked,
             place: doc.place,
             stale: Some(doc.stale),
+            adjusted: doc.adjusted.clone(),
             first_page: doc.first_page,
         }
     }
 
-    /// The part again, with each of its pages from `page`.
-    fn into_doc(self, page: impl FnMut(usize) -> Result<Vec<u8>, String>) -> Result<Doc, String> {
+    /// The part again, number `index` if there are several, with its pages
+    /// from the file's entries.
+    fn into_doc(
+        self,
+        index: Option<usize>,
+        mut entry: impl FnMut(&str) -> Result<Vec<u8>, String>,
+    ) -> Result<Doc, String> {
         let count = self.pages.len();
         let measures = self.session.parts.iter().flat_map(|p| &p.measures);
         if count == 0
@@ -264,6 +280,13 @@ impl Part {
         structure.read_clefs(&self.raw);
         let mut exact = self.exact;
         exact.resize(count, true);
+        let mut adjusted = self.adjusted;
+        adjusted.resize(count, None);
+        // Only there for pages that were put straight, and in files from
+        // versions of the app that keep them: they can be done without.
+        let originals = (0..count)
+            .map(|i| entry(&original_name(index, i)).ok())
+            .collect();
         Ok(Doc {
             id: next_id(),
             inputs: self.inputs,
@@ -273,14 +296,23 @@ impl Part {
             structure,
             bars_checked: self.bars_checked,
             session: self.session,
-            pages: (0..count).map(page).collect::<Result<_, _>>()?,
+            pages: (0..count)
+                .map(|i| entry(&page_name(index, i)))
+                .collect::<Result<_, _>>()?,
             sizes: self.pages,
+            originals,
+            adjusted,
             instrument_picked: self.instrument_picked,
             place: self.place,
             stale: self.stale.unwrap_or(in_bars),
             first_page: self.first_page,
         })
     }
+}
+
+/// Where page `index` is as it was scanned.
+fn original_name(part: Option<usize>, index: usize) -> String {
+    page_name(part, index).replace(".png", ".original.png")
 }
 
 /// Where page `index` is, of part `part` if there are several.
@@ -346,6 +378,8 @@ mod tests {
             session: Session::from_pages(&raw),
             raw,
             pages: vec![b"\x89PNG page".to_vec()],
+            originals: vec![Some(b"\x89PNG as scanned".to_vec())],
+            adjusted: vec![None],
             sizes: vec![PageSize {
                 width: 200,
                 height: 100,
@@ -411,6 +445,7 @@ mod tests {
             serde_json::to_string(&before.current().opened()).unwrap()
         );
         assert_eq!(after.current().pages, before.current().pages);
+        assert_eq!(after.current().originals, before.current().originals);
         assert_eq!(
             after.write().unwrap().musicxml,
             before.write().unwrap().musicxml

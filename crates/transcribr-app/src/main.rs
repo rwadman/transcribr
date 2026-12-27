@@ -30,6 +30,7 @@ use tauri_plugin_dialog::{
 use transcribr_pipeline::compare::Disagreement;
 use transcribr_pipeline::mscz::{self, Template};
 use transcribr_pipeline::musescore;
+use transcribr_pipeline::Adjust;
 use transcribr_sanitize::{BarMarkings, ChoiceError, Marking, ReadingError, Structure};
 use work::Place;
 
@@ -346,6 +347,42 @@ fn page_image(state: Here, index: usize) -> Result<Response, String> {
     state.with_doc(|doc| {
         let png = doc.pages.get(index).ok_or("no such page")?;
         Ok(Response::new(png.clone()))
+    })
+}
+
+/// A page as it was scanned, before it was put straight, as PNG.
+#[tauri::command]
+fn page_original(state: Here, index: usize) -> Result<Response, String> {
+    state.with_doc(|doc| {
+        let png = doc.original(index).ok_or("no such page")?;
+        Ok(Response::new(png.clone()))
+    })
+}
+
+/// Puts a page straight as `adjust` says and reads it again. Returns the
+/// document as newly opened, its bars to be checked.
+#[tauri::command]
+async fn adjust_page(state: Here, index: usize, adjust: Adjust) -> Result<Opened, String> {
+    let _turn = state.correcting.lock().await;
+    let (id, original) = state.with_doc::<_, String>(|doc| {
+        if doc.exact.get(index) != Some(&false) {
+            return Err("this page isn't a picture".into());
+        }
+        let original = doc.original(index).ok_or("no such page")?;
+        Ok((doc.id, original.clone()))
+    })?;
+    // Not while holding the project: this takes seconds.
+    let (read, adjust) = tauri::async_runtime::spawn_blocking(move || {
+        doc::read_adjusted(&original, &adjust).map(|read| (read, adjust))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    state.change_doc(|doc| {
+        if doc.id != id {
+            return Err("the part changed while the page was being read: try again".to_string());
+        }
+        doc.replace_page(index, &read, adjust)?;
+        Ok(doc.opened())
     })
 }
 
@@ -1204,6 +1241,8 @@ fn main() {
             split_part,
             disagreements,
             page_image,
+            page_original,
+            adjust_page,
             choose,
             reading_musicxml,
             placed_musicxml,

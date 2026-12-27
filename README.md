@@ -72,6 +72,8 @@ should work, but aren't tested.
 
 1. Drop in a PDF or an image (PNG, JPEG, TIFF or BMP). To make one score of
    several parts, drop in a PDF for each.
+   Photos are turned the right way up and flattened. If a page still isn't
+   right, point at it and choose "Adjust page" to turn it or set its corners.
 2. Check the bars, then the notes. Those transcribr isn't sure of are orange.
 3. Export the score, or open it in MuseScore.
 

@@ -102,7 +102,8 @@ can see where to look in MuseScore, and delete the markers once fixed.
      │                    render vector pages (pdfium-render), ~300 dpi
      ▼
  [2] Preprocess ───────── grayscale, adaptive binarization (Sauvola),
-     │                    deskew (projection-angle search), denoise
+     │                    denoise; the right way up, level and flat, by the
+     │                    staves (see below)
      ▼
  [3] Staff detection ──── horizontal projection + run-length stats gives
      │                    line thickness and staff space; group lines into
@@ -125,6 +126,17 @@ can see where to look in MuseScore, and delete the markers once fixed.
      ▼
  [8] Sanitize → IR → MusicXML → verify → write
 ```
+
+**Stage 2, putting a page straight** (`page.rs` in `transcribr-pipeline`,
+`flatten.rs` and `geometry.rs` in `transcribr-input`). A photo's own note of
+which way is up is followed first. The direction most of the page's ink lines
+up in then says how far it is turned. Every staff is followed across the page
+in narrow strips, and one smooth surface is fitted to all of them; barlines and
+stems show how uprights lean. If that is more than a little off flat, the page
+is resampled along it, once, so everything after this sees level staves. A page
+that is flat already takes the old way (a small deskew) and reads exactly as
+before. Pages with hardly any clefs are also tried upside down. PDFs read from
+their glyphs skip all of it.
 
 Stages 1–5 work well with classical image processing. Stage 6 is where
 quality is decided:
@@ -514,9 +526,10 @@ inside a structure that's already safe.
 
 ## 7. Risks and open questions
 
-- **Scan quality varies a lot.** Phone photos (perspective, uneven
-  lighting) need dewarping. Defer that and support flatbed scans and
-  digital PDFs first.
+- **Scan quality varies a lot.** Phone photos are turned, seen from the side
+  and curled. They are flattened by their staves (§3, stage 2), measured so
+  far on simulated photos. Strong curl by a book's spine also squeezes the
+  notes, and hard shadows can hide staff lines.
 - **Born-digital PDFs** (exported from notation software) may contain music
   fonts as text glyphs (e.g. SMuFL/Bravura codepoints). Reading those
   directly is far more accurate than image recognition, so it's worth a

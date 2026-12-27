@@ -21,6 +21,7 @@ import {
   placeValue,
   slurStart,
 } from "./markings.js";
+import { Adjust, askAdjust, startAdjust } from "./adjust.js";
 import { el } from "./dom.js";
 import { ActionId, actionOf, isMac, keyOf, labelKeys, shown } from "./keys.js";
 import { closeMenu, Menu, openMenu } from "./menu.js";
@@ -166,6 +167,10 @@ interface Opened {
   bars_checked: boolean;
   /// Where to go on, in work saved earlier.
   place: Place | null;
+  /// Of each page, whether it is a picture that can be put straight
+  /// otherwise, and how it last was by hand.
+  adjustable: boolean[];
+  adjusted: (Adjust | null)[];
 }
 
 /// The step someone was at, and the bar selected there: a BarKey in the
@@ -760,8 +765,8 @@ function enterNotes(at?: Key | null) {
   if (first) select(first);
 }
 
-async function loadPage(index: number): Promise<HTMLImageElement> {
-  const bytes = await invoke<ArrayBuffer>("page_image", { index });
+async function loadPage(index: number, cmd = "page_image"): Promise<HTMLImageElement> {
+  const bytes = await invoke<ArrayBuffer>(cmd, { index });
   const img = new Image();
   img.src = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
   await img.decode();
@@ -785,9 +790,61 @@ function renderPages() {
       split.addEventListener("click", () => splitPart(i));
       page.append(split);
     }
+    if (doc!.adjustable[i]) page.append(adjustButton(i, "Adjust page", "page-adjust"));
     pages.append(page);
   });
   renderOverlay();
+}
+
+function adjustButton(page: number, label: string, className: string) {
+  const title = "Turn the page or set its corners, and read it again";
+  const button = el("button", { className, title }, label);
+  button.addEventListener("click", () => adjustPage(page));
+  return button;
+}
+
+/// Says so on pages no music was found on: they may be the wrong way up.
+function renderEmptyPages() {
+  $("pages").querySelectorAll(".page-empty").forEach((e) => e.remove());
+  doc!.adjustable.forEach((adjustable, i) => {
+    if (!adjustable || step !== "bars" || bars.systems.some((s) => s.page === i)) return;
+    const say = "No music was found on this page. If there is some, the page may be turned, bent or seen from the side.";
+    pageElement(i).append(el("div", { className: "page-empty" }, el("p", {}, say), adjustButton(i, "Adjust page…", "primary")));
+  });
+}
+
+/// Has a page put straight by hand, and read again.
+async function adjustPage(page: number) {
+  if (switching || writing()) {
+    if (writing()) toast("Finish the bar you're writing first.");
+    return;
+  }
+  const of = doc!;
+  let original: HTMLImageElement;
+  try {
+    original = await loadPage(page, "page_original");
+  } catch (e) {
+    toast(`Couldn't show the page: ${e}`);
+    return;
+  }
+  if (doc !== of || document.querySelector("dialog[open]")) return;
+  const adjust = await askAdjust(original, of.adjusted[page]);
+  URL.revokeObjectURL(original.src);
+  if (!adjust || doc !== of) return;
+  await changeParts("read the page again", async () => {
+    $("rereading-title").textContent = "Reading the page again…";
+    $("rereading-detail").textContent = "Finding staves, bars and notes";
+    $("rereading").hidden = false;
+    try {
+      const opened = await invoke<Opened>("adjust_page", { index: page, adjust });
+      markChanged();
+      await load(opened);
+    } finally {
+      $("rereading").hidden = true;
+    }
+    pageElement(page).scrollIntoView();
+    if (!bars.systems.some((s) => s.page === page)) toast("There's still no music found on this page.");
+  });
 }
 
 const pageElement = (page: number) => $("pages").querySelector<HTMLElement>(`[data-page="${page}"]`)!;
@@ -798,6 +855,7 @@ function renderOverlay() {
   document.querySelectorAll(".box, .split-guide, .barline-handle, .line-handle, .line-mark, .line-side, .bracket, .own-barline").forEach((box) => box.remove());
   showBlend();
   renderScore();
+  renderEmptyPages();
   if (step === "bars") {
     renderBarBoxes();
     return;
@@ -4445,6 +4503,7 @@ const settingsChanged = (settings: Settings) => {
   showRecent(settings);
 };
 startSettings(invoke);
+startAdjust();
 labelKeys();
 tauri.event.listen<Settings>("settings", (e) => settingsChanged(e.payload));
 invoke<Settings>("settings").then(settingsChanged);

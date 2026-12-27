@@ -92,6 +92,8 @@ const opened = {
   bars_checked: false,
   instrument_picked: false,
   place: null,
+  adjustable: [true],
+  adjusted: [null],
 };
 
 // The same for every reading: a bar with ties in and out, between the
@@ -215,6 +217,8 @@ const flagged = () => opened.flagged.filter(([, i]) => !measures[i].reviewed);
 const second = structuredClone(opened);
 // Its file has a page more, holding another part.
 second.pages.push({ width: 1000, height: 1400 });
+second.adjustable.push(false);
+second.adjusted.push(null);
 const docs = [{ label: 'Smoke', doc: opened, instrument: null }];
 let selected = 0;
 const isSecond = () => docs[selected].doc === second;
@@ -301,7 +305,14 @@ window.__TAURI__ = {
         }
         case 'join_part': docs.splice(args.index, 1); selected = args.index - 1; return show();
         case 'export': return { path: '/tmp/Smoke.musicxml', blank: [], warnings: ['Low brass: 8 bars, not 9'] };
-        case 'page_image': return PNG.slice(0);
+        case 'page_image': case 'page_original': return PNG.slice(0);
+        case 'adjust_page':
+          window.__adjusted = structuredClone(args);
+          if (window.__adjustFails) throw 'it is too dark';
+          if (window.__found) docs[selected].doc.structure = structuredClone(window.__found);
+          docs[selected].doc.adjusted[args.index] = args.adjust;
+          docs[selected].doc.place = { step: 'bars', selected: null };
+          return show();
         case 'set_structure':
           // The measures are where the bars are now.
           args.structure.systems.flatMap(({ bars, staves: [[y0, y1]] }) => bars.map(({ x0, x1 }) => ({ x0, y0, x1, y1 })))
@@ -1716,6 +1727,78 @@ const mouse = (target, type, x, y) =>
     check(text('#status').startsWith('4 bars on 1 line') && !$('.line-mark'), 'backspace: the line goes: ' + text('#status'));
     await undo();
     check(text('#status').startsWith('8 bars on 2 lines'), 'backspace: the line is back: ' + text('#status'));
+
+    // A page put straight by hand: turned, and its corners shown.
+    {
+      const dialog = $('#adjust');
+      const adjust = $$('.page-adjust');
+      check(adjust.length === 1 && !$('.page-empty'), 'adjust: a button on the page: ' + adjust.length);
+      const open = async () => { $('.page-adjust').click(); await until(() => dialog.open); };
+      const corner = (i) => $$('#adjust .corner')[i];
+      const shape = () => { const { width, height } = $('#adjust-frame').getBoundingClientRect(); return width / height; };
+      const drag = (i, dx, dy) => {
+        const { left, top } = corner(i).getBoundingClientRect();
+        const send = (type, x, y) => corner(i).dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, pointerId: 1, bubbles: true, cancelable: true }));
+        corner(i).setPointerCapture = () => {};
+        const { width, height } = $('#adjust-frame').getBoundingClientRect();
+        send('pointerdown', left + 5, top + 5);
+        send('pointermove', left + 5 + dx * width, top + 5 + dy * height);
+        send('pointerup', 0, 0);
+      };
+      await open();
+      check(Math.abs(shape() - 1000 / 1400) < 0.01 && $$('#adjust .corner').length === 4, 'adjust: the page with its corners: ' + shape());
+      check($('#adjust-reset').disabled && $('#adjust-flatten').checked, 'adjust: starts with the whole page');
+      drag(0, 0.1, 0.2);
+      $('#adjust-right').click();
+      check(Math.abs(shape() - 1400 / 1000) < 0.01, 'adjust: turned, it is wide: ' + shape());
+      // Its top left corner is at the top right now.
+      check(Math.abs(parseFloat(corner(1).style.left) - 80) < 0.2 && Math.abs(parseFloat(corner(1).style.top) - 10) < 0.2,
+        'adjust: the corners turn with it: ' + corner(1).style.cssText);
+      drag(0, 1, 0.9);
+      check($('#adjust-done').disabled, 'adjust: corners that cross are no page');
+      drag(0, -1, -1);
+      check(!$('#adjust-done').disabled, 'adjust: back, they are');
+      $('#adjust-cancel').click();
+      await wait(50);
+      check(!dialog.open && !window.__adjusted, 'adjust: cancelled, nothing is read');
+
+      await open();
+      check($('#adjust-reset').disabled, 'adjust: and nothing kept');
+      $('#adjust-left').click();
+      drag(2, -0.1, -0.1);
+      $('#adjust-done').click();
+      await until(() => window.__adjusted && $('#rereading').hidden);
+      const { index, adjust: { turns, corners, flatten } } = window.__adjusted;
+      check(index === 0 && turns === 3 && flatten && corners.length === 4 && Math.abs(corners[2][0] - 0.9) < 0.001 && corners[0].join() === '0,0',
+        'adjust: sent as set: ' + JSON.stringify(window.__adjusted));
+      check($('#step-bars').getAttribute('aria-current') === 'step', 'adjust: its bars are checked next');
+      // It opens as it was left, and what fails says so.
+      await until(() => $('.page-adjust'));
+      await open();
+      check(!$('#adjust-reset').disabled && Math.abs(shape() - 1400 / 1000) < 0.01, 'adjust: opens as it was set');
+      window.__adjustFails = true;
+      $('#adjust-done').click();
+      await until(() => text('#toast').includes('too dark'));
+      check($('#rereading').hidden && $$('.bar-box').length === 8, 'adjust: the page stays when it fails');
+      window.__adjustFails = false;
+      $('#toast').textContent = '';
+
+      // With no music found on it, the page says what may be wrong.
+      const had = structuredClone(docs[selected].doc.structure);
+      window.__found = { systems: [] };
+      await open();
+      $('#adjust-done').click();
+      await until(() => $('.page-empty button'));
+      check(text('#toast').includes('no music'), 'adjust: says there is still none: ' + text('#toast'));
+      window.__found = had;
+      await until(() => $('#rereading').hidden);
+      await wait(50);
+      $('.page-empty button').click();
+      await until(() => dialog.open);
+      $('#adjust-done').click();
+      await until(() => $$('.bar-box').length === 8);
+      check(!$('.page-empty'), 'adjust: not once there is some');
+    }
 
     // Two staves drawn over the scan: connected, with a slur and a hairpin
     // over all three bars on the upper one.
