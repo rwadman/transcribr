@@ -2915,3 +2915,69 @@ p.problem {
 #shortcuts .field-hint {
   margin: 12px 0;
 }
+
+/* Staves on the page that are on no line. */
+.missed {
+  position: absolute;
+  z-index: 3;
+  border: 2px dashed #e8763f;
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+.swatch.missed {
+  position: static;
+  border: 1.5px dashed #e8763f;
+}
+
+.missed.current {
+  box-shadow: 0 0 0 3px rgba(232, 118, 63, 0.3);
+}
+
+.missed-actions {
+  position: absolute;
+  right: -2px;
+  bottom: 100%;
+  display: flex;
+  gap: 4px;
+  padding-bottom: 2px;
+  pointer-events: auto;
+}
+
+/* The page is white in dark mode too. */
+.missed-actions button {
+  padding: 2px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  border: 1px solid #e8763f;
+  border-radius: 4px;
+  background: #fff;
+  color: #9a4212;
+  cursor: pointer;
+}
+
+.missed-actions .add {
+  background: #b9501c;
+  border-color: #b9501c;
+  color: #fff;
+}
+
+.pages.drawing .missed-actions {
+  display: none;
+}
+
+#missed .lines {
+  margin-top: 8px;
+}
+
+#missed li button {
+  white-space: nowrap;
+}
+
+#missed li button:not(.line) {
+  padding: 3px 8px;
+}
+
+#missed li.current .line {
+  box-shadow: 0 0 0 1px var(--flag);
+}

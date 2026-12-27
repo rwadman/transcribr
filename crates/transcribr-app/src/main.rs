@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod doc;
+mod missed;
 mod project;
 #[cfg(target_os = "macos")]
 mod quit;
@@ -878,6 +879,16 @@ async fn find_bars(
     .map_err(|e| e.to_string())
 }
 
+/// The staves that can be seen on a page of a part, read or not.
+#[tauri::command]
+async fn staves_seen(state: Here, index: usize) -> Result<missed::SeenPage, String> {
+    let page = state.with_doc(|doc| Ok::<_, String>(missed::Page::of(doc, index)))?;
+    let page = page.ok_or("no such page")?;
+    tauri::async_runtime::spawn_blocking(move || page.look())
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Sets what a part (of a single-part sheet) is played on; `None` leaves
 /// it unnamed at concert pitch. Returns the name as stored.
 #[tauri::command]
@@ -1472,6 +1483,7 @@ fn main() {
             edit_bars,
             set_structure,
             find_bars,
+            staves_seen,
             link,
             unlink,
             lookalikes,

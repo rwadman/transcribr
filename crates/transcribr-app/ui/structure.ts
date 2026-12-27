@@ -785,6 +785,15 @@ export function overlapping(s: Structure, page: number, staves: [number, number]
   return s.systems.some((l) => l.page === page && l.staves.some((a) => staves.some((b) => touch(a, b))));
 }
 
+/// Whether a line is played before one on `page` that starts at column `x0`
+/// and has `first` as its top staff: it is above it, or left of it (a coda set
+/// apart).
+export function isBefore(l: SystemBars, page: number, x0: number, first: [number, number]): boolean {
+  if (l.page !== page) return l.page < page;
+  const beside = touch(l.staves[0], first) && l.bars.length > 0;
+  return beside ? l.bars[0].x0 <= x0 : l.staves[0][0] <= first[0];
+}
+
 /// Draws in a line recognition missed: one bar over columns `x0..x1` of
 /// `staves` (of these `parts`, else the first ones), placed in reading
 /// order. Returns its index.
@@ -796,7 +805,6 @@ export function addLine(
   staves: [number, number][],
   parts?: number[],
 ): number {
-  const y0 = staves[0][0];
   const every = Array.from({ length: Math.max(partCount(s), staves.length) }, () => null);
   const line: SystemBars = {
     page,
@@ -817,10 +825,9 @@ export function addLine(
       },
     ],
   };
-  const before = (l: SystemBars) => l.page < page || (l.page === page && l.staves[0][0] <= y0);
   let at = 0;
   s.systems.forEach((l, i) => {
-    if (before(l)) at = i + 1;
+    if (isBefore(l, page, x0, staves[0])) at = i + 1;
   });
   // The first line states the time, key and clef: it takes them over from
   // the line that was first.
