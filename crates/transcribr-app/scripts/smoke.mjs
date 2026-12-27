@@ -309,6 +309,11 @@ window.__TAURI__ = {
           window.__staves = args.structure.systems.map((l) => l.staves);
           Object.assign(opened, { structure: args.structure, bars_checked: true });
           return structuredClone(opened);
+        case 'staves_seen':
+          // The two lines there, a staff that goes with the second of them,
+          // and a line of its own.
+          return { key: 'page', staves: [[200, true], [500, true], [570, false], [800, false]].map(([y0, read]) =>
+            ({ x0: 100, x1: 899, y0, y1: y0 + 40, joined: y0 === 570, read })) };
         case 'find_bars': {
           // Two bars in 3/4, when a check asks for them.
           if (!window.__findBars) return null;
@@ -398,7 +403,7 @@ const mouse = (target, type, x, y) =>
     await wait(100);
 
     // The Bars step.
-    check(text('#status').startsWith('8 bars on 2 lines'), 'bars: status ' + text('#status'));
+    check(text('#status').includes('8 bars on 2 lines'), 'bars: status ' + text('#status'));
     check($$('.bar-box').length === 8, 'bars: 8 bar boxes, not ' + $$('.bar-box').length);
     check($$('.barline-handle').length === 10, 'bars: 10 barline handles, not ' + $$('.barline-handle').length);
     check($$('#lines li').length === 2, 'bars: 2 lines listed');
@@ -489,6 +494,71 @@ const mouse = (target, type, x, y) =>
     }
 
     check(!window.__unsaved, 'bars: nothing to save yet');
+
+    // What wasn't read is pointed out: a staff of the second line, and a line.
+    {
+      key('Escape');
+      const left = () => (text('#status').match(/^([^·]*) not read · /) ?? [])[1] ?? '';
+      const outlines = () => $$('.missed[data-id]').length;
+      const at = () => $('.missed.current')?.dataset.id ?? text('#bar-title');
+      check(left() === '1 line and 1 staff', 'missed: counted: ' + text('#status'));
+      check(outlines() === 2 && text('#legend').includes('Not read'), 'missed: outlined, and in the legend: ' + text('#legend'));
+      check($$('#missed li .line').map((b) => b.textContent).join() === 'Page 1, on line 2,Page 1, after line 2', 'missed: listed: ' + text('#missed'));
+      check($('#missed').compareDocumentPosition($('#lines')) & Node.DOCUMENT_POSITION_FOLLOWING, 'missed: before the lines');
+      const box = $('.missed[data-id="page/100,800"]').getBoundingClientRect();
+      const page = $('.page').getBoundingClientRect();
+      check(Math.abs((box.top - page.top) / page.height - 782 / 1400) < 0.003 && Math.abs(box.width / page.width - 0.8) < 0.01,
+        'missed: the outline is over it: ' + [(box.top - page.top) / page.height, box.width / page.width]);
+
+      // The buttons go through them, with the unsure bars.
+      const went = [];
+      while (!$('#next').disabled && went.length < 9) {
+        $('#next').click();
+        went.push(at());
+      }
+      check(went.join() === 'Bar 3,page/100,570,page/100,800', 'missed: Next goes to each: ' + went);
+      check($('#missed li.current')?.textContent.includes('after line 2'), 'missed: and shows it in the panel');
+      $('#prev').click();
+      $('#prev').click();
+      check(at() === 'Bar 3' && $('#prev').disabled, 'missed: and Previous back: ' + at());
+
+      // Going on asks first.
+      $('#bars-done').click();
+      await until(() => $('#missed-choice').open);
+      check(text('#missed-text').startsWith("1 line and 1 staff on the page aren't read"), 'missed: it says so: ' + text('#missed-text'));
+      button('#missed-choice', 'Show me').click();
+      await wait(50);
+      check(at() === 'page/100,570' && !$('#panel-bars-empty').hidden && !__calls.includes('set_structure'), 'missed: it shows the first: ' + at());
+
+      // The staff goes on its line, the other one is a line.
+      button('.missed.current', 'Add this staff').click();
+      await wait(100);
+      check(text('#status').includes('8 bars on 2 lines') && $$('#line-parts .staff-row').length === 2 && left() === '1 line',
+        'missed: the staff is on its line: ' + text('#status'));
+      button('#line-parts', '×') && $$('#line-parts .staff-remove')[1].click();
+      await wait(50);
+      check(left() === '1 line and 1 staff', 'missed: it is back without it: ' + text('#status'));
+      button('.missed[data-id="page/100,570"]', 'Not music').click();
+      window.__findBars = true;
+      button('.missed[data-id="page/100,800"]', 'Add this line').click();
+      await wait(100);
+      window.__findBars = false;
+      check(text('#status').startsWith('10 bars on 3 lines') && !left() && !outlines(), 'missed: the line is there: ' + text('#status'));
+      $('#remove-line').click();
+      await wait(50);
+      check(left() === '1 line' && outlines() === 1, 'missed: and back once removed: ' + text('#status'));
+
+      // A line taken out on purpose isn't one.
+      $('.bar-box[data-key="1/0"]').click();
+      $('#remove-line').click();
+      await wait(50);
+      check(text('#status').includes('4 bars on 1 line') && left() === '1 line', 'missed: not one taken out: ' + text('#status'));
+      $('#toast .undo').click();
+      await wait(50);
+      button('#missed li', 'Not music').click();
+      check(!left() && !outlines() && !text('#missed') && !text('#legend').includes('Not read'), 'missed: none left: ' + text('#status'));
+      key('Escape');
+    }
     $('.bar-box[data-key="0/1"]').click();
     await wait(100);
     check(text('#bar-title') === 'Bar 2', 'bars: bar 2 selected, title ' + text('#bar-title'));
@@ -1523,6 +1593,12 @@ const mouse = (target, type, x, y) =>
     reopen();
     await until(() => !$('#bars-done').hidden && !$('#panel-bar').hidden);
     check(!$('#bars-done').hidden && text('#bar-title') === 'Bar 7', 'reopened: in the bars step at bar 7, not ' + text('#bar-title'));
+    // What isn't read is pointed out again in a sheet opened anew.
+    const dismissMissed = async () => {
+      await until(() => $$('.missed[data-id]').length === 2);
+      while ($('.missed[data-id]')) button('.missed[data-id]', 'Not music').click();
+    };
+    await dismissMissed();
 
     // Every step is shown, even with nothing to check in it, and the
     // header leads to any of them.
@@ -1530,6 +1606,7 @@ const mouse = (target, type, x, y) =>
     opened.place = { step: 'bars', selected: null };
     reopen();
     await until(() => !$('#panel-bars-empty').hidden);
+    await dismissMissed();
     const reads = called('set_structure');
     const shown = () => ['review', 'export'].filter((s) => !$('#' + s).hidden).join() + ' ' + stepAt();
     $('#bars-done').click();
@@ -1768,6 +1845,29 @@ const mouse = (target, type, x, y) =>
       window.__picture = page.querySelector('.rendering').outerHTML;
       drawPages([]);
       page.remove();
+    }
+
+    // Opened again, what isn't read is pointed out anew, and one can go on
+    // without it: that is asked once.
+    {
+      window.__answer = 'discard';
+      Object.assign(opened, { bars_checked: false, place: null });
+      $('#recent-list button').click();
+      await until(() => $$('.missed[data-id]').length === 2);
+      check($$('.missed[data-id]').length === 2, 'missed: there again: ' + text('#status'));
+      $('#step-bars').click();
+      $('#bars-done').click();
+      await until(() => $('#missed-choice').open);
+      button('#missed-choice', 'Go on without').click();
+      await until(() => stepAt() === 'step-notes');
+      check(stepAt() === 'step-notes' && !$('.missed[data-id]'), 'missed: on to the notes without them: ' + stepAt());
+      $('#step-bars').click();
+      $('.bar-box').click();
+      $('#bar-rest').click();
+      check($$('.missed[data-id]').length === 2, 'missed: still outlined among the bars');
+      $('#bars-done').click();
+      await until(() => stepAt() === 'step-notes');
+      check(stepAt() === 'step-notes' && !$('#missed-choice').open, 'missed: not asked twice: ' + stepAt() + text('#toast'));
     }
 
   } catch (e) {

@@ -24,6 +24,7 @@ import {
 import { el } from "./dom.js";
 import { ActionId, actionOf, isMac, keyOf, labelKeys, shown } from "./keys.js";
 import { closeMenu, Menu, openMenu } from "./menu.js";
+import { linesBefore, Missed, missedText, startMissed } from "./missed.js";
 import { joinLines, joinTies, PlacedBox, PlacedSnippet, renderPlaced, renderSnippet, Snippet } from "./notation.js";
 import { startPanel } from "./panel.js";
 import { alignStaves, drawPages, PlacedEnding, PlacedSystem, PlacedText } from "./rendering.js";
@@ -445,6 +446,7 @@ async function openFiles(paths: string[], add = false) {
   }
   if (add) changes++;
   else changes = savedChanges = 0;
+  if (!add) missed.forget();
   replacing = false;
   // A failure from here on is the window's, not the file's.
   try {
@@ -512,6 +514,7 @@ async function load(opened: Opened) {
   pageImages = await Promise.all(opened.pages.map((_, i) => loadPage(i)));
   await refreshParts();
   takeOpened(opened);
+  missed.look(opened.pages.length);
   renderPages();
   $("pages").scrollTop = 0;
   // A part, like saved work, goes on where it was left.
@@ -798,6 +801,7 @@ function renderOverlay() {
   document.querySelectorAll(".box, .split-guide, .barline-handle, .line-handle, .line-mark, .line-side, .bracket, .own-barline").forEach((box) => box.remove());
   showBlend();
   renderScore();
+  missed.render();
   if (step === "bars") {
     renderBarBoxes();
     return;
@@ -1051,12 +1055,13 @@ function updateLegend() {
     ["linked", "Plays the same as the selected bar"],
     ["lookalike", "Looks similar to it"],
     ["differs", "Unlike the other parts"],
+    ["missed", "Not read"],
     ["whole-line", selected === "line" ? "Selected line" : "Its line, all staves"],
     ["own-staff", selected === "staff" ? "Selected staff" : "Its staff"],
   ];
   $("legend").replaceChildren(
     ...kinds
-      .filter(([kind]) => $("pages").querySelector(`.box.${kind}, .line-mark.${kind}`))
+      .filter(([kind]) => $("pages").querySelector(`.box.${kind}, .line-mark.${kind}, .${kind}.missed`))
       .map(([kind, label]) => el("span", { className: "legend-item" }, el("i", { className: `swatch ${kind}` }), label)),
   );
 }
@@ -1076,7 +1081,9 @@ function updateStatus(compare = true) {
     const total = barCount(bars);
     const unsure = allBars(bars).filter((k) => barAt(bars, k).flags.length > 0).length;
     const lines = bars.systems.length;
-    status.textContent = `${total} bar${total === 1 ? "" : "s"} on ${lines} line${lines === 1 ? "" : "s"}${unsure ? ` · ${unsure} to check` : ""}${differences.length ? ` · ${differences.length} unlike the other parts` : ""}`;
+    const left = missedText(missed.all());
+    // First, as a narrow window cuts the rest off.
+    status.textContent = `${left ? `${left} not read · ` : ""}${total} bar${total === 1 ? "" : "s"} on ${lines} line${lines === 1 ? "" : "s"}${unsure ? ` · ${unsure} to check` : ""}${differences.length ? ` · ${differences.length} unlike the other parts` : ""}`;
     ($("prev") as HTMLButtonElement).disabled = !unsureBar(-1);
     ($("next") as HTMLButtonElement).disabled = !unsureBar(1);
     return;
@@ -1794,6 +1801,7 @@ function moveGuide(key: BarKey, e: MouseEvent) {
 }
 
 function selectBar(key: BarKey | null) {
+  missed.choose(null);
   currentBar = key;
   selected = "bar";
   if (key) currentStaff = Math.min(currentStaff, bars.systems[key[0]].staves.length - 1);
@@ -1949,6 +1957,7 @@ function showBar(key: BarKey | null) {
   $("panel-bar").hidden = key === null;
   showDifferences();
   if (!key) {
+    missed.list();
     showLines();
     return;
   }
@@ -2117,15 +2126,54 @@ function showLines() {
 }
 
 /// The next (+1) or previous (-1) bar recognition is unsure of, or that
-/// differs from the other parts.
-function unsureBar(direction: 1 | -1): BarKey | null {
+/// differs from the other parts, or line it missed, and how to go there.
+function unsureBar(direction: 1 | -1): (() => void) | null {
   const unsure = allBars(bars).filter((k) => barAt(bars, k).flags.length > 0 || differencesAt(k).length > 0);
   const after = (a: BarKey, b: BarKey) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
-  if (!currentBar) return direction === 1 ? unsure[0] ?? null : null;
+  // What was missed comes between two lines.
+  const between = (m: Missed): BarKey => [linesBefore(bars, m) - 0.5, m.staves[0][0]];
+  const stops = [
+    ...unsure.map((at) => ({ at, go: () => selectBar(at) })),
+    ...missed.all().map((m) => ({ at: between(m), go: () => selectMissed(m) })),
+  ].sort((a, b) => (after(a.at, b.at) ? 1 : -1));
+  const now = missed.current();
+  const here = now ? between(now) : currentBar;
+  if (!here) return direction === 1 ? stops[0]?.go ?? null : null;
   const candidates = direction === 1
-    ? unsure.filter((k) => after(k, currentBar!))
-    : unsure.filter((k) => after(currentBar!, k)).reverse();
-  return candidates[0] ?? null;
+    ? stops.filter((s) => after(s.at, here))
+    : stops.filter((s) => after(here, s.at)).reverse();
+  return candidates[0]?.go ?? null;
+}
+
+/// The staves on the pages that aren't on any line.
+const missed = startMissed({
+  invoke,
+  bars: () => bars,
+  shown: () => step === "bars" && !!doc,
+  pageElement: (page) => pageElement(page),
+  pageSize: (page) => doc!.pages[page],
+  add: addMissed,
+  select: selectMissed,
+  changed: () => {
+    missed.render();
+    if (step !== "bars") return;
+    missed.list();
+    updateLegend();
+    updateStatus(false);
+  },
+});
+
+function selectMissed(m: Missed) {
+  selectBar(null);
+  missed.choose(m);
+  updateStatus(false);
+}
+
+/// Adds what was missed, as a line drawn in there.
+function addMissed({ page, x0, x1, staves, onto }: Missed) {
+  const parts = linePlaced(bars, page, staves[0][0])?.parts;
+  setDrawing(onto !== null, onto);
+  takeLine(addLine(bars, page, x0, x1, staves, parts?.length === staves.length ? parts : undefined));
 }
 
 /// The bar next to the current one (+1 after, -1 before), on any line.
@@ -2208,6 +2256,14 @@ async function confirmBars() {
     enterNotes(leftAt);
     return;
   }
+  const looked = missed.goOn(async (looking) => {
+    $("rereading-title").textContent = "Looking for lines not read…";
+    $("rereading-detail").textContent = "";
+    $("rereading").hidden = false;
+    await looking;
+    $("rereading").hidden = true;
+  });
+  if (!(await looked)) return;
   clearTimeout(partsTimer);
   // Every bar counts as checked now.
   bars.systems.forEach((s) => s.bars.forEach((b) => (b.flags = [])));
@@ -2367,7 +2423,7 @@ async function takeLine(line: number, clicked: number | null = null) {
     if (found) bars = found;
     const now = bars.systems[line];
     if (!found) {
-      toast("Couldn't find any staff lines there: it stays as you drew it.");
+      toast("Couldn't make out the staff lines there: it's one bar for now, so add its barlines yourself.");
     } else if (onto === null && now.bars.length === 1 && now.bars[0].x0 === drawn.x0 && now.bars[0].x1 === drawn.x1) {
       toast("Couldn't find any bars there: add the barlines yourself.");
     }
@@ -4184,8 +4240,7 @@ $("add-part").addEventListener("click", () => pickAndOpen(true));
 $("export-add-part").addEventListener("click", () => pickAndOpen(true));
 $("prev").addEventListener("click", () => {
   if (step === "bars") {
-    const k = unsureBar(-1);
-    if (k) selectBar(k);
+    unsureBar(-1)?.();
     return;
   }
   const k = neighbour(-1);
@@ -4193,8 +4248,7 @@ $("prev").addEventListener("click", () => {
 });
 $("next").addEventListener("click", () => {
   if (step === "bars") {
-    const k = unsureBar(1);
-    if (k) selectBar(k);
+    unsureBar(1)?.();
     return;
   }
   const k = neighbour(1);

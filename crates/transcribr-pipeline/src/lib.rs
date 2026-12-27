@@ -6,6 +6,7 @@ pub mod compare;
 pub mod heading;
 pub mod instrument;
 pub mod merge;
+mod missed;
 pub mod mscx;
 pub mod mscz;
 pub mod musescore;
@@ -25,6 +26,7 @@ use transcribr_sanitize::{
 };
 
 pub use instrument::Instrument;
+pub use missed::{staves_seen, SeenStaff};
 pub use reread::{find_bars, find_staves, reread};
 
 /// One page as recognized.

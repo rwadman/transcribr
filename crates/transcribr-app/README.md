@@ -41,6 +41,18 @@ changes it for that line and those after it with the same parts. If no
 names are printed, a soloist can't be told from the choir's first part:
 choose "A part of its own" there.
 
+Staves that can be seen on the page but are on no line are pointed out in
+the Bars step, with a dashed orange outline: a whole system as one, or the
+staves missing on a line that was read. "Add this line" (or "staff") does
+what "+ Missed line" there does, and "Not music" leaves it alone while the
+sheet is open. They are listed first in the panel, Next and Previous stop at
+them, and "Bars look right" asks before going on without them. A line that
+was read and then removed isn't pointed out, nor a staff with nothing on it.
+They are looked for once, after the sheet has opened
+(`crates/transcribr-pipeline/src/missed.rs`, about a tenth of a second a
+page, longer for very large scans), and compared with the bars as they are
+(`ui/missed.ts`).
+
 When the bars are confirmed, those that changed are read again on the
 page: bars whose barlines moved, lines whose height was corrected, and
 lines drawn in where recognition missed them (about a third of a second a

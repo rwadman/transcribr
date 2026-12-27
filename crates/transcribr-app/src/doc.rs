@@ -649,7 +649,7 @@ pub fn find_bars(structure: &mut Structure, line: usize, png: &[u8], clicked: Op
     any
 }
 
-fn decoded(png: &[u8]) -> Option<image::GrayImage> {
+pub(crate) fn decoded(png: &[u8]) -> Option<image::GrayImage> {
     let image = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
     Some(image.into_luma8())
 }
@@ -661,7 +661,7 @@ fn first_bar(structure: &mut Structure) -> Option<&mut Bar> {
         .find_map(|s| s.bars.first_mut())
 }
 
-fn png(image: &image::GrayImage) -> Vec<u8> {
+pub(crate) fn png(image: &image::GrayImage) -> Vec<u8> {
     let mut bytes = Vec::new();
     image
         .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
