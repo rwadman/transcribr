@@ -412,14 +412,15 @@ main {
   padding: 24px;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  /* Not cut off at the left when it's wider than the view. */
+  align-items: safe center;
   gap: 24px;
 }
 
 .page {
   position: relative;
-  width: 100%;
-  max-width: 1000px;
+  width: calc(100% * var(--zoom, 1));
+  max-width: calc(1000px * var(--zoom, 1));
   background: #fff;
   box-shadow: var(--shadow);
   border-radius: 4px;
@@ -2786,4 +2787,96 @@ p.problem {
   .settings .problem {
     color: #ff8a80;
   }
+}
+
+/* Undo and redo */
+
+.history {
+  display: flex;
+  gap: 2px;
+}
+
+.history button {
+  border-color: transparent;
+  font-size: 17px;
+  line-height: 1.2;
+  padding: 5px 8px;
+}
+
+.zoom {
+  display: flex;
+  align-items: center;
+}
+
+.zoom button {
+  padding: 1px 6px;
+  color: var(--muted);
+}
+
+#zoom-usual {
+  min-width: 46px;
+  font-variant-numeric: tabular-nums;
+}
+
+#loading-done {
+  width: 260px;
+  margin: 14px 0 8px;
+  accent-color: var(--accent);
+}
+
+#loading-cancel {
+  margin-top: 18px;
+}
+
+/* Work from before a crash */
+
+.recovered li {
+  display: flex;
+  gap: 4px;
+}
+
+.recovered button:not(.discard) {
+  border-color: var(--flag);
+}
+
+.recovered .discard {
+  width: auto;
+  flex: none;
+}
+
+/* What is less often needed, folded away. */
+
+.tips,
+.more-fields {
+  margin-top: 10px;
+}
+
+.tips summary,
+.more-fields summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.tips ul {
+  margin: 6px 0 14px;
+  padding-left: 18px;
+  color: var(--muted);
+}
+
+.tips li {
+  margin-top: 4px;
+}
+
+#bar-ok {
+  margin-top: 6px;
+  font-size: 12px;
+  padding: 5px 10px;
+  border-color: var(--flag);
+}
+
+.row-keys {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
 }

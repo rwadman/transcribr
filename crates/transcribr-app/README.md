@@ -16,7 +16,21 @@ The work goes in three steps, named at the top of the window: Bars, Notes and
 Export. Each always shows what was read and waits for you to go on, even when
 transcribr is sure of all of it. Click a step's name to go to it. Export
 opens once the notes have been read into the bars as they are, so after a
-change to the bars, go by the notes again.
+change to the bars, go by the notes again. If bars transcribr isn't sure of
+haven't been looked at, "Bars look right" asks about them first; "This bar is
+right" (Enter) settles one. The top of the window says how many bars you have
+checked, and so does Export.
+
+← and → go to the bars beside the selected one, N and P (or the buttons at the
+top) to the next and previous one to check. ? lists all keys. ⌘+, ⌘- and ⌘0, a
+pinch, or ⌘ and the scroll wheel zoom the pages (`ui/zoom.ts`).
+
+Everything done to the score can be undone (⌘Z) and redone (⇧⌘Z), up to a
+hundred changes, and the window goes to where the change was. The backend keeps
+the score as it was before each change (`Project::remember`); parts that didn't
+change are shared between them. Whatever changes the score has to go through
+`Work::change`. While a bar is being written, undo takes back what was last
+written in it, and in a text field what was typed.
 
 A bar's clef, time and key signatures can be set in both steps: among its
 fields when checking the bars, and under the picture of the bar when
@@ -61,7 +75,7 @@ the page names the ones there are.
 
 When checking the notes, the score as read can be shown over the scan
 (`ui/rendering.ts`): the slider over the page goes from one to the other, with
-both in the middle, where what doesn't match shows as red or black on its own;
+both in the middle to begin with, where what doesn't match shows as red or black on its own;
 R switches between them. Each bar is drawn by itself, by Verovio, exactly as
 wide and high as on the scan, so barlines and staff lines coincide, and the
 notes nearly do: within the bar they are spaced as Verovio does it. Changes
@@ -132,7 +146,7 @@ one down into a line of their own; "Group with line above" or "below" makes
 two lines one, with the bars of one of them. Backspace removes what is
 selected and stands out: the bar clicked on, with its notes; a staff, by its
 name on the page or ↑ and ↓; or the whole line, by the strip to the left of
-it. Removing, separating and grouping can be undone until the next change. On a page that
+it. On a page that
 is tilted or written by hand, a staff's barlines can be beside the others': the
 handles on the selected staff move one there alone, the line's own handles move
 it on all staves. Near the line's, it is that one again. Lines grouped keep
@@ -196,6 +210,16 @@ needs a new version in `src/work.rs`, and a way to read the old one.
 
 Closing the window, quitting and opening another sheet in it ask first if there
 is unsaved work (`src/quit.rs` has why quitting takes more on macOS).
+
+Unsaved work is also copied every few seconds while it changes, in case the app
+or the computer goes down (`src/recovery.rs`). The copies are in the app's local
+data folder, in `recovery/`, with a folder for each run of the app that it keeps
+locked. What a run left without saving or discarding it is offered on the first
+screen when the app is next started. It opens as unsaved work, and is saved to
+the file it came from.
+
+Reading sheets says which page it is at, and Cancel (Esc) gives up after the
+page being read. What was open stays as it was.
 
 ## Running
 

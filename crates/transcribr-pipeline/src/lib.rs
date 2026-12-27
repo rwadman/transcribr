@@ -537,8 +537,19 @@ fn ink_around(page: &GrayImage, x: (f64, f64), y: f64, sp: f64) -> Option<(f64, 
 /// belongs to.
 pub fn recognize(
     inputs: &[PathBuf],
-    mut on_page: impl FnMut(usize, &RecognizedPage),
+    on_page: impl FnMut(usize, &RecognizedPage),
 ) -> Result<Vec<RecognizedPage>, transcribr_input::InputError> {
+    let read = recognize_while(inputs, |_, _| true, on_page)?;
+    Ok(read.expect("nothing stops it"))
+}
+
+/// [`recognize`], asking `go_on` before each page, with its index and how
+/// many there are. `None` once that says no.
+pub fn recognize_while(
+    inputs: &[PathBuf],
+    mut go_on: impl FnMut(usize, usize) -> bool,
+    mut on_page: impl FnMut(usize, &RecognizedPage),
+) -> Result<Option<Vec<RecognizedPage>>, transcribr_input::InputError> {
     let mut pages = Vec::new();
     // Per page, its layout read exactly from the PDF's drawing, where
     // it draws music glyphs.
@@ -552,6 +563,9 @@ pub fn recognize(
     }
     let mut recognized = Vec::with_capacity(pages.len());
     for (index, page) in pages.iter().enumerate() {
+        if !go_on(index, pages.len()) {
+            return Ok(None);
+        }
         if let Some(mut layout) = exact[index].take() {
             heading::set(&mut layout, page.gray.dimensions());
             let page = RecognizedPage {
@@ -594,7 +608,7 @@ pub fn recognize(
         recognized.push(page);
     }
     match_parts(&mut recognized);
-    Ok(recognized)
+    Ok(Some(recognized))
 }
 
 /// Says which part each staff of a document's pages belongs to, reading

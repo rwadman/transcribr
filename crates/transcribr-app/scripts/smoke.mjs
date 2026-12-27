@@ -215,11 +215,43 @@ const flagged = () => opened.flagged.filter(([, i]) => !measures[i].reviewed);
 const second = structuredClone(opened);
 // Its file has a page more, holding another part.
 second.pages.push({ width: 1000, height: 1400 });
+opened.id = 1;
+second.id = 2;
 const docs = [{ label: 'Smoke', doc: opened, instrument: null }];
 let selected = 0;
 const isSecond = () => docs[selected].doc === second;
 const flaggedIn = (doc) => (doc === second ? second.flagged : flagged());
 const show = () => structuredClone({ ...docs[selected].doc, flagged: flaggedIn(docs[selected].doc) });
+/// The bars a person has checked, themselves or by the one they follow.
+const checkedIn = (doc) => doc === second ? 0 : measures.filter((m, i) => m.reviewed || measures[source(i)].reviewed).length;
+// What can be undone, as the Rust side keeps it.
+const past = { undo: [], redo: [] };
+const CHANGES = ['keep_part', 'choose', 'link', 'unlink', 'edit_bars', 'set_markings', 'set_structure', 'move_part', 'remove_part', 'join_part', 'split_part'];
+const state = () => structuredClone({
+  selected, measures, marks,
+  docs: docs.map((d) => ({ label: d.label, instrument: d.instrument, structure: d.doc.structure, bars_checked: d.doc.bars_checked })),
+});
+const refs = () => docs.map((d) => d.doc);
+const music = ({ now }) => JSON.stringify([now.measures, now.marks, now.docs]);
+const goBack = (again) => {
+  const [from, to] = again ? [past.redo, past.undo] : [past.undo, past.redo];
+  const then = from.pop();
+  if (!then) return null;
+  const was = { now: state(), refs: refs() };
+  to.push(was);
+  docs.splice(0, docs.length, ...then.now.docs.map(({ label, instrument, ...rest }, i) => ({ label, instrument, doc: Object.assign(then.refs[i], structuredClone(rest)) })));
+  const differs = (a, b) => a.findIndex((x, i) => JSON.stringify(x) !== JSON.stringify(b[i]));
+  const measure = differs(then.now.measures, was.now.measures);
+  measures.forEach((m, i) => { Object.keys(m).forEach((k) => delete m[k]); Object.assign(m, structuredClone(then.now.measures[i])); });
+  marks.splice(0, marks.length, ...structuredClone(then.now.marks));
+  selected = then.now.selected;
+  const [a, b] = [then.now, was.now].map((s) => s.docs[selected].structure.systems);
+  const line = differs(a, b);
+  docs[selected].doc.place = line >= 0
+    ? { step: 'bars', selected: [line, Math.max(0, differs(a[line].bars, b[line]?.bars ?? []))] }
+    : { step: 'notes', selected: measure >= 0 ? [0, measure] : null };
+  return show();
+};
 const differences = () => isSecond() && second.structure.systems[0].bars[1].keys[0] !== -2
   ? [{ bar: null, number: null, about: 'bar_count', own: 8, others: 9, after: 2 }, { bar: 1, number: 2, about: 'key', others: -2 }]
   : [];
@@ -227,7 +259,7 @@ const view = () => ({
   title: 'Smoke',
   parts: docs.map((d, i) => ({
     label: d.label, instrument: d.instrument, instruments: ['Trombone', 'Bass'], bars: 8,
-    bars_checked: d.doc.bars_checked, flagged: flaggedIn(d.doc).length, reviewed: 0,
+    bars_checked: d.doc.bars_checked, flagged: flaggedIn(d.doc).length, reviewed: 0, measures: 8, checked: checkedIn(d.doc),
     disagreements: i === selected ? differences().length : 0, current: i === selected,
   })),
 });
@@ -253,14 +285,36 @@ const players = () => structuredClone({
   players: docs.map((d, i) => ({ doc: i, part: 0, name: who[i].name ?? who[i].instrument ?? d.label, named: !!who[i].name, instrument: who[i].instrument })),
   instruments: ['Trombone', 'Bass'],
 });
+// Left by a run that crashed.
+window.__recovered = ['Lost', 'Other'].map((title, i) => ({ id: '1/work-' + i, title, file: null, time: 1766000000000 }));
 window.__calls = [];
 window.__TAURI__ = {
   core: {
     invoke: async (cmd, args = {}) => {
+      const before = CHANGES.includes(cmd) && { now: state(), refs: refs() };
+      const answer = await window.__TAURI__.core.answer(cmd, args);
+      if (before && music(before) !== music({ now: state() })) {
+        past.undo.push(before);
+        past.redo = [];
+      }
+      return answer;
+    },
+    answer: async (cmd, args) => {
       __calls.push(cmd);
       switch (cmd) {
+        case 'history': return { undo: past.undo.length > 0, redo: past.redo.length > 0 };
+        case 'undo': return goBack(args.again);
+        case 'cancel_open': window.__cancelled = true; return true;
+        case 'recovered': return structuredClone(window.__recovered);
+        case 'discard_recovered': window.__recovered = window.__recovered.filter((r) => r.id !== args.id); return structuredClone(window.__recovered);
+        case 'open_recovered': window.__tookOver = args.id; return { ...show(), failed: [] };
         case 'initial_files': return ['/smoke.pdf'];
         case 'open_files':
+          if (window.__hold) {
+            await window.__hold;
+            return null;
+          }
+          if (!args.add) Object.assign(past, { undo: [], redo: [] });
           if (args.add) {
             docs.push({ label: 'Low brass', doc: second, instrument: 'Bass' });
             selected = 1;
@@ -370,6 +424,7 @@ window.__TAURI__ = {
   event: { listen: async (name, f) => { if (name === 'settings') window.__settings = (payload) => f({ payload }); } },
   webviewWindow: { getCurrentWebviewWindow: () => ({ listen: async (name, f) => {
     if (name === 'closing') window.__close = () => f({});
+    if (name === 'progress') window.__progress = (payload) => f({ payload });
     if (name === 'menu') window.__menu = (payload) => f({ payload });
   } }) },
   webview: { getCurrentWebview: () => ({ onDragDropEvent: async (f) => {
@@ -723,7 +778,7 @@ const mouse = (target, type, x, y) =>
     {
       const over = () => ['--scan', '--rendered'].map((v) => $('#pages').style.getPropertyValue(v)).join();
       const bars = () => $$('.rendering > :not(.heading, .systems, .endings)');
-      check(!$('#blend').hidden && over() === '1,0' && bars().length === 0, 'rendered: the scan alone at first: ' + over());
+      check(!$('#blend').hidden && over() === '1,1', 'rendered: compared with the scan from the start: ' + over());
       key('r');
       check(over() === '0,1' && $('#pages').classList.contains('only-rendered'), 'rendered: R shows the score alone: ' + over());
       await until(() => bars().length === 8, 10000);
@@ -1436,7 +1491,7 @@ const mouse = (target, type, x, y) =>
     // from bar 4 past the linked 5 and 6 to 7, then around to 2.
     $('.box[data-key="0/3"]').click();
     await wait(200);
-    for (const [bar, status] of [['Bar 7', '2 unflagged bars left'], ['Bar 2', '1 unflagged bar left']]) {
+    for (const [bar, status] of [['Bar 7', '5 of 8 bars checked'], ['Bar 2', '6 of 8 bars checked']]) {
       key('1');
       await wait(200);
       check(text('#measure-title') === bar, 'notes: on to ' + bar + ', not ' + text('#measure-title'));
@@ -1607,13 +1662,13 @@ const mouse = (target, type, x, y) =>
     key('ArrowRight');
     key('ArrowRight');
     await wait(200);
-    check(text('#measure-title') === 'Bar 3', 'steps: → goes through the sure bars, not to ' + text('#measure-title'));
+    check(text('#measure-title') === 'Bar 2', 'steps: → goes through all bars, not to ' + text('#measure-title'));
     $('#to-export').click();
     await until(() => !$('#export').hidden);
     check(shown() === 'export step-export', 'steps: on to the export, not ' + shown());
     $('#back-to-review').click();
     await wait(100);
-    check(shown() === 'review step-notes' && text('#measure-title') === 'Bar 3', 'steps: back to the notes, not ' + shown());
+    check(shown() === 'review step-notes' && text('#measure-title') === 'Bar 2', 'steps: back to the notes, not ' + shown());
     $('#step-export').click();
     await until(() => !$('#export').hidden);
     $('#step-bars').click();
@@ -1621,7 +1676,7 @@ const mouse = (target, type, x, y) =>
     check(shown() === 'review step-bars' && !$('#bars-done').hidden, 'steps: from the export to the bars, not ' + shown());
     $('#step-notes').click();
     await wait(200);
-    check(shown() === 'review step-notes' && text('#measure-title') === 'Bar 3', 'steps: the notes are where they were left: ' + text('#measure-title'));
+    check(shown() === 'review step-notes' && text('#measure-title') === 'Bar 2', 'steps: the notes are where they were left: ' + text('#measure-title'));
     $('#step-bars').click();
     await wait(100);
     check(!$('#step-export').disabled, 'steps: unchanged bars can be exported');
@@ -1637,6 +1692,198 @@ const mouse = (target, type, x, y) =>
     $('#step-notes').click();
     await until(() => stepAt() === 'step-notes');
     check(called('set_structure') === reads + 1 && !$('#step-export').disabled, 'steps: changed bars are read again');
+
+    // Everything can be undone, and redone, where it was.
+    {
+      const mod = (k, more = {}) => key(k, { metaKey: true, ...more });
+      const settle = () => wait(250);
+      await settle();
+      const at = () => text('#measure-title');
+      const checked = () => measures.filter((m) => m.reviewed).length;
+      $('.box[data-key="0/6"]').click();
+      await settle();
+      measures[6].reviewed = false;
+      const before = checked();
+      key('1');
+      await settle();
+      check(checked() === before + 1 && at() !== 'Bar 7' && !$('#undo').disabled, 'undo: a reading is picked, and it goes on: ' + at());
+      mod('z');
+      await settle();
+      check(checked() === before && at() === 'Bar 7' && !$('#redo').disabled, 'undo: not picked, and back at it: ' + at());
+      mod('z', { shiftKey: true });
+      await settle();
+      check(checked() === before + 1, 'undo: picked again');
+      window.__menu('undo');
+      await settle();
+      check(checked() === before && at() === 'Bar 7', 'undo: from the menu');
+      // To a bar beside it, checked or not, and back to one just picked.
+      key('1');
+      await settle();
+      $('.box[data-key="0/7"]').click();
+      await settle();
+      key('ArrowLeft');
+      await settle();
+      check(at() === 'Bar 7', 'arrows: back to a bar already checked: ' + at());
+
+      // While writing, it's what was last written.
+      $('.box[data-key="0/2"]').click();
+      await settle();
+      key('e');
+      await wait(100);
+      const events = () => JSON.stringify(window.__drafted?.[0].reading.voices[0].events.map((e) => e.pitches?.[0].step));
+      check($('#undo').disabled, 'undo: nothing is written yet');
+      key('d');
+      await settle();
+      const one = events();
+      key('a');
+      await settle();
+      const two = events();
+      key('ArrowLeft');
+      mod('z');
+      await settle();
+      check(one !== two && events() === one && !$('#editor').hidden, 'undo: the last note written: ' + [one, two, events()]);
+      mod('z', { shiftKey: true });
+      await settle();
+      check(events() === two, 'undo: and written again: ' + events());
+      key('Escape');
+      await wait(100);
+
+      // Bars: several changes, one at a time, from another step too.
+      $('#step-bars').click();
+      await wait(100);
+      const barline = () => opened.structure.systems[0].bars[2].structure.barline_after ?? JSON.stringify(opened.structure.systems[0].bars[2].structure);
+      const usual = barline();
+      $('.bar-box[data-key="0/2"]').click();
+      button('#barline-after', 'Double').click();
+      await wait(100);
+      const double = barline();
+      button('#barline-after', 'End').click();
+      await wait(100);
+      const end = barline();
+      check(new Set([usual, double, end]).size === 3, 'undo: the barline changes: ' + [usual, double, end]);
+      $('.bar-box[data-key="1/0"]').click();
+      mod('z');
+      await settle();
+      check(barline() === double && text('#bar-title') === 'Bar 3', 'undo: one barline back, and there: ' + barline() + text('#bar-title'));
+      $('#undo').click();
+      await settle();
+      check(barline() === usual, 'undo: and the other: ' + barline());
+      $('#redo').click();
+      await settle();
+      check(barline() === double, 'undo: redone by its button');
+      mod('z');
+      await settle();
+      // Typing has its own.
+      const calls = called('undo');
+      const field = $('#bar-rest-count');
+      field.disabled = false;
+      field.focus();
+      mod('z');
+      check(called('undo') === calls, 'undo: in a field, only what was typed');
+      field.blur();
+    }
+
+    // Bars it isn't sure of have to be looked at, or passed knowingly.
+    {
+      opened.structure.systems[0].bars[1].flags = ['uncertain_barline'];
+      opened.structure.systems[1].bars[2].flags = ['uncertain_barline'];
+      opened.bars_checked = false;
+      opened.place = { step: 'bars', selected: null };
+      reopen();
+      await until(() => !$('#panel-bars-empty').hidden && text('#status').includes('unsure'));
+      check(text('#status').includes('2 unsure'), 'unsure: said above: ' + text('#status'));
+      const reads = called('set_structure');
+      $('#bars-done').click();
+      await wait(50);
+      check($('#unsure-bars').open && called('set_structure') === reads && text('#unsure-bars-text').includes('2 bars'), 'unsure: asked about first');
+      $('#unsure-look').click();
+      await wait(50);
+      check(!$('#unsure-bars').open && text('#bar-title') === 'Bar 2' && !$('#bar-ok').hidden, 'unsure: shows the first: ' + text('#bar-title'));
+      key('n');
+      check(text('#bar-title') === 'Bar 7', 'unsure: N goes to the next: ' + text('#bar-title'));
+      key('p');
+      check(text('#bar-title') === 'Bar 2', 'unsure: and P back: ' + text('#bar-title'));
+      key('ArrowRight');
+      check(text('#bar-title') === 'Bar 3', 'unsure: → to the one beside it: ' + text('#bar-title'));
+      key('p');
+      key('Enter');
+      await wait(100);
+      check(text('#status').includes('1 unsure') && text('#bar-title') === 'Bar 7', 'unsure: Enter says it is right: ' + text('#status') + text('#bar-title'));
+      $('#bars-done').click();
+      await wait(50);
+      $('#unsure-go-on').click();
+      await until(() => stepAt() === 'step-notes');
+      check(stepAt() === 'step-notes', 'unsure: gone on with anyway');
+      await wait(200);
+    }
+
+    // Zooming keeps the place.
+    {
+      const wide = () => Math.round($('.page').getBoundingClientRect().width);
+      const usual = wide();
+      key('+', { metaKey: true });
+      check(Math.abs(wide() - usual * 1.25) < 2 && text('#zoom-usual') === '125%', 'zoom: larger: ' + usual + ' ' + wide());
+      $('#zoom-in').click();
+      $('#zoom-in').click();
+      $('#zoom-in').click();
+      const pages = $('#pages');
+      pages.scrollLeft = 0;
+      check($('.page').getBoundingClientRect().left >= pages.getBoundingClientRect().left, 'zoom: the left edge can be scrolled to');
+      const box = $('.box[data-key="0/5"]').getBoundingClientRect();
+      pages.dispatchEvent(new WheelEvent('wheel', { deltaY: -20, ctrlKey: true, clientX: box.x, clientY: box.y, bubbles: true, cancelable: true }));
+      const now = $('.box[data-key="0/5"]').getBoundingClientRect();
+      check(now.width > box.width * 1.1 && Math.abs(now.x - box.x) < 3 && Math.abs(now.y - box.y) < 3, 'zoom: what is under the pointer stays: ' + [box.x, now.x, box.y, now.y]);
+      key('0', { metaKey: true });
+      check(wide() === usual, 'zoom: back to the usual size');
+    }
+
+    // The list of keys.
+    key('?', { shiftKey: true });
+    check($('#shortcuts').open && text('#shortcut-list').includes('Next bar to check') && text('#shortcut-list').includes('Undo'), 'keys: ? lists them');
+    $('#shortcuts-close').click();
+    check(!$('#shortcuts').open, 'keys: and closes');
+
+    // Reading files says how far it is, and can be given up.
+    {
+      let letGo;
+      window.__hold = new Promise((r) => (letGo = r));
+      const title = text('#measure-title');
+      window.__answer = 'discard';
+      window.__pick = ['/Other.pdf'];
+      $('#open-another').click();
+      await until(() => !$('#loading').hidden);
+      window.__progress({ message: 'Reading page 2 of 4', done: 0.25 });
+      check(text('#loading-detail') === 'Reading page 2 of 4' && $('#loading-done').value === 0.25 && !$('#loading-cancel').hidden, 'loading: says how far it is');
+      key('Escape');
+      await wait(100);
+      check(window.__cancelled && !$('#review').hidden && $('#loading').hidden && text('#measure-title') === title, 'loading: given up, all is as it was');
+      window.__hold = undefined;
+      letGo();
+      await wait(100);
+      check(!$('#review').hidden && $('#toast').hidden, 'loading: and nothing comes of it: ' + text('#toast'));
+      window.__pick = undefined;
+    }
+
+    // Work from before a crash is on the first screen: to discard, which
+    // takes two clicks, or to open, and then it isn't saved yet.
+    {
+      check($$('#recovered-list li').length === 2 && !$('#recovered').hidden, 'recovered: both are listed: ' + text('#recovered'));
+      const discard = $$('#recovered-list .discard')[1];
+      discard.click();
+      await wait(50);
+      check($$('#recovered-list li').length === 2, 'recovered: one click discards nothing');
+      discard.click();
+      await wait(50);
+      check($$('#recovered-list li').length === 1 && text('#recovered-list').startsWith('Lost'), 'recovered: the second does: ' + text('#recovered-list'));
+      $('#save-work').click();
+      await until(() => window.__unsaved === false);
+      check(window.__unsaved === false, 'recovered: all saved before');
+      opened.place = { step: 'notes', selected: [0, 2] };
+      $('#recovered-list li button').click();
+      await until(() => window.__tookOver && !$('#review').hidden && $('#loading').hidden);
+      await wait(300);
+      check(window.__tookOver === '1/work-0' && !$('#review').hidden && window.__unsaved === true, 'recovered: opened, and not saved yet: ' + window.__unsaved);
+    }
 
     // Settings: a changed key works, and shows where it's named.
     key(',', { metaKey: true });
@@ -1677,7 +1924,7 @@ const mouse = (target, type, x, y) =>
     await wait(100);
     check(called('save_work') === savesBefore + 1, 'settings: so does the one with a modifier');
     $('#app-menu').click();
-    check($$('.picture-menu .choice').length === 3, 'menu: has its entries');
+    check($$('.picture-menu .choice').length === 4, 'menu: has its entries');
     button('.picture-menu', 'New window').click();
     await wait(50);
     check($('.picture-menu') === null && window.__opened.length === 0, 'menu: opens a window');
@@ -1751,7 +1998,7 @@ const mouse = (target, type, x, y) =>
       'staff: it is on that line: ' + text('#status') + staffMarks());
     // Backspace takes out what is selected: a bar, a staff or the line.
     const what = () => $('#pages').dataset.selected;
-    const undo = async () => { $('#toast .undo').click(); await wait(50); };
+    const undo = async () => { $('#toast .undo').click(); await wait(100); };
     $('.bar-box[data-key="0/1"]').click();
     await wait(50);
     check(what() === 'bar' && $('#bar-remove kbd') && !$('#remove-line kbd'), 'backspace: a bar is selected: ' + what());

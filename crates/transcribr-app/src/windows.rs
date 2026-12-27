@@ -79,6 +79,21 @@ pub fn menu(app: &AppHandle) -> tauri::Result<()> {
         file.insert(&item("save", "Save Progress")?, 2)?;
         file.insert(&PredefinedMenuItem::separator(app)?, 3)?;
     }
+    if let Some(edit) = menu
+        .items()?
+        .iter()
+        .filter_map(|i| i.as_submenu())
+        .find(|m| m.text().is_ok_and(|t| t == "Edit"))
+    {
+        // The usual ones only undo typing.
+        for usual in edit.items()?.iter().take(2) {
+            if usual.as_predefined_menuitem().is_some() {
+                edit.remove(usual)?;
+            }
+        }
+        edit.insert(&item("undo", "Undo")?, 0)?;
+        edit.insert(&item("redo", "Redo")?, 1)?;
+    }
     app.set_menu(menu)?;
     app.on_menu_event(|app, event| {
         let id = event.id().as_ref();

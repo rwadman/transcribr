@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use transcribr_pipeline::compare::Outline;
@@ -41,6 +42,7 @@ pub struct EditedBar {
     reading: Option<Reading>,
 }
 
+#[derive(Clone)]
 pub struct Doc {
     /// Which document this is while the app runs. Another one when its
     /// pages change.
@@ -58,8 +60,9 @@ pub struct Doc {
     pub bars_checked: bool,
     pub session: Session,
     /// Each page as PNG: the scan, straightened as recognition
-    /// straightened it, so the measure boxes fit it.
-    pub pages: Vec<Vec<u8>>,
+    /// straightened it, so the measure boxes fit it. Shared with the
+    /// document as it was before the last changes.
+    pub pages: Vec<Arc<[u8]>>,
     pub sizes: Vec<PageSize>,
     /// The instrument was picked by hand rather than guessed.
     pub instrument_picked: bool,
@@ -81,6 +84,8 @@ pub struct PageSize {
 /// What the window is told about a newly opened document.
 #[derive(Serialize)]
 pub struct Opened {
+    /// [`Doc::id`]: the pages are the same as long as it is.
+    pub id: u64,
     pub pages: Vec<PageSize>,
     pub session: Session,
     pub flagged: Vec<(usize, usize)>,
@@ -103,7 +108,7 @@ impl Doc {
             session.instrument = transcribr_pipeline::guess_instrument(&session, &inputs)
                 .map(|i| i.name.to_string());
         }
-        let pages = recognized.iter().map(|p| png(&p.display)).collect();
+        let pages = recognized.iter().map(|p| png(&p.display).into()).collect();
         let sizes = recognized
             .iter()
             .map(|p| PageSize {
@@ -131,6 +136,7 @@ impl Doc {
 
     pub fn opened(&self) -> Opened {
         Opened {
+            id: self.id,
             pages: self.sizes.clone(),
             session: self.session.clone(),
             flagged: self.session.flagged(),
@@ -250,6 +256,68 @@ impl Doc {
             self.set_structure(self.structure.clone());
             self.bars_checked = checked;
         }
+    }
+
+    /// Where this document differs from `other`, itself at another time:
+    /// the first bar that does, in the step the change was made in, if this
+    /// is after it (`again`) or else before. `None` if its music is the same.
+    pub fn change_from(&self, other: &Doc, again: bool) -> Option<Place> {
+        if self.structure == other.structure
+            && self.session == other.session
+            && self.bars_checked == other.bars_checked
+        {
+            return None;
+        }
+        // Changing checked bars has them checked again: that was done among
+        // the bars, but checking them leads to the notes.
+        if self.bars_checked && (again || other.bars_checked) {
+            let parts = self.session.parts.iter().zip(&other.session.parts);
+            let selected = parts.enumerate().find_map(|(p, (a, b))| {
+                let differs = |i: &usize| a.measures.get(*i) != b.measures.get(*i);
+                Some((p, (0..a.measures.len()).find(differs)?))
+            });
+            return Some(Place {
+                step: Step::Notes,
+                selected,
+            });
+        }
+        let (lines, others) = (&self.structure.systems, &other.structure.systems);
+        let line = (0..lines.len()).find(|&i| others.get(i) != Some(&lines[i]));
+        let selected = line.map(|i| {
+            let before = others.get(i).map_or(&[][..], |l| &l.bars);
+            let bar = (0..lines[i].bars.len()).find(|&j| before.get(j) != Some(&lines[i].bars[j]));
+            (i, bar.unwrap_or(0))
+        });
+        Some(Place {
+            step: Step::Bars,
+            selected,
+        })
+    }
+
+    /// How many measures a person has checked, by themselves or by the one
+    /// whose music they play.
+    pub fn checked(&self) -> usize {
+        let flagged = self.session.flagged();
+        let parts = self.session.parts.iter().enumerate();
+        let checked = |(p, part): (usize, &transcribr_sanitize::SessionPart)| {
+            let source = |mut i: usize| {
+                // No further than there are measures, should they go round.
+                for _ in 0..part.measures.len() {
+                    match part.measures.get(i).and_then(|m| m.same_as) {
+                        Some(to) => i = to,
+                        None => break,
+                    }
+                }
+                i
+            };
+            let all = part.measures.iter().enumerate();
+            all.filter(|&(i, m)| {
+                let reviewed = |i: usize| part.measures.get(i).is_some_and(|m| m.reviewed);
+                !flagged.contains(&(p, i)) && (m.reviewed || reviewed(source(i)))
+            })
+            .count()
+        };
+        parts.map(checked).sum()
     }
 
     /// The bars have been checked and the notes read into them.
@@ -618,7 +686,7 @@ pub fn next_id() -> u64 {
 pub fn reread(
     structure: &Structure,
     lines: &[RereadLine],
-    pages: &BTreeMap<usize, Vec<u8>>,
+    pages: &BTreeMap<usize, Arc<[u8]>>,
     on_line: impl FnMut(usize),
 ) -> Vec<Reread> {
     let page = |index: usize| decoded(pages.get(&index)?);
@@ -1109,7 +1177,7 @@ pub(crate) mod tests {
             page(vec![staff(10, treble, 2), staff(50, bass, 3)], vec![1, 2]),
         ];
         first.exact = vec![true; 2];
-        first.pages = vec![Vec::new(); 2];
+        first.pages = vec![Vec::new().into(); 2];
         let size = PageSize {
             width: 100,
             height: 100,
