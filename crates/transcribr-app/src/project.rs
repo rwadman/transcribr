@@ -3,6 +3,7 @@
 //! is being worked on. Nothing here knows about the window.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::Serialize;
 use transcribr_musicxml::{common_prefix, own_part, MergeInput};
@@ -13,16 +14,32 @@ use transcribr_sanitize::Session;
 use crate::doc::Doc;
 use crate::work;
 
+/// How many changes can be undone.
+const STEPS: usize = 100;
+
 #[derive(Default)]
 pub struct Project {
-    docs: Vec<Doc>,
+    /// Shared with the score as it was before the last changes, so that
+    /// only the parts changed are there several times.
+    docs: Vec<Arc<Doc>>,
     current: usize,
+    /// The score before each of the last changes, and after each of those
+    /// undone.
+    undo: Vec<State>,
+    redo: Vec<State>,
     /// Where the score was last saved, if nothing has changed since.
     saved: Option<PathBuf>,
     /// How many times the score has changed.
     changes: u64,
     /// The file the work was last saved to or opened from.
     pub file: Option<PathBuf>,
+}
+
+/// The score at some time.
+#[derive(Clone)]
+pub struct State {
+    docs: Vec<Arc<Doc>>,
+    current: usize,
 }
 
 /// What the window is told about the score.
@@ -48,6 +65,10 @@ pub struct PartView {
     pub flagged: usize,
     /// Measures whose reading a person picked or wrote.
     pub reviewed: usize,
+    /// Measures, and how many of them a person has checked: itself or the
+    /// one whose music it plays.
+    pub measures: usize,
+    pub checked: usize,
     /// How many things about it the other parts contradict.
     pub disagreements: usize,
     pub current: bool,
@@ -98,23 +119,116 @@ pub fn group(paths: Vec<PathBuf>) -> Vec<Vec<PathBuf>> {
     groups
 }
 
+impl State {
+    /// As a score of its own.
+    pub fn into_project(self) -> Project {
+        Project {
+            docs: self.docs,
+            current: self.current,
+            ..Project::default()
+        }
+    }
+
+    /// Selects the part that differs from `now`, and the bar in it. With
+    /// other parts than now, it stays where it was.
+    fn go_to_change(&mut self, now: &State, again: bool) {
+        let same_parts = self.docs.len() == now.docs.len()
+            && self.docs.iter().zip(&now.docs).all(|(a, b)| a.id == b.id);
+        if !same_parts {
+            return;
+        }
+        self.current = now.current;
+        // The one being worked on first.
+        let mut order: Vec<usize> = (0..self.docs.len()).collect();
+        order.sort_by_key(|&i| i != now.current);
+        for i in order {
+            if let Some(place) = self.docs[i].change_from(&now.docs[i], again) {
+                Arc::make_mut(&mut self.docs[i]).place = Some(place);
+                self.current = i;
+                return;
+            }
+        }
+        // Something else about them, like who plays: stay.
+        let place = now.docs[self.current].place;
+        Arc::make_mut(&mut self.docs[self.current]).place = place;
+    }
+}
+
 impl Project {
     /// The parts of saved work, at least one, in their order.
     pub fn new(docs: Vec<Doc>, current: usize) -> Project {
         let current = current.min(docs.len() - 1);
         Project {
-            docs,
+            docs: docs.into_iter().map(Arc::new).collect(),
             current,
             ..Project::default()
         }
     }
 
-    pub fn docs(&self) -> &[Doc] {
+    pub fn docs(&self) -> &[Arc<Doc>] {
         &self.docs
     }
 
     pub fn into_docs(self) -> Vec<Doc> {
-        self.docs
+        self.docs.into_iter().map(Arc::unwrap_or_clone).collect()
+    }
+
+    /// The score as it is, to [`Project::remember`] once it has changed or
+    /// to save meanwhile.
+    pub fn state(&self) -> State {
+        State {
+            docs: self.docs.clone(),
+            current: self.current,
+        }
+    }
+
+    /// How many times the score has changed.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// The score was `before` until the change just made, which can now be
+    /// undone.
+    pub fn remember(&mut self, before: State) {
+        self.redo.clear();
+        // Nothing was open.
+        if before.docs.is_empty() {
+            return;
+        }
+        if self.undo.len() == STEPS {
+            self.undo.remove(0);
+        }
+        self.undo.push(before);
+    }
+
+    /// Whether there is something to undo, and to redo.
+    pub fn history(&self) -> (bool, bool) {
+        (!self.undo.is_empty(), !self.redo.is_empty())
+    }
+
+    /// Undoes the last change, or with `again` makes the last one undone
+    /// again, and goes to where it was. False if there is none.
+    pub fn step(&mut self, again: bool) -> bool {
+        let from = if again {
+            &mut self.redo
+        } else {
+            &mut self.undo
+        };
+        let Some(mut to) = from.pop() else {
+            return false;
+        };
+        let now = self.state();
+        to.go_to_change(&now, again);
+        let other = if again {
+            &mut self.undo
+        } else {
+            &mut self.redo
+        };
+        other.push(now);
+        self.docs = to.docs;
+        self.current = to.current;
+        self.changed();
+        true
     }
 
     /// Which of [`Project::docs`] is being worked on.
@@ -135,7 +249,7 @@ impl Project {
                 .iter()
                 .rposition(|d| order(d) <= own)
                 .map_or(0, |i| i + 1);
-            self.docs.insert(at, doc);
+            self.docs.insert(at, Arc::new(doc));
             first = Some(match first {
                 Some(first) if at > first => first,
                 _ => at,
@@ -148,11 +262,12 @@ impl Project {
     /// The part being worked on. There is always one once parts have been
     /// added.
     pub fn current(&mut self) -> &mut Doc {
-        &mut self.docs[self.current]
+        Arc::make_mut(&mut self.docs[self.current])
     }
 
     pub fn part(&mut self, index: usize) -> Result<&mut Doc, String> {
-        self.docs.get_mut(index).ok_or("no such part".to_string())
+        let doc = self.docs.get_mut(index).ok_or("no such part")?;
+        Ok(Arc::make_mut(doc))
     }
 
     pub fn select(&mut self, index: usize) -> Result<(), String> {
@@ -194,8 +309,8 @@ impl Project {
     pub fn join(&mut self, index: usize) -> Result<(), String> {
         self.part(index)?;
         let above = index.checked_sub(1).ok_or("there is no part above it")?;
-        let doc = self.docs.remove(index);
-        self.docs[above].append(doc);
+        let doc = Arc::unwrap_or_clone(self.docs.remove(index));
+        Arc::make_mut(&mut self.docs[above]).append(doc);
         self.current = above;
         self.changed();
         Ok(())
@@ -206,7 +321,7 @@ impl Project {
     /// several parts, one after the other.
     pub fn split(&mut self, index: usize, page: usize) -> Result<(), String> {
         let rest = self.part(index)?.split_off(page)?;
-        self.docs.insert(index + 1, rest);
+        self.docs.insert(index + 1, Arc::new(rest));
         self.current = index + 1;
         self.changed();
         Ok(())
@@ -242,7 +357,7 @@ impl Project {
 
     /// Each part's file name, and how much of the start is the same.
     fn titles(&self) -> (Vec<String>, usize) {
-        let mut titles: Vec<String> = self.docs.iter().map(Doc::title).collect();
+        let mut titles: Vec<String> = self.docs.iter().map(|d| d.title()).collect();
         // Two parts for the same instrument in one file: numbered.
         let named = titles.clone();
         for (i, title) in titles.iter_mut().enumerate() {
@@ -279,7 +394,7 @@ impl Project {
 
     fn parts(&self) -> Vec<PartView> {
         let (titles, common) = self.titles();
-        let outlines: Vec<Outline> = self.docs.iter().map(Doc::outline).collect();
+        let outlines: Vec<Outline> = self.docs.iter().map(|d| d.outline()).collect();
         self.docs
             .iter()
             .enumerate()
@@ -301,6 +416,8 @@ impl Project {
                     .flat_map(|p| &p.measures)
                     .filter(|m| m.reviewed)
                     .count(),
+                measures: doc.session.parts.iter().map(|p| p.measures.len()).sum(),
+                checked: doc.checked(),
                 disagreements: compare::disagreements(&outlines, index).len(),
                 current: index == self.current,
             })
@@ -337,7 +454,7 @@ impl Project {
 
     /// Where the selected part differs from what the others say.
     pub fn disagreements(&self) -> Vec<Disagreement> {
-        let outlines: Vec<Outline> = self.docs.iter().map(Doc::outline).collect();
+        let outlines: Vec<Outline> = self.docs.iter().map(|d| d.outline()).collect();
         compare::disagreements(&outlines, self.current)
     }
 
@@ -349,7 +466,7 @@ impl Project {
         let mut inputs = Vec::new();
         for (doc, title) in self.docs.iter_mut().zip(titles) {
             let label = own_part(&title, common);
-            let written = doc.write(false);
+            let written = Arc::make_mut(doc).write(false);
             if written.fell_back_to_skeleton {
                 blank.push(label.clone());
             }
@@ -659,5 +776,49 @@ mod tests {
         // Changed while it was being saved: the file isn't current.
         p.saved_as(here, written);
         assert_eq!(p.saved(), None);
+    }
+
+    #[test]
+    fn changes_are_undone_and_redone_where_they_were() {
+        let mut p = project(&["Song-Trombone", "Song-Bass"]);
+        assert_eq!(p.history(), (false, false));
+        let change = |p: &mut Project, count| {
+            let before = p.state();
+            p.current().keep_bars(bars(count, 0));
+            p.changed();
+            p.remember(before);
+        };
+        change(&mut p, 3);
+        change(&mut p, 4);
+        p.select(1).unwrap();
+        change(&mut p, 2);
+        p.select(0).unwrap();
+
+        // The bass's, though the trombone is shown.
+        assert!(p.step(false) && p.current_index() == 1);
+        assert!(p.step(false) && p.current_index() == 0);
+        assert_eq!(p.docs()[0].structure, bars(3, 0));
+        assert!(p.step(true));
+        assert_eq!(p.docs()[0].structure, bars(4, 0));
+        // At the bar that is new.
+        let place = p.current().place.unwrap();
+        assert_eq!(place.selected, Some((0, 3)));
+        assert_eq!(p.history(), (true, true));
+        // After another change there is nothing to redo.
+        change(&mut p, 5);
+        assert_eq!(p.history(), (true, false));
+        assert!(!p.step(true));
+    }
+
+    #[test]
+    fn a_removed_part_comes_back() {
+        let mut p = project(&["Song-Trombone", "Song-Bass"]);
+        let before = p.state();
+        p.remove(1).unwrap();
+        p.remember(before);
+        assert!(p.step(false));
+        assert_eq!(labels(&p), ["Trombone", "Bass"]);
+        assert!(p.step(true));
+        assert_eq!(p.docs().len(), 1);
     }
 }

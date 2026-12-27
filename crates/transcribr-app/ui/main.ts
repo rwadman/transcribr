@@ -29,7 +29,7 @@ import {
   versesOf,
 } from "./markings.js";
 import { el } from "./dom.js";
-import { ActionId, actionOf, isMac, keyOf, labelKeys, shown } from "./keys.js";
+import { ActionId, actionOf, isMac, keyOf, labelKeys, pressed, shown } from "./keys.js";
 import { closeMenu, Menu, openMenu } from "./menu.js";
 import { joinLines, joinTies, PlacedBox, PlacedSnippet, renderPlaced, renderSnippet, Snippet } from "./notation.js";
 import { startPanel } from "./panel.js";
@@ -65,6 +65,8 @@ import {
   warningNote,
 } from "./parts.js";
 import { baseName, Settings, showSettings, startSettings, takeSettings } from "./settings.js";
+import { showShortcuts, startShortcuts } from "./shortcuts.js";
+import { startZoom, zoomKey } from "./zoom.js";
 import {
   addLine,
   betterBars,
@@ -164,6 +166,8 @@ interface Session {
 }
 
 interface Opened {
+  /// Another one once the pages are others.
+  id?: number;
   pages: { width: number; height: number }[];
   session: Session;
   flagged: [number, number][];
@@ -333,8 +337,9 @@ let lookalikesOfCurrent: number[] = [];
 /// ("followers").
 let picking: "source" | "followers" | null = null;
 
-/// How far the page is from the scan (0) to the score as read (1).
-let blend = 0;
+/// How far the page is from the scan (0) to the score as read (1). In the
+/// middle to begin with: what doesn't match stands out.
+let blend = 0.5;
 
 /// Changes made to the open score, and how many of them are saved.
 let changes = 0;
@@ -353,6 +358,7 @@ function show(screen: Screen) {
   $("steps").hidden = screen !== "review" && screen !== "export";
   $("review-actions").hidden = screen !== "review";
   $("save-work").hidden = screen !== "review" && screen !== "export";
+  $("history").hidden = $("save-work").hidden;
   tellUnsaved();
   updateStatus();
 }
@@ -406,6 +412,67 @@ function markChanged() {
   notation.clear();
   renderScore();
   tellUnsaved();
+  // Once what is being changed has been sent.
+  setTimeout(showHistory);
+}
+
+// ---- Undo ----
+
+/// Whether there is anything to undo, and to redo.
+async function showHistory() {
+  if (draft) {
+    showUndoable(written.length > 0, unwritten.length > 0);
+    return;
+  }
+  if (!doc) return;
+  try {
+    await sending;
+    const { undo, redo } = await invoke<{ undo: boolean; redo: boolean }>("history");
+    if (!draft) showUndoable(undo, redo);
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+function showUndoable(undo: boolean, redo: boolean) {
+  $<HTMLButtonElement>("undo").disabled = !undo;
+  $<HTMLButtonElement>("redo").disabled = !redo;
+}
+
+/// Undoes the last change, or makes it `again`, and goes to where it was.
+/// While a bar is being written, that is what was last written in it.
+async function undo(again = false) {
+  if (draft) {
+    undoWriting(again);
+    return;
+  }
+  if (!doc || !$("rereading").hidden || ($("review").hidden && $("export").hidden)) return;
+  // Pressed several times, each counts.
+  while (switching) await switching;
+  if (draft) return;
+  const what = again ? "redo it" : "undo it";
+  await changeParts(what, async () => {
+    const opened = await invoke<Opened | null>("undo", { again });
+    if (!opened) return;
+    const exporting = !$("export").hidden;
+    await goBackTo(opened);
+    markChanged();
+    if (exporting && opened.bars_checked) await showExport();
+  });
+}
+
+/// Shows the part as it was, or is again.
+async function goBackTo(opened: Opened) {
+  if (opened.id === undefined || opened.id !== doc?.id) {
+    await load(opened);
+    return;
+  }
+  setPicking(null);
+  setDrawing(false);
+  closeEditor();
+  await refreshParts();
+  takeOpened(opened);
+  goToPlace(opened);
 }
 
 let asking = false;
@@ -429,27 +496,51 @@ const measureAt = (k: Key) => doc!.session.parts[k[0]].measures[k[1]];
 
 // ---- Opening ----
 
+/// Counted up when files start to be read and when that is given up.
+let reading = 0;
+/// Where to go back to if it is.
+let readingFrom: Screen = "start";
+
+async function cancelReading() {
+  // Too late: they are about to be shown.
+  if ($("loading").hidden || !(await invoke<boolean>("cancel_open"))) return;
+  reading++;
+  replacing = false;
+  show(readingFrom);
+}
+
+/// Shows that something is being read, with how far it is if `steps`.
+function showReading(title: string, detail: string, steps: boolean) {
+  readingFrom = (["review", "export"] as Screen[]).find((s) => !$(s).hidden) ?? "start";
+  $("loading-title").textContent = title;
+  $("loading-detail").textContent = detail;
+  $("loading-done").hidden = !steps;
+  $("loading-done").removeAttribute("value");
+  $("loading-cancel").hidden = !steps;
+  show("loading");
+}
+
 /// Opens files as a new piece, or as more parts of this one.
 async function openFiles(paths: string[], add = false) {
   if (paths.length === 0 || (!add && !(await mayLeave()))) return;
-  const back = (["review", "export"] as Screen[]).find((s) => !$(s).hidden) ?? "start";
   clearTimeout(partsTimer);
   if (add) await sendBars();
   replacing = !add;
   const saved = paths.every((p) => /\.transcribr$/i.test(p));
   const what = paths.length === 1 ? baseName(paths[0]) : `${paths.length} files`;
-  $("loading-title").textContent = `${saved ? "Opening" : "Reading"} ${what}…`;
-  $("loading-detail").textContent = saved ? "" : "Finding staves, bars and notes";
-  show("loading");
-  let opened: OpenedFiles;
+  showReading(`${saved ? "Opening" : "Reading"} ${what}…`, "", !saved);
+  const ticket = ++reading;
+  let opened: OpenedFiles | null;
   try {
-    opened = await invoke<OpenedFiles>("open_files", { paths, add });
+    opened = await invoke<OpenedFiles | null>("open_files", { paths, add });
   } catch (e) {
+    if (ticket !== reading) return;
     replacing = false;
-    show(back);
+    show(readingFrom);
     toast(`Couldn't read that file: ${e}`);
     return;
   }
+  if (!opened || ticket !== reading) return;
   if (add) changes++;
   else changes = savedChanges = 0;
   replacing = false;
@@ -461,6 +552,55 @@ async function openFiles(paths: string[], add = false) {
     toast(`Couldn't show it: ${e}`);
   }
   if (opened.failed.length) toast(`Couldn't read ${opened.failed.join("; ")}`);
+}
+
+/// Work from before the app ended without saving it.
+interface Recovered {
+  id: string;
+  title: string;
+  file: string | null;
+  time: number;
+}
+
+function showRecovered(found: Recovered[]) {
+  $("recovered").hidden = found.length === 0;
+  $("recovered-list").replaceChildren(
+    ...found.map((work) => {
+      const when = new Date(work.time).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+      const open = el("button", { title: work.file ?? "Never saved" }, el("span", { className: "part-name" }, work.title), el("span", { className: "hint" }, when));
+      open.addEventListener("click", () => openRecovered(work));
+      const discard = el("button", { className: "link discard", title: "Delete this work for good" }, "Discard");
+      discard.addEventListener("click", async () => {
+        // It can't be undone, so it takes two clicks.
+        if (!discard.dataset.sure) {
+          discard.dataset.sure = "yes";
+          discard.textContent = "Really discard?";
+          return;
+        }
+        try {
+          showRecovered(await invoke<Recovered[]>("discard_recovered", { id: work.id }));
+        } catch (e) {
+          toast(`Couldn't discard it: ${e}`);
+        }
+      });
+      return el("li", {}, open, discard);
+    }),
+  );
+}
+
+async function openRecovered({ id, title }: Recovered) {
+  showReading(`Opening ${title}…`, "", false);
+  try {
+    const opened = await invoke<OpenedFiles>("open_recovered", { id });
+    // It isn't saved yet.
+    [changes, savedChanges] = [1, 0];
+    tellUnsaved();
+    await load(opened);
+  } catch (e) {
+    show("start");
+    toast(`Couldn't open it: ${e}`);
+    showRecovered(await invoke<Recovered[]>("recovered"));
+  }
 }
 
 async function pickAndOpen(add: boolean) {
@@ -521,9 +661,13 @@ async function load(opened: Opened) {
   takeOpened(opened);
   renderPages();
   $("pages").scrollTop = 0;
-  // A part, like saved work, goes on where it was left.
-  const { place } = opened;
-  if (place ? place.step === "notes" : opened.bars_checked) {
+  goToPlace(opened);
+  showHistory();
+}
+
+/// A part, like saved work, goes on where it was left.
+function goToPlace({ place, bars_checked }: Opened) {
+  if (place ? place.step === "notes" : bars_checked) {
     enterNotes(place?.selected);
   } else {
     enterBars();
@@ -670,7 +814,7 @@ function partsChanged() {
   if (!doc || !together()) return;
   partsTimer = window.setTimeout(async () => {
     // Between two parts, these bars may not be the selected one's.
-    if (switching) return;
+    if (switching || !$("rereading").hidden) return;
     const of = doc;
     try {
       await sendBars();
@@ -685,13 +829,16 @@ function partsChanged() {
 
 /// Where this part was left, and the bars being checked as they are now,
 /// to the Rust side: they're there when the part is shown again.
-async function sendBars() {
+function sendBars(): Promise<unknown> {
   clearTimeout(partsTimer);
-  if (!doc) return;
+  if (!doc) return Promise.resolve();
   const inBars = step === "bars";
   const place: Place = { step, selected: inBars ? currentBar : current };
-  await invoke("keep_part", { structure: inBars ? bars : null, place });
+  const now = { structure: inBars ? structuredClone(bars) : null, place };
+  // One after the other: each can be undone.
+  return (sending = sending.catch(() => {}).then(() => invoke("keep_part", now)));
 }
+let sending: Promise<unknown> = Promise.resolve();
 
 /// The differences at a bar (`null`: all of them).
 const differencesAt = (key: BarKey | null) =>
@@ -1083,19 +1230,17 @@ function updateStatus(compare = true) {
     const total = barCount(bars);
     const unsure = allBars(bars).filter((k) => barAt(bars, k).flags.length > 0).length;
     const lines = bars.systems.length;
-    status.textContent = `${total} bar${total === 1 ? "" : "s"} on ${lines} line${lines === 1 ? "" : "s"}${unsure ? ` · ${unsure} to check` : ""}${differences.length ? ` · ${differences.length} unlike the other parts` : ""}`;
+    status.textContent = `${total} bar${total === 1 ? "" : "s"} on ${lines} line${lines === 1 ? "" : "s"}${unsure ? ` · ${unsure} unsure` : ""}${differences.length ? ` · ${differences.length} unlike the other parts` : ""}`;
     ($("prev") as HTMLButtonElement).disabled = !unsureBar(-1);
     ($("next") as HTMLButtonElement).disabled = !unsureBar(1);
     return;
   }
-  const reviewed = doc.session.parts.flatMap((p) => p.measures).filter((m) => m.reviewed).length;
-  const open = unresolved().length;
+  const all = allMeasures();
+  const done = all.filter(isDone).length;
   status.textContent =
-    open === 0
-      ? `All bars checked${reviewed ? ` · ${reviewed} picked by you` : ""}`
-      : flagged.length === 0
-        ? `${open} unflagged bar${open === 1 ? "" : "s"} left · ${reviewed} done`
-        : `${flagged.length} bar${flagged.length === 1 ? "" : "s"} to check · ${reviewed} done`;
+    done === all.length
+      ? "All bars checked"
+      : `${done} of ${all.length} bars checked${flagged.length ? ` · ${flagged.length} unsure` : ""}`;
   ($("prev") as HTMLButtonElement).disabled = !neighbour(-1);
   ($("next") as HTMLButtonElement).disabled = !neighbour(1);
 }
@@ -1316,6 +1461,8 @@ async function choose(key: Key, reading: number) {
   markChanged();
   onward();
 }
+
+const allMeasures = (): Key[] => doc!.session.parts.flatMap((part, p) => part.measures.map((_, i): Key => [p, i]));
 
 /// The bars not settled yet, flagged or not: recognition can be wrong
 /// without knowing it. A bar playing another's music is settled with that
@@ -1823,10 +1970,12 @@ function selectLine(line: number) {
   showBar(currentBar);
 }
 
-/// After a change to the bars: redraw them and the current one.
-function changed() {
+/// After a change to the bars: redraw them and the current one. It can be
+/// undone, unless it's only a step of one (`whole`).
+function changed(whole = true) {
   barsChanged = true;
   markChanged();
+  if (whole) sendBars().catch((e) => toast(`Couldn't keep that change: ${e}`));
   renderOverlay();
   showBar(currentBar);
   updateStatus();
@@ -1973,6 +2122,7 @@ function showBar(key: BarKey | null) {
       ? bar.flags.map((f) => el("li", {}, BAR_REASONS[f] ?? reason(f)))
       : [el("li", { className: "ok" }, "Looks fine")]),
   );
+  $("bar-ok").hidden = bar.flags.length === 0;
   drawPagePart($<HTMLCanvasElement>("bar-crop"), system.page, lineBounds(i, bar), system.staves[0][1] - system.staves[0][0]);
 
   $("bar-signatures").replaceChildren(...signatureTiles(key, partsOf(system), changeBar));
@@ -2000,6 +2150,13 @@ function showBar(key: BarKey | null) {
   }
 
   showEnding(key);
+  // What is set there, as it's folded away; open for what is about staves.
+  const over = endingAt(bars, allBars(bars).findIndex((k) => sameBar(k, key)));
+  $("more-summary").textContent = [
+    over ? `ending ${endingName(over.numbers)}` : "",
+    staves > 1 ? `${staves} staves` : "",
+  ].filter(Boolean).join(" · ");
+  if (selected === "staff" || drawingOnto !== null) $<HTMLDetailsElement>("more-fields").open = true;
 
   $("remove-line").hidden = bars.systems.length < 2;
   const removes = (what: typeof selected) => (selected === what ? [" ", el("kbd", {}, "⌫")] : []);
@@ -2080,7 +2237,6 @@ function selectStaff(staff: number) {
 /// Changes which staves and lines there are, and selects the line whose
 /// index `f` returns, if any. It can be undone.
 function regroup(message: string, f: () => number | null) {
-  const before = structuredClone(bars);
   const [at, staff, what] = [currentBar, currentStaff, selected];
   const line = f();
   currentBar = line === null ? null : [line, Math.min(at?.[1] ?? 0, bars.systems[line].bars.length - 1)];
@@ -2088,10 +2244,15 @@ function regroup(message: string, f: () => number | null) {
   if (selected === "staff" && line !== null && bars.systems[line].staves.length < 2) selected = "line";
   splitting = false;
   changed();
-  toastUndo(message, () => {
-    bars = before;
-    [currentBar, currentStaff, selected] = [at, staff, what];
-    changed();
+  toastUndo(message, async () => {
+    await undo();
+    // With the same selected as then, too.
+    if (step !== "bars" || !at || !bars.systems[at[0]]?.bars[at[1]]) return;
+    selectBar(at);
+    currentStaff = Math.min(staff, bars.systems[at[0]].staves.length - 1);
+    selected = what;
+    updateBarBoxes();
+    showBar(currentBar);
   });
 }
 
@@ -2121,6 +2282,14 @@ function showLines() {
       return bars.systems.length > 1 ? el("li", {}, item, remove) : el("li", {}, item);
     }),
   );
+}
+
+/// The current bar is right as it is: on to the next one to check.
+function barIsRight() {
+  if (!currentBar || !barAt(bars, currentBar).flags.length) return;
+  changeBar(() => {});
+  const next = unsureBar(1) ?? allBars(bars).find((k) => barAt(bars, k).flags.length > 0);
+  if (next) selectBar(next);
 }
 
 /// The next (+1) or previous (-1) bar recognition is unsure of, or that
@@ -2165,6 +2334,7 @@ async function readInto(structure: Structure) {
   $("rereading-detail").textContent = "";
   $("rereading").hidden = false;
   try {
+    await sending;
     takeOpened(await invoke<Opened>("set_structure", { structure }));
   } finally {
     $("rereading").hidden = true;
@@ -2210,9 +2380,20 @@ async function changeSignature(measure: Key, key: BarKey, f: (bar: Bar) => void)
 
 /// The bars are right: the notes are read into them, unless they have
 /// been already.
-async function confirmBars() {
+/// Those nobody has looked at are asked about first, unless `anyway`.
+async function confirmBars(anyway = false) {
   if (notesRead()) {
     enterNotes(leftAt);
+    return;
+  }
+  const unsure = allBars(bars).filter((k) => barAt(bars, k).flags.length > 0).length;
+  if (unsure && !anyway) {
+    $("unsure-bars-text").textContent =
+      unsure === 1
+        ? "transcribr isn't sure of one bar (orange), and you haven't checked it."
+        : `transcribr isn't sure of ${unsure} bars (orange), and you haven't checked them.`;
+    $("unsure-look").textContent = unsure === 1 ? "Look at it" : "Look at them";
+    $<HTMLDialogElement>("unsure-bars").showModal();
     return;
   }
   clearTimeout(partsTimer);
@@ -2362,7 +2543,7 @@ async function takeLine(line: number, clicked: number | null = null) {
   setDrawing(false);
   currentBar = [line, 0];
   currentStaff = 0;
-  changed();
+  changed(false);
   selectBar([line, 0]);
   const drawn = bars.systems[line].bars[0];
   // This takes a moment: nothing can be changed meanwhile.
@@ -2504,6 +2685,8 @@ function barKey(e: KeyboardEvent): boolean {
     if (!e.repeat) removeSelected();
   } else if (action === "join") {
     joinBars(currentBar);
+  } else if (e.key === "Enter" && !(e.target instanceof HTMLElement && e.target.closest("button, summary, a"))) {
+    barIsRight();
   } else {
     return false;
   }
@@ -3663,6 +3846,7 @@ function openEditor(first = current?.[1], last = first) {
   $("same-bars").hidden = true;
   $("editor").hidden = false;
   renderEditor();
+  showHistory();
 }
 
 /// How high a staff is drawn in the editor of several bars, and the room
@@ -3776,7 +3960,34 @@ function closeEditor() {
   $("markings").hidden = false;
   $("same-bars").hidden = false;
   $("editor").hidden = true;
+  [written, unwritten] = [[], []];
   tellUnsaved();
+  showHistory();
+}
+
+/// The bars being written, at some time.
+type Written = { measure: number; state: string; follows: number | null; active: boolean }[];
+/// Before each of the last changes to them, and after each of those undone.
+let written: Written[] = [];
+let unwritten: Written[] = [];
+
+const writtenNow = (): Written =>
+  writingBars.map((b) => ({ measure: b.measure, state: b.draft.state(), follows: b.follows, active: b.draft === draft }));
+
+function undoWriting(again: boolean) {
+  const [from, to] = again ? [unwritten, written] : [written, unwritten];
+  const then = from.pop();
+  if (!then) return;
+  to.push(writtenNow());
+  for (const { measure, state, follows, active } of then) {
+    const bar = writingBars.find((b) => b.measure === measure);
+    if (!bar) continue;
+    bar.draft.restore(state);
+    bar.follows = follows;
+    if (active) draft = bar.draft;
+  }
+  renderEditor();
+  showHistory();
 }
 
 /// Closes it; after several bars, back to the one it was opened from.
@@ -4016,7 +4227,14 @@ function edit(change: () => void) {
   (document.activeElement as HTMLElement | null)?.blur();
   const followers = writingBars.filter((b) => b.follows !== null);
   const before = followers.map((b) => JSON.stringify(b.draft.reading()));
+  const [music, all] = [JSON.stringify(writingBars.map((b) => b.draft.reading())), writtenNow()];
   change();
+  // Going from note to note is nothing to undo.
+  if (JSON.stringify(writingBars.map((b) => b.draft.reading())) !== music) {
+    written.push(all);
+    unwritten = [];
+    showHistory();
+  }
   // Written in, it no longer plays the same as another.
   followers.forEach((b, k) => {
     if (JSON.stringify(b.draft.reading()) !== before[k]) b.follows = null;
@@ -4131,7 +4349,8 @@ async function showExport() {
   }
   const many = together();
   const bars = Math.max(0, ...project.parts.map((p) => p.bars));
-  const reviewed = project.parts.reduce((n, p) => n + p.reviewed, 0);
+  const total = project.parts.reduce((n, p) => n + p.measures, 0);
+  const checked = project.parts.reduce((n, p) => n + p.checked, 0);
   const left = project.parts.reduce((n, p) => n + p.flagged, 0);
   const open = project.parts.filter((p) => !p.bars_checked).length;
   const parts = many ? project.parts.length : doc!.session.parts.length;
@@ -4139,7 +4358,7 @@ async function showExport() {
   $("export-summary").textContent = [
     `${bars} bar${bars === 1 ? "" : "s"}`,
     parts > 1 ? `${parts} parts` : "",
-    reviewed ? `${reviewed} picked by you` : "",
+    `${checked === total ? "all" : checked || "none"} checked by you`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -4147,9 +4366,9 @@ async function showExport() {
     ? `${left} bar${left === 1 ? " is" : "s are"} still unchecked. They get a red “?” in MuseScore so you can find them there.`
     : many && open
       ? "The bars of some parts haven't been checked."
-      : reviewed
-        ? "Every bar transcribr was unsure of has been checked."
-        : "transcribr was sure of every bar.";
+      : checked === total
+        ? "You have checked every bar."
+        : "transcribr was sure of the notes in the bars you haven't checked, but it can be wrong: compare them with the page.";
   $("export-result").textContent = "";
   $("export-warnings").replaceChildren();
   $("export-parts").hidden = !many;
@@ -4289,28 +4508,35 @@ $("open").addEventListener("click", () => pickAndOpen(false));
 $("open-another").addEventListener("click", () => pickAndOpen(false));
 $("add-part").addEventListener("click", () => pickAndOpen(true));
 $("export-add-part").addEventListener("click", () => pickAndOpen(true));
-$("prev").addEventListener("click", () => {
+/// To the next (+1) or previous (-1) bar to check.
+function goToUnsure(direction: 1 | -1) {
   if (step === "bars") {
-    const k = unsureBar(-1);
+    const k = unsureBar(direction);
     if (k) selectBar(k);
     return;
   }
-  const k = neighbour(-1);
+  const k = neighbour(direction);
   if (k) select(k);
-});
-$("next").addEventListener("click", () => {
-  if (step === "bars") {
-    const k = unsureBar(1);
-    if (k) selectBar(k);
-    return;
-  }
-  const k = neighbour(1);
-  if (k) select(k);
-});
+}
+$("prev").addEventListener("click", () => goToUnsure(-1));
+$("next").addEventListener("click", () => goToUnsure(1));
 $("step-bars").addEventListener("click", goToBars);
 $("step-notes").addEventListener("click", goToNotes);
 $("step-export").addEventListener("click", goToExport);
-$("bars-done").addEventListener("click", confirmBars);
+$("bars-done").addEventListener("click", () => confirmBars());
+$("bar-ok").addEventListener("click", barIsRight);
+$("unsure-go-on").addEventListener("click", () => {
+  $<HTMLDialogElement>("unsure-bars").close();
+  confirmBars(true);
+});
+$("unsure-look").addEventListener("click", () => {
+  $<HTMLDialogElement>("unsure-bars").close();
+  const first = allBars(bars).find((k) => barAt(bars, k).flags.length > 0);
+  if (first) selectBar(first);
+});
+$("undo").addEventListener("click", () => undo());
+$("redo").addEventListener("click", () => undo(true));
+$("loading-cancel").addEventListener("click", cancelReading);
 $("bar-rest").addEventListener("change", () =>
   changeBar((b) => (b.multi_rest = $<HTMLInputElement>("bar-rest").checked ? Math.max(2, b.multi_rest ?? 2) : null)),
 );
@@ -4339,6 +4565,8 @@ const resized = () => {
 };
 window.addEventListener("resize", resized);
 startPanel(resized);
+startZoom();
+startShortcuts();
 $("bar-join-prev").addEventListener("click", () => {
   if (currentBar && currentBar[1] > 0) joinBars([currentBar[0], currentBar[1] - 1]);
 });
@@ -4437,12 +4665,39 @@ for (const [id, act] of [
   });
 }
 
+/// Undoes what was typed in the field the focus is in, or else [`undo`].
+function undoTyped(again: boolean) {
+  const at = document.activeElement;
+  if (at instanceof HTMLInputElement && ["text", "number"].includes(at.type)) document.execCommand(again ? "redo" : "undo");
+  else undo(again);
+}
+
 document.addEventListener("keydown", (e) => {
   if (!$("rereading").hidden) {
     e.preventDefault();
     return;
   }
   if (document.querySelector("dialog[open]")) return;
+  if (!$("loading").hidden) {
+    if (e.key === "Escape" && !$("loading-cancel").hidden) cancelReading();
+    return;
+  }
+  const key = pressed(e);
+  const typing = e.target instanceof HTMLInputElement && e.target.type === "text";
+  if (key === "Mod+Z" || key === "Mod+Shift+Z" || (key === "Mod+Y" && !isMac)) {
+    e.preventDefault();
+    undoTyped(key !== "Mod+Z");
+    return;
+  }
+  if (!$("review").hidden && zoomKey(key)) {
+    e.preventDefault();
+    return;
+  }
+  if (e.key === "?" && !typing) {
+    e.preventDefault();
+    showShortcuts();
+    return;
+  }
   const anywhere = APP_ACTIONS[actionOf(e, "app")!];
   if (anywhere) {
     e.preventDefault();
@@ -4470,6 +4725,11 @@ document.addEventListener("keydown", (e) => {
   const slider = e.target === $("blend-amount");
   if (slider && /^(Arrow|Page|Home|End)/.test(e.key)) return;
   if ((e.target instanceof HTMLInputElement && !slider) || e.target instanceof HTMLSelectElement) return;
+  if (action === "next_unsure" || action === "previous_unsure") {
+    goToUnsure(action === "next_unsure" ? 1 : -1);
+    e.preventDefault();
+    return;
+  }
   if (step === "bars") {
     if (barKey(e)) e.preventDefault();
     return;
@@ -4492,7 +4752,7 @@ document.addEventListener("keydown", (e) => {
     openEditor();
     e.preventDefault();
   } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-    const k = neighbour(e.key === "ArrowRight" ? 1 : -1);
+    const k = neighbour(e.key === "ArrowRight" ? 1 : -1, allMeasures());
     if (k) select(k);
     e.preventDefault();
   } else if (current && e.key === "0") {
@@ -4506,8 +4766,9 @@ document.addEventListener("keydown", (e) => {
 });
 
 const thisWindow = tauri.webviewWindow.getCurrentWebviewWindow();
-thisWindow.listen<{ message: string }>("progress", (e) => {
+thisWindow.listen<{ message: string; done: number | null }>("progress", (e) => {
   $("loading-detail").textContent = e.payload.message;
+  if (e.payload.done !== null) $<HTMLProgressElement>("loading-done").value = e.payload.done;
   $("rereading-detail").textContent = e.payload.message;
 });
 
@@ -4532,16 +4793,26 @@ tauri.webview.getCurrentWebview().onDragDropEvent((e) => {
   }
 });
 
-thisWindow.listen<ActionId>("menu", (e) => {
+// Once: the work itself is as it was.
+thisWindow.listen<string>("not_copied", (e) => {
+  toast(`Unsaved work can't be kept in case of a crash, so save your progress now and then. (${e.payload})`);
+});
+
+thisWindow.listen<ActionId | "undo" | "redo">("menu", (e) => {
+  if (e.payload === "undo" || e.payload === "redo") {
+    if ($("rereading").hidden) undoTyped(e.payload === "redo");
+    return;
+  }
   if ($("rereading").hidden && !document.querySelector("dialog[open]")) APP_ACTIONS[e.payload]?.();
 });
 $("app-menu").addEventListener("click", () => {
   const items: [ActionId, string][] = [["new_window", "New window"], ["open", "Open…"], ["settings", "Settings…"]];
+  const choices = items.map(([value, label]) => ({ value: value as string, drawn: "", name: label, caption: shown(keyOf(value)), wide: true }));
   openMenu($("app-menu"), {
-    choices: items.map(([value, label]) => ({ value, drawn: "", name: label, caption: shown(keyOf(value)), wide: true })),
+    choices: [...choices, { value: "shortcuts", drawn: "", name: "Keys", caption: "?", wide: true }],
     columns: 4,
     current: "",
-    pick: (value) => APP_ACTIONS[value as ActionId]?.(),
+    pick: (value) => (value === "shortcuts" ? showShortcuts() : APP_ACTIONS[value as ActionId]?.()),
   });
 });
 
@@ -4559,3 +4830,4 @@ invoke<Settings>("settings").then(settingsChanged);
 invoke<string[]>("initial_files").then((paths) => {
   if (paths.length) openFiles(paths);
 });
+invoke<Recovered[]>("recovered").then(showRecovered, (e) => console.error(e));

@@ -24,6 +24,9 @@ export interface PartView {
   bars: number;
   bars_checked: boolean;
   flagged: number;
+  /// Its measures, and how many of them a person has checked.
+  measures: number;
+  checked: number;
   reviewed: number;
   disagreements: number;
   current: boolean;

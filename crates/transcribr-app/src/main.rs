@@ -8,6 +8,7 @@ mod doc;
 mod project;
 #[cfg(target_os = "macos")]
 mod quit;
+mod recovery;
 mod settings;
 mod windows;
 mod work;
@@ -15,11 +16,13 @@ mod work;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 use doc::{Doc, DraftBar, Drafted, EditedBar, Opened};
 use project::{PlayerView, Project, ProjectView};
+use recovery::{Found, Store};
 use serde::Serialize;
 use settings::{Appearance, SaveAs, Settings};
 use tauri::ipc::{CommandArg, CommandItem, InvokeError, Response};
@@ -44,6 +47,8 @@ struct AppState {
     settings: Mutex<Settings>,
     /// Quitting: once a window has been dealt with, so are the others.
     quitting: AtomicBool,
+    /// Where copies of unsaved work go; not there if it can't be made.
+    copies: OnceLock<Store>,
 }
 
 impl AppState {
@@ -89,6 +94,24 @@ struct Work {
     correcting: tauri::async_runtime::Mutex<()>,
     /// The window has work that isn't saved: ask before closing it.
     unsaved: AtomicBool,
+    /// Which reading of files is going on, or 0: one that is given up isn't
+    /// any more.
+    reading: AtomicU64,
+    /// Held while the unsaved work is copied, or its copy removed.
+    copied: Mutex<Copied>,
+}
+
+/// How far the copy of a window's unsaved work has come.
+#[derive(Default)]
+struct Copied {
+    /// [`Project::changes`] of the copy there is.
+    at: Option<u64>,
+    /// The same when it was last looked at.
+    seen: Option<u64>,
+    /// How many looks ago it was copied.
+    age: u32,
+    /// It couldn't be copied, and the person knows.
+    failed: bool,
 }
 
 /// The [`Work`] of the window a command came from.
@@ -133,23 +156,193 @@ impl Work {
         &self,
         f: impl FnOnce(&mut Doc) -> Result<T, E>,
     ) -> Result<T, E> {
-        self.with_project(|project| {
+        self.change(|project| {
             let done = f(project.current())?;
             project.changed();
             Ok(done)
         })
     }
+
+    /// [`Work::with_project`], for what may change the score: if it did, it
+    /// can be undone.
+    fn change<T, E: From<String>>(
+        &self,
+        f: impl FnOnce(&mut Project) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.with_project(|project| {
+            let (before, changes) = (project.state(), project.changes());
+            let done = f(project)?;
+            if project.changes() != changes {
+                project.remember(before);
+            }
+            Ok(done)
+        })
+    }
+
+    /// What was read as `ticket` can go in the window: from here on it's
+    /// too late to give it up. False if it was.
+    fn finish(&self, ticket: u64) -> bool {
+        let reading = &self.reading;
+        let order = Ordering::SeqCst;
+        reading.compare_exchange(ticket, 0, order, order).is_ok()
+    }
+
+    fn copied(&self) -> MutexGuard<'_, Copied> {
+        self.copied.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Copies the work to `store`, if it isn't saved and has changed since it
+    /// was copied. Looked at every [`LOOK`]: once nobody has changed anything
+    /// since the last look, or after some with changes.
+    fn copy_to(&self, store: &Store, label: &str) -> Result<(), String> {
+        let mut copied = self.copied();
+        if !self.unsaved.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let now = self.with_project::<_, String>(|p| Ok((p.state(), p.changes(), p.file.clone())));
+        let Ok((state, changes, file)) = now else {
+            return Ok(());
+        };
+        copied.age += 1;
+        let settled = copied.seen.replace(changes) == Some(changes);
+        if copied.at == Some(changes) || !(settled || copied.age > 4) {
+            return Ok(());
+        }
+        // The project isn't held meanwhile: many pages take a moment.
+        store.keep(label, &state.into_project(), file)?;
+        (copied.at, copied.age) = (Some(changes), 0);
+        Ok(())
+    }
+}
+
+/// How often unsaved work is looked at, to be copied.
+const LOOK: Duration = Duration::from_secs(4);
+
+/// Copies the unsaved work of all windows while the app runs.
+fn keep_copies(app: AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(LOOK);
+        let state = app.state::<AppState>();
+        let Some(store) = state.copies.get() else {
+            return;
+        };
+        let works: Vec<_> = state.works().clone().into_iter().collect();
+        for (label, work) in works {
+            let Err(e) = work.copy_to(store, &label) else {
+                continue;
+            };
+            // Said once: the work itself is as it was.
+            if !std::mem::replace(&mut work.copied().failed, true) {
+                eprintln!("{e}");
+                let _ = app.emit_to(&label, "not_copied", e);
+            }
+        }
+    });
+}
+
+/// Where the copies of all runs are.
+fn copies_folder(app: &AppHandle) -> Result<PathBuf, String> {
+    let folder = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    Ok(folder.join("recovery"))
+}
+
+/// The work in the window called `label` is saved, or isn't wanted: its copy
+/// goes.
+fn forget_copy(app: &AppHandle, label: &str, work: &Work) {
+    let mut copied = work.copied();
+    (copied.at, copied.seen) = (None, None);
+    if let Some(store) = app.state::<AppState>().copies.get() {
+        store.forget(label);
+    }
+}
+
+/// Work left by a run of the app that ended before it was saved.
+#[tauri::command]
+fn recovered(app: AppHandle) -> Result<Vec<Found>, String> {
+    Ok(recovery::found(&copies_folder(&app)?))
+}
+
+/// Deletes such work.
+#[tauri::command]
+fn discard_recovered(app: AppHandle, id: String) -> Result<Vec<Found>, String> {
+    let folder = copies_folder(&app)?;
+    recovery::discard(&folder, &id)?;
+    Ok(recovery::found(&folder))
+}
+
+/// Opens such work in this window. It is saved where it was before.
+#[tauri::command]
+async fn open_recovered(
+    window: WebviewWindow,
+    state: Here,
+    id: String,
+) -> Result<OpenedFiles, String> {
+    let app = window.app_handle();
+    let folder = copies_folder(app)?;
+    let all = recovery::found(&folder);
+    let found = all.into_iter().find(|f| f.id == id);
+    let found = found.ok_or("it isn't there any more")?;
+    if let Some(file) = &found.file {
+        only_here(&window, file)?;
+    }
+    // Read before it's taken over, should it be damaged.
+    let copy = folder.join(&found.id);
+    let mut project = tauri::async_runtime::spawn_blocking(move || work::load(&copy))
+        .await
+        .map_err(|e| e.to_string())??;
+    project.file = found.file;
+    let app_state = app.state::<AppState>();
+    let store = app_state.copies.get().ok_or("there is no room for it")?;
+    store.take(&folder, &id, window.label())?;
+    state.unsaved.store(true, Ordering::Relaxed);
+    let opened = project.current().opened();
+    *state
+        .project
+        .lock()
+        .map_err(|_| "the app's state is broken")? = Some(project);
+    Ok(OpenedFiles {
+        opened,
+        failed: Vec::new(),
+    })
+}
+
+/// What can be undone and redone.
+#[derive(Serialize)]
+struct History {
+    undo: bool,
+    redo: bool,
+}
+
+#[tauri::command]
+fn history(state: Here) -> Result<History, String> {
+    state.with_project(|project| {
+        let (undo, redo) = project.history();
+        Ok(History { undo, redo })
+    })
+}
+
+/// Undoes the last change to the score, or with `again` makes it again.
+/// Returns the part it was in, with the place to go to; `None` if there is
+/// nothing to undo.
+#[tauri::command]
+fn undo(state: Here, again: bool) -> Result<Option<Opened>, String> {
+    state.with_project(|project| {
+        let stepped = project.step(again);
+        Ok(stepped.then(|| project.current().opened()))
+    })
 }
 
 /// Progress while a sheet is read.
 #[derive(Clone, Serialize)]
 struct Progress {
     message: String,
+    /// From 0 to 1, if that can be said.
+    done: Option<f64>,
 }
 
 /// Tells `window`, and no other, how far its work has come.
-fn progress(window: &WebviewWindow, message: String) {
-    let _ = window.emit_to(window.label(), "progress", Progress { message });
+fn progress(window: &WebviewWindow, message: String, done: Option<f64>) {
+    let _ = window.emit_to(window.label(), "progress", Progress { message, done });
 }
 
 #[tauri::command]
@@ -182,14 +375,36 @@ struct OpenedFiles {
 /// Reads `paths` (see [`project::group`] for how files make parts) into a
 /// new project, or as more parts of the one open if `add` is set, and
 /// selects the first part read. Saved work opens as it was left; among
-/// other files, or to add, its parts are taken from it.
+/// other files, or to add, its parts are taken from it. `None` if it was
+/// given up ([`cancel_open`]) meanwhile: everything is as it was.
 #[tauri::command]
 async fn open_files(
     window: WebviewWindow,
     state: Here,
     paths: Vec<PathBuf>,
     add: bool,
-) -> Result<OpenedFiles, String> {
+) -> Result<Option<OpenedFiles>, String> {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let ticket = LAST.fetch_add(1, Ordering::Relaxed) + 1;
+    state.reading.store(ticket, Ordering::SeqCst);
+    let read = read_files(window, &state, paths, add, ticket).await;
+    // What it came to doesn't matter either once it's given up.
+    let given_up = !state.finish(ticket);
+    match read {
+        Err(_) if given_up => Ok(None),
+        read => read,
+    }
+}
+
+async fn read_files(
+    window: WebviewWindow,
+    state: &Here,
+    paths: Vec<PathBuf>,
+    add: bool,
+    ticket: u64,
+) -> Result<Option<OpenedFiles>, String> {
+    let work = state.0.clone();
+    let wanted = move || work.reading.load(Ordering::SeqCst) == ticket;
     if let ([saved], false) = (&paths[..], add) {
         if work::is_work(saved) {
             only_here(&window, saved)?;
@@ -198,21 +413,28 @@ async fn open_files(
                 .await
                 .map_err(|e| e.to_string())??;
             let first = opened.current().opened();
-            *state
-                .project
-                .lock()
-                .map_err(|_| "the app's state is broken")? = Some(opened);
+            {
+                let mut project = state
+                    .project
+                    .lock()
+                    .map_err(|_| "the app's state is broken")?;
+                if !state.finish(ticket) {
+                    return Ok(None);
+                }
+                *project = Some(opened);
+            }
             worked_on(window.app_handle(), saved);
-            return Ok(OpenedFiles {
+            return Ok(Some(OpenedFiles {
                 opened: first,
                 failed: Vec::new(),
-            });
+            }));
         }
     }
     let groups = project::group(paths);
     if groups.is_empty() {
         return Err("no file given".into());
     }
+    let go_on = wanted.clone();
     let (docs, failed) = tauri::async_runtime::spawn_blocking(move || {
         let mut docs = Vec::new();
         let mut failed = Vec::new();
@@ -222,14 +444,18 @@ async fn open_files(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let tell = |what: String| {
+            // `of`: how much of this part is done.
+            let tell = |what: String, of: f64| {
                 let message = if count > 1 {
                     format!("Part {} of {count}, {name}: {what}", index + 1)
                 } else {
                     what
                 };
-                progress(&window, message);
+                progress(&window, message, Some((index as f64 + of) / count as f64));
             };
+            if !go_on() {
+                break;
+            }
             if work::is_work(&inputs[0]) {
                 match work::load(&inputs[0]) {
                     Ok(saved) => docs.extend(saved.into_docs()),
@@ -237,13 +463,19 @@ async fn open_files(
                 }
                 continue;
             }
-            tell("finding staves, bars and notes".to_string());
-            let recognized = transcribr_pipeline::recognize(&inputs, |page, _| {
-                tell(format!("read page {}", page + 1));
-            });
-            match recognized {
-                Ok(pages) if !pages.is_empty() => docs.push(Doc::new(inputs, &pages)),
-                Ok(_) => failed.push(format!("{name}: the file has no pages")),
+            tell("Opening the pages".to_string(), 0.0);
+            let next = |page: usize, pages: usize| {
+                let on = go_on();
+                if on {
+                    let of = page as f64 / pages as f64;
+                    tell(format!("Reading page {} of {pages}", page + 1), of);
+                }
+                on
+            };
+            match transcribr_pipeline::recognize_while(&inputs, next, |_, _| {}) {
+                Ok(None) => break,
+                Ok(Some(pages)) if !pages.is_empty() => docs.push(Doc::new(inputs, &pages)),
+                Ok(Some(_)) => failed.push(format!("{name}: the file has no pages")),
                 Err(e) => failed.push(format!("{name}: {e}")),
             }
         }
@@ -251,22 +483,34 @@ async fn open_files(
     })
     .await
     .map_err(|e| e.to_string())?;
-    if docs.is_empty() {
-        return Err(failed.join("; "));
-    }
     let mut project = state
         .project
         .lock()
         .map_err(|_| "the app's state is broken")?;
+    if docs.is_empty() {
+        return Err(failed.join("; "));
+    }
+    if !state.finish(ticket) {
+        return Ok(None);
+    }
     let project = match project.as_mut() {
         Some(open) if add => open,
         _ => project.insert(Project::default()),
     };
+    let before = project.state();
     project.add(docs);
-    Ok(OpenedFiles {
+    project.remember(before);
+    Ok(Some(OpenedFiles {
         opened: project.current().opened(),
         failed,
-    })
+    }))
+}
+
+/// Gives up on the files being read in this window. False if it's too late:
+/// they are there.
+#[tauri::command]
+fn cancel_open(state: Here) -> bool {
+    state.reading.swap(0, Ordering::SeqCst) != 0
 }
 
 /// The parts of the score, from the top.
@@ -288,7 +532,7 @@ fn select_part(state: Here, index: usize) -> Result<Opened, String> {
 /// bars, those as they are, not finished with.
 #[tauri::command]
 fn keep_part(state: Here, structure: Option<Structure>, place: Place) -> Result<(), String> {
-    state.with_project(|project| {
+    state.change(|project| {
         let doc = project.current();
         doc.place = Some(place);
         if structure.is_some_and(|s| doc.keep_bars(s)) {
@@ -300,7 +544,7 @@ fn keep_part(state: Here, structure: Option<Structure>, place: Place) -> Result<
 
 #[tauri::command]
 fn move_part(state: Here, from: usize, to: usize) -> Result<ProjectView, String> {
-    state.with_project(|project| {
+    state.change(|project| {
         project.move_part(from, to)?;
         Ok(project.view())
     })
@@ -309,7 +553,7 @@ fn move_part(state: Here, from: usize, to: usize) -> Result<ProjectView, String>
 /// Takes a part out of the score (not the last one).
 #[tauri::command]
 fn remove_part(state: Here, index: usize) -> Result<ProjectView, String> {
-    state.with_project(|project| {
+    state.change(|project| {
         project.remove(index)?;
         Ok(project.view())
     })
@@ -318,7 +562,7 @@ fn remove_part(state: Here, index: usize) -> Result<ProjectView, String> {
 /// Makes a part more pages of the part above it, which is then selected.
 #[tauri::command]
 fn join_part(state: Here, index: usize) -> Result<Opened, String> {
-    state.with_project(|project| {
+    state.change(|project| {
         project.join(index)?;
         Ok(project.current().opened())
     })
@@ -328,7 +572,7 @@ fn join_part(state: Here, index: usize) -> Result<Opened, String> {
 /// then selected.
 #[tauri::command]
 fn split_part(state: Here, index: usize, page: usize) -> Result<Opened, String> {
-    state.with_project(|project| {
+    state.change(|project| {
         project.split(index, page)?;
         Ok(project.current().opened())
     })
@@ -345,7 +589,7 @@ fn disagreements(state: Here) -> Result<Vec<Disagreement>, String> {
 fn page_image(state: Here, index: usize) -> Result<Response, String> {
     state.with_doc(|doc| {
         let png = doc.pages.get(index).ok_or("no such page")?;
-        Ok(Response::new(png.clone()))
+        Ok(Response::new(png.to_vec()))
     })
 }
 
@@ -574,7 +818,7 @@ async fn set_structure(
     let _turn = state.correcting.lock().await;
     let (id, lines, pages) = state.with_doc::<_, String>(|doc| {
         let lines = doc.to_reread(&structure);
-        let pages: BTreeMap<usize, Vec<u8>> = lines
+        let pages: BTreeMap<usize, Arc<[u8]>> = lines
             .iter()
             .map(|l| structure.systems[l.line].page)
             .filter_map(|page| Some((page, doc.pages.get(page)?.clone())))
@@ -592,7 +836,7 @@ async fn set_structure(
                     1 => "reading the changed bars".to_string(),
                     _ => format!("reading the changed bars, line {} of {count}", line + 1),
                 };
-                progress(&window, message);
+                progress(&window, message, Some(line as f64 / count as f64));
             });
             (structure, found)
         })
@@ -642,7 +886,7 @@ fn set_instrument(
     part: usize,
     name: Option<String>,
 ) -> Result<Option<&'static str>, String> {
-    state.with_project(|project| {
+    state.change(|project| {
         let name = project.part(part)?.set_instrument(name.as_deref())?;
         project.changed();
         Ok(name)
@@ -679,7 +923,7 @@ fn set_player(
     instrument: Option<String>,
     name: Option<String>,
 ) -> Result<Players, String> {
-    state.with_project(|project| {
+    state.change(|project| {
         project
             .part(doc)?
             .set_player(part, instrument.as_deref(), name.as_deref())?;
@@ -848,8 +1092,11 @@ fn save_work_of(window: &WebviewWindow, state: &Here) -> Result<Option<PathBuf>,
 /// changes that haven't come here yet: bars being checked, a bar being
 /// written.
 #[tauri::command]
-fn set_unsaved(state: Here, unsaved: bool) {
+fn set_unsaved(window: WebviewWindow, state: Here, unsaved: bool) {
     state.unsaved.store(unsaved, Ordering::Relaxed);
+    if !unsaved {
+        forget_copy(window.app_handle(), window.label(), &state);
+    }
 }
 
 /// What to do with unsaved work before leaving it.
@@ -910,6 +1157,7 @@ async fn ask_unsaved(window: WebviewWindow, state: Here, writing: bool) -> Resul
 fn close_window(window: WebviewWindow, state: Here) -> Result<(), String> {
     state.unsaved.store(false, Ordering::Relaxed);
     let app = window.app_handle();
+    forget_copy(app, window.label(), &state);
     let quitting = app.state::<AppState>().quitting.load(Ordering::Relaxed);
     window.close().map_err(|e| e.to_string())?;
     if quitting && !ask_first(app) {
@@ -1175,6 +1423,13 @@ fn main() {
             if let Ok(path) = settings_file(app.handle()) {
                 *state.settings() = Settings::load(&path);
             }
+            match copies_folder(app.handle()).and_then(|folder| Store::new(&folder)) {
+                Ok(store) => {
+                    let _ = state.copies.set(store);
+                    keep_copies(app.handle().clone());
+                }
+                Err(e) => eprintln!("unsaved work can't be copied: {e}"),
+            }
             let settings = state.settings().clone();
             apply(app.handle(), &settings);
             windows::open(app.handle(), initial)?;
@@ -1195,6 +1450,12 @@ fn main() {
             initial_files,
             pick_files,
             open_files,
+            cancel_open,
+            recovered,
+            open_recovered,
+            discard_recovered,
+            history,
+            undo,
             parts,
             select_part,
             keep_part,

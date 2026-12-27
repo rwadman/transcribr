@@ -125,7 +125,7 @@ pub fn save(project: &Project, path: &Path) -> Result<(), String> {
 }
 
 fn write<W: Write + Seek>(project: &Project, to: W) -> Result<W, String> {
-    let mut parts: Vec<Part> = project.docs().iter().map(Part::of).collect();
+    let mut parts: Vec<Part> = project.docs().iter().map(|d| Part::of(d)).collect();
     let several = parts.len() > 1;
     let left_out = if parts.iter().any(Part::leaves_out_staves) {
         LEFT_OUT
@@ -248,7 +248,10 @@ impl Part {
     }
 
     /// The part again, with each of its pages from `page`.
-    fn into_doc(self, page: impl FnMut(usize) -> Result<Vec<u8>, String>) -> Result<Doc, String> {
+    fn into_doc(
+        self,
+        mut page: impl FnMut(usize) -> Result<Vec<u8>, String>,
+    ) -> Result<Doc, String> {
         let count = self.pages.len();
         let measures = self.session.parts.iter().flat_map(|p| &p.measures);
         if count == 0
@@ -273,7 +276,9 @@ impl Part {
             structure,
             bars_checked: self.bars_checked,
             session: self.session,
-            pages: (0..count).map(page).collect::<Result<_, _>>()?,
+            pages: (0..count)
+                .map(|i| page(i).map(Into::into))
+                .collect::<Result<_, _>>()?,
             sizes: self.pages,
             instrument_picked: self.instrument_picked,
             place: self.place,
@@ -345,7 +350,7 @@ mod tests {
             bars_checked: false,
             session: Session::from_pages(&raw),
             raw,
-            pages: vec![b"\x89PNG page".to_vec()],
+            pages: vec![b"\x89PNG page"[..].into()],
             sizes: vec![PageSize {
                 width: 200,
                 height: 100,
@@ -394,6 +399,13 @@ mod tests {
         file
     }
 
+    /// What the window is told of a document, but for which one it is.
+    fn opened(doc: &mut Doc) -> String {
+        let mut opened = doc.opened();
+        opened.id = 0;
+        serde_json::to_string(&opened).unwrap()
+    }
+
     #[test]
     fn saved_work_opens_as_it_was() {
         let mut before = doc();
@@ -406,10 +418,7 @@ mod tests {
         });
         let mut before = one(before);
         let mut after = read(Cursor::new(saved(&before))).unwrap();
-        assert_eq!(
-            serde_json::to_string(&after.current().opened()).unwrap(),
-            serde_json::to_string(&before.current().opened()).unwrap()
-        );
+        assert_eq!(opened(after.current()), opened(before.current()));
         assert_eq!(after.current().pages, before.current().pages);
         assert_eq!(
             after.write().unwrap().musicxml,
@@ -421,7 +430,7 @@ mod tests {
     fn several_parts_open_as_they_were() {
         let mut bass = doc();
         bass.inputs = vec![PathBuf::from("/x/All of Me - Bass.pdf")];
-        bass.pages = vec![b"\x89PNG bass".to_vec()];
+        bass.pages = vec![b"\x89PNG bass"[..].into()];
         bass.choose(0, 0, 1).unwrap();
         bass.set_markings(0, 1, &[forte()]).unwrap();
         bass.place = Some(Place {
@@ -443,10 +452,7 @@ mod tests {
         for part in 0..2 {
             let (a, b) = (after.part(part).unwrap(), before.part(part).unwrap());
             assert_eq!(a.pages, b.pages);
-            assert_eq!(
-                serde_json::to_string(&a.opened()).unwrap(),
-                serde_json::to_string(&b.opened()).unwrap()
-            );
+            assert_eq!(opened(a), opened(b));
         }
         assert_eq!(
             after.write().unwrap().musicxml,
