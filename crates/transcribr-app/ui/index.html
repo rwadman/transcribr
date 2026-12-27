@@ -108,6 +108,7 @@
           </div>
           <div class="panel-empty" id="panel-bars-empty" hidden>
             <h2>First, check the bars</h2>
+            <div id="missed"></div>
             <p>Is every bar there, with the right time and key? The notes are read into them next. Orange bars are the ones transcribr isn't sure of.</p>
             <details class="tips">
               <summary>Tips</summary>
@@ -296,6 +297,15 @@
       <div class="settings-body"><div id="shortcut-list"></div></div>
       <p class="field-hint">Most can be changed in Settings.</p>
       <div class="dialog-actions"><button id="shortcuts-close" class="primary" autofocus>Done</button></div>
+    </dialog>
+    <dialog id="missed-choice">
+      <form method="dialog">
+        <p id="missed-text"></p>
+        <div class="dialog-actions">
+          <button value="without">Go on without</button>
+          <button value="look" class="primary" autofocus>Show me</button>
+        </div>
+      </form>
     </dialog>
     <dialog id="settings" class="settings" aria-labelledby="settings-title">
       <h2 id="settings-title">Settings</h2>
