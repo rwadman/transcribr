@@ -1840,6 +1840,10 @@ const mouse = (target, type, x, y) =>
     // The list of keys.
     key('?', { shiftKey: true });
     check($('#shortcuts').open && text('#shortcut-list').includes('Next bar to check') && text('#shortcut-list').includes('Undo'), 'keys: ? lists them');
+    {
+      const body = $('#shortcuts .settings-body');
+      check(body.scrollWidth <= body.clientWidth && text('#shortcut-list').includes('Tuplets'), 'keys: all are in view, or below: ' + body.scrollWidth + ' ' + body.clientWidth);
+    }
     $('#shortcuts-close').click();
     check(!$('#shortcuts').open, 'keys: and closes');
 

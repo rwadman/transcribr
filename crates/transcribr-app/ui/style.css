@@ -204,9 +204,12 @@ kbd {
   gap: 8px;
 }
 
-/* On the export screen, without the actions before it. */
-.actions[hidden] + #save-work {
+/* On one row, also when it has to be one of its own. */
+.bar-end {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 main {
@@ -351,8 +354,10 @@ main {
 }
 
 /* What the highlights on the page mean. */
+/* On a row of its own if there's no room beside it. */
 .legend {
-  flex: 1;
+  flex: 1 1 200px;
+  white-space: nowrap;
   display: flex;
   flex-wrap: wrap;
   gap: 2px 18px;
@@ -360,8 +365,9 @@ main {
 
 .sheet-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 18px;
+  gap: 2px 18px;
   padding: 4px 24px;
   min-height: 32px;
   font-size: 12px;
@@ -2798,9 +2804,18 @@ p.problem {
 
 .history button {
   border-color: transparent;
-  font-size: 17px;
-  line-height: 1.2;
-  padding: 5px 8px;
+  padding: 5px 7px;
+}
+
+.history svg {
+  display: block;
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .zoom {
@@ -2832,6 +2847,7 @@ p.problem {
 
 .recovered li {
   display: flex;
+  align-items: center;
   gap: 4px;
 }
 
@@ -2875,8 +2891,27 @@ p.problem {
   border-color: var(--flag);
 }
 
-.row-keys {
+.key-row .row-keys {
+  flex: none;
   display: flex;
   gap: 4px;
   margin-left: auto;
+}
+
+#shortcuts {
+  width: 860px;
+}
+
+/* In the part that scrolls, so that no column is beside the others. */
+#shortcut-list {
+  columns: 2 300px;
+  column-gap: 36px;
+}
+
+#shortcut-list .key-group {
+  break-inside: avoid;
+}
+
+#shortcuts .field-hint {
+  margin: 12px 0;
 }

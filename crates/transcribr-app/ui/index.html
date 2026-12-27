@@ -18,19 +18,21 @@
       </nav>
       <div class="status" id="status"></div>
       <div class="history" id="history" hidden>
-        <button id="undo" aria-label="Undo" data-tip="Undo" data-tip-combo="Mod+Z" disabled>↶</button>
-        <button id="redo" aria-label="Redo" data-tip="Redo" data-tip-combo="Mod+Shift+Z" disabled>↷</button>
+        <button id="undo" aria-label="Undo" data-tip="Undo" data-tip-combo="Mod+Z" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 4 3.5 8l4 4M4 8h8a4.5 4.5 0 0 1 0 9H8" /></svg></button>
+        <button id="redo" aria-label="Redo" data-tip="Redo" data-tip-combo="Mod+Shift+Z" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12.5 4 4 4-4 4M16 8H8a4.5 4.5 0 0 0 0 9h4" /></svg></button>
       </div>
-      <nav class="actions" id="review-actions" hidden>
-        <button id="add-part" title="Add another part of the same piece, to make one score of them">+ Add part…</button>
-        <button id="add-line" data-tip="Add a line of music that wasn't found, with all its staves" data-tip-key="draw_line">+ Missed line</button>
-        <button id="prev" aria-label="Previous bar to check" data-tip="Previous bar to check" data-tip-key="previous_unsure">←</button>
-        <button id="next" data-tip="Next bar to check" data-tip-key="next_unsure">Next to check →</button>
-        <button id="to-export" class="primary" title="Go on to export the score">Notes look right →</button>
-        <button id="bars-done" class="primary" title="Read the notes into these bars">Bars look right →</button>
-      </nav>
-      <button id="save-work" data-tip="Save your work so far, to go on with later" data-tip-key="save" hidden>Save progress</button>
-      <button id="app-menu" title="Windows, files and settings" aria-label="Menu" aria-haspopup="menu" aria-expanded="false">☰</button>
+      <div class="bar-end">
+        <nav class="actions" id="review-actions" hidden>
+          <button id="add-part" title="Add another part of the same piece, to make one score of them">+ Add part…</button>
+          <button id="add-line" data-tip="Add a line of music that wasn't found, with all its staves" data-tip-key="draw_line">+ Missed line</button>
+          <button id="prev" aria-label="Previous bar to check" data-tip="Previous bar to check" data-tip-key="previous_unsure">←</button>
+          <button id="next" data-tip="Next bar to check" data-tip-key="next_unsure">Next to check →</button>
+          <button id="to-export" class="primary" title="Go on to export the score">Notes look right →</button>
+          <button id="bars-done" class="primary" title="Read the notes into these bars">Bars look right →</button>
+        </nav>
+        <button id="save-work" data-tip="Save your work so far, to go on with later" data-tip-key="save" hidden>Save progress</button>
+        <button id="app-menu" title="Windows, files and settings" aria-label="Menu" aria-haspopup="menu" aria-expanded="false">☰</button>
+      </div>
     </header>
 
     <main>
@@ -286,12 +288,12 @@
       <p id="unsure-bars-text"></p>
       <div class="dialog-actions">
         <button id="unsure-go-on">Go on anyway</button>
-        <button id="unsure-look" class="primary">Look at them</button>
+        <button id="unsure-look" class="primary" autofocus>Look at them</button>
       </div>
     </dialog>
     <dialog id="shortcuts" class="settings" aria-labelledby="shortcuts-title">
       <h2 id="shortcuts-title">Keys</h2>
-      <div class="settings-body keys" id="shortcut-list"></div>
+      <div class="settings-body"><div id="shortcut-list"></div></div>
       <p class="field-hint">Most can be changed in Settings.</p>
       <div class="dialog-actions"><button id="shortcuts-close" class="primary" autofocus>Done</button></div>
     </dialog>
