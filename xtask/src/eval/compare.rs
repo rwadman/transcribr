@@ -94,6 +94,15 @@ pub struct Counts {
     /// Dynamics and hairpins; rehearsal and tempo marks; other text.
     #[serde(default)]
     pub markings: [Tally; 3],
+    /// Syllables of lyrics, matched if they say the same on the same note;
+    /// those with any syllable of their verse there; and of the matched
+    /// ones, those followed by a hyphen where there is one.
+    #[serde(default)]
+    pub lyrics: Tally,
+    #[serde(default)]
+    pub placed_lyrics: usize,
+    #[serde(default)]
+    pub joined_lyrics: usize,
     /// Articulations, ornaments, slides and the like, by name: matched if
     /// they're at the same place in the measure.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -188,6 +197,11 @@ impl Counts {
         self.truth_structure += o.truth_structure;
         self.pred_structure += o.pred_structure;
         self.matched_structure += o.matched_structure;
+        self.lyrics.truth += o.lyrics.truth;
+        self.lyrics.pred += o.lyrics.pred;
+        self.lyrics.matched += o.lyrics.matched;
+        self.placed_lyrics += o.placed_lyrics;
+        self.joined_lyrics += o.joined_lyrics;
         for (a, b) in self.markings.iter_mut().zip(o.markings) {
             a.truth += b.truth;
             a.pred += b.pred;
@@ -281,6 +295,7 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
     c.pred_measures += pred.len();
     for m in truth {
         count_truth(m, c);
+        c.lyrics.truth += m.lyrics.len();
         c.truth_chords += m.chords.len();
         c.truth_structure += m.structure.len();
         for item in &m.markings {
@@ -291,6 +306,7 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
         }
     }
     for m in pred {
+        c.lyrics.pred += m.lyrics.len();
         c.pred_chords += m.chords.len();
         c.pred_structure += m.structure.len();
         for item in &m.markings {
@@ -353,6 +369,16 @@ fn compare_staff(truth: &[Measure], pred: &[Measure], c: &mut Counts) {
         explain_misses(t, p, &pairs, c);
         c.matched_chords += matched_chords(&t.chords, &p.chords, true);
         c.matched_chord_roots += matched_chords(&t.chords, &p.chords, false);
+        for sung in &t.lyrics {
+            let same = |l: &&super::parse::Lyric| (l.onset, &l.verse) == (sung.onset, &sung.verse);
+            if let Some(read) = p.lyrics.iter().find(same) {
+                c.placed_lyrics += 1;
+                if read.text == sung.text {
+                    c.lyrics.matched += 1;
+                    c.joined_lyrics += (read.goes_on == sung.goes_on) as usize;
+                }
+            }
+        }
         let mut free: Vec<&String> = p.markings.iter().collect();
         for item in &t.markings {
             if let Some(i) = free.iter().position(|p| *p == item) {
@@ -602,6 +628,7 @@ mod tests {
             structure: Vec::new(),
             markings: Vec::new(),
             marks: Vec::new(),
+            lyrics: Vec::new(),
         }
     }
 

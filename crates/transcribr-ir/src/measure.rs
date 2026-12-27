@@ -4,6 +4,7 @@ use crate::attributes::{Clef, Key, Time};
 use crate::direction::{Direction, DirectionKind};
 use crate::event::{Event, NoteHead};
 use crate::harmony::Harmony;
+use crate::lyric::Lyric;
 use crate::rational::Rational;
 use crate::span::SpanId;
 use crate::structure::Structure;
@@ -206,6 +207,7 @@ pub struct Measure {
     harmonies: Vec<Harmony>,
     structure: Structure,
     directions: Vec<Direction>,
+    lyrics: Vec<Lyric>,
 }
 
 impl Measure {
@@ -227,6 +229,7 @@ impl Measure {
             harmonies: Vec::new(),
             structure: Structure::default(),
             directions: Vec::new(),
+            lyrics: Vec::new(),
         })
     }
 
@@ -245,6 +248,7 @@ impl Measure {
             harmonies: Vec::new(),
             structure: Structure::default(),
             directions: Vec::new(),
+            lyrics: Vec::new(),
         }
     }
 
@@ -311,6 +315,34 @@ impl Measure {
 
     pub fn directions(&self) -> &[Direction] {
         &self.directions
+    }
+
+    /// The measure with what is sung in it, in order of place and verse.
+    /// What isn't at the start of a note is dropped, and so is a second
+    /// syllable of a verse on the same note.
+    pub fn with_lyrics(mut self, mut lyrics: Vec<Lyric>) -> Self {
+        lyrics.retain(|l| self.voice_singing(l.offset).is_some());
+        lyrics.sort_by_key(|l| (l.offset, l.verse));
+        lyrics.dedup_by_key(|l| (l.offset, l.verse));
+        self.lyrics = lyrics;
+        self
+    }
+
+    pub fn lyrics(&self) -> &[Lyric] {
+        &self.lyrics
+    }
+
+    /// The voice (counting from 0) whose note at `offset` has the lyrics
+    /// there: the first with one that starts there.
+    pub fn voice_singing(&self, offset: Rational) -> Option<usize> {
+        self.voices.iter().position(|voice| {
+            let mut at = Rational::ZERO;
+            voice.events().iter().any(|event| {
+                let here = at == offset && matches!(event, Event::Chord { .. });
+                at = at + event.duration();
+                here
+            })
+        })
     }
 
     /// Marks this measure as uncertain, so the user can see where to

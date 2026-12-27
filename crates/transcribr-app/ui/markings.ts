@@ -1,5 +1,5 @@
-// A bar's chord symbols, dynamics, hairpins, slurs, rehearsal and tempo marks and text, as the
-// window shows and changes them (see transcribr_sanitize::markings).
+// A bar's chord symbols, dynamics, hairpins, slurs, rehearsal and tempo marks, text and lyrics,
+// as the window shows and changes them (see transcribr_sanitize::markings).
 
 import { Fraction } from "./rhythm.js";
 
@@ -8,7 +8,44 @@ export type Marking = { offset: Fraction; below: boolean } & (
   | { kind: "hairpin"; crescendo: boolean; to_measure: number; to: Fraction }
   | { kind: "slur"; voice: number; to_measure: number; to: Fraction }
   | { kind: "tempo"; beat_den: number; dotted: boolean; per_minute: number }
+  | { kind: "lyric"; verse: number; text: string; then: AfterSyllable }
 );
+
+/// What follows a syllable: the next word, more of its own, or a line
+/// under the notes it is held over.
+export type AfterSyllable = "space" | "hyphen" | "extender";
+
+/// Each with the key that types it, what it's called and how it looks.
+export const AFTER: [AfterSyllable, string, string, string][] = [
+  ["space", " ", "The word ends here", "␣"],
+  ["hyphen", "-", "The word goes on: a hyphen", "–"],
+  ["extender", "_", "Held over the next notes: a line", "＿"],
+];
+
+/// As many as there can be.
+export const MOST_VERSES = 20;
+
+/// A bar's lyrics.
+export type Lyric = Extract<Marking, { kind: "lyric" }>;
+export const isLyric = (m: Marking): m is Lyric => m.kind === "lyric";
+
+/// A bar's lyrics by verse, as they read: "Glo-ri-a".
+export function versesOf(markings: Marking[]): string[] {
+  const verses = new Map<number, string>();
+  for (const m of markings.filter(isLyric).sort((a, b) => a.verse - b.verse || compare(a.offset, b.offset))) {
+    verses.set(m.verse, (verses.get(m.verse) ?? "") + m.text + (m.then === "hyphen" ? "-" : " "));
+  }
+  return [...verses.values()].map((v) => v.trim());
+}
+
+/// Where a bar's notes start, in any voice: what can be sung on.
+export const sungOn = (now: BarMarkings): Fraction[] =>
+  now.notes.flat().sort(compare).filter((f, i, all) => i === 0 || compare(f, all[i - 1]) !== 0);
+
+/// The note of `notes` a syllable put at `at` goes to: the one there or the
+/// next, else the last.
+export const noteAt = (notes: Fraction[], at: Fraction): Fraction | undefined =>
+  notes.find((f) => compare(f, at) >= 0) ?? notes[notes.length - 1];
 
 export type MarkingKind = Marking["kind"];
 
@@ -120,7 +157,7 @@ export function placeName(f: Fraction, beatDen: number): string {
 
 /// A new marking of `kind` at `at` in measure `measure`, `length` long. A
 /// hairpin runs to the next one or the next dynamic, or the end of the bar.
-export function newMarking(kind: Exclude<MarkingKind, "slur">, now: BarMarkings, measure: number, length: Fraction, at: Fraction): Marking {
+export function newMarking(kind: Exclude<MarkingKind, "slur" | "lyric">, now: BarMarkings, measure: number, length: Fraction, at: Fraction): Marking {
   switch (kind) {
     case "dynamic":
       return { kind, text: "mf", offset: at, below: true };
