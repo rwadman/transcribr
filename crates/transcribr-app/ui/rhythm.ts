@@ -241,6 +241,17 @@ export class Draft {
     if (this.voices.length === 0) this.voices = [restsFilling(length)];
   }
 
+  /// All that can be written, to go back to with [`restore`].
+  state(): string {
+    const { voices, voice, selected, next, nextTuplet } = this;
+    return JSON.stringify({ voices, voice, selected, next, nextTuplet, tuplets: [...this.tuplets] });
+  }
+
+  restore(state: string) {
+    const { tuplets, ...rest } = JSON.parse(state);
+    Object.assign(this, rest, { tuplets: new Map(tuplets) });
+  }
+
   get notes(): Note[] {
     return this.voices[this.voice];
   }

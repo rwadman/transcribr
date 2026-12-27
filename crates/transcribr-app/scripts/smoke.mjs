@@ -219,11 +219,43 @@ const second = structuredClone(opened);
 second.pages.push({ width: 1000, height: 1400 });
 second.adjustable.push(false);
 second.adjusted.push(null);
+opened.id = 1;
+second.id = 2;
 const docs = [{ label: 'Smoke', doc: opened, instrument: null }];
 let selected = 0;
 const isSecond = () => docs[selected].doc === second;
 const flaggedIn = (doc) => (doc === second ? second.flagged : flagged());
 const show = () => structuredClone({ ...docs[selected].doc, flagged: flaggedIn(docs[selected].doc) });
+/// The bars a person has checked, themselves or by the one they follow.
+const checkedIn = (doc) => doc === second ? 0 : measures.filter((m, i) => m.reviewed || measures[source(i)].reviewed).length;
+// What can be undone, as the Rust side keeps it.
+const past = { undo: [], redo: [] };
+const CHANGES = ['keep_part', 'choose', 'link', 'unlink', 'edit_bars', 'set_markings', 'set_structure', 'move_part', 'remove_part', 'join_part', 'split_part'];
+const state = () => structuredClone({
+  selected, measures, marks,
+  docs: docs.map((d) => ({ label: d.label, instrument: d.instrument, structure: d.doc.structure, bars_checked: d.doc.bars_checked })),
+});
+const refs = () => docs.map((d) => d.doc);
+const music = ({ now }) => JSON.stringify([now.measures, now.marks, now.docs]);
+const goBack = (again) => {
+  const [from, to] = again ? [past.redo, past.undo] : [past.undo, past.redo];
+  const then = from.pop();
+  if (!then) return null;
+  const was = { now: state(), refs: refs() };
+  to.push(was);
+  docs.splice(0, docs.length, ...then.now.docs.map(({ label, instrument, ...rest }, i) => ({ label, instrument, doc: Object.assign(then.refs[i], structuredClone(rest)) })));
+  const differs = (a, b) => a.findIndex((x, i) => JSON.stringify(x) !== JSON.stringify(b[i]));
+  const measure = differs(then.now.measures, was.now.measures);
+  measures.forEach((m, i) => { Object.keys(m).forEach((k) => delete m[k]); Object.assign(m, structuredClone(then.now.measures[i])); });
+  marks.splice(0, marks.length, ...structuredClone(then.now.marks));
+  selected = then.now.selected;
+  const [a, b] = [then.now, was.now].map((s) => s.docs[selected].structure.systems);
+  const line = differs(a, b);
+  docs[selected].doc.place = line >= 0 || a.length !== b.length
+    ? { step: 'bars', selected: line < 0 ? null : [line, Math.max(0, differs(a[line].bars, b[line]?.bars ?? []))] }
+    : { step: 'notes', selected: measure >= 0 ? [0, measure] : null };
+  return show();
+};
 const differences = () => isSecond() && second.structure.systems[0].bars[1].keys[0] !== -2
   ? [{ bar: null, number: null, about: 'bar_count', own: 8, others: 9, after: 2 }, { bar: 1, number: 2, about: 'key', others: -2 }]
   : [];
@@ -231,7 +263,7 @@ const view = () => ({
   title: 'Smoke',
   parts: docs.map((d, i) => ({
     label: d.label, instrument: d.instrument, instruments: ['Trombone', 'Bass'], bars: 8,
-    bars_checked: d.doc.bars_checked, flagged: flaggedIn(d.doc).length, reviewed: 0,
+    bars_checked: d.doc.bars_checked, flagged: flaggedIn(d.doc).length, reviewed: 0, measures: 8, checked: checkedIn(d.doc),
     disagreements: i === selected ? differences().length : 0, current: i === selected,
   })),
 });
@@ -257,14 +289,36 @@ const players = () => structuredClone({
   players: docs.map((d, i) => ({ doc: i, part: 0, name: who[i].name ?? who[i].instrument ?? d.label, named: !!who[i].name, instrument: who[i].instrument })),
   instruments: ['Trombone', 'Bass'],
 });
+// Left by a run that crashed.
+window.__recovered = ['Lost', 'Other'].map((title, i) => ({ id: '1/work-' + i, title, file: null, time: 1766000000000 }));
 window.__calls = [];
 window.__TAURI__ = {
   core: {
     invoke: async (cmd, args = {}) => {
+      const before = CHANGES.includes(cmd) && { now: state(), refs: refs() };
+      const answer = await window.__TAURI__.core.answer(cmd, args);
+      if (before && music(before) !== music({ now: state() })) {
+        past.undo.push(before);
+        past.redo = [];
+      }
+      return answer;
+    },
+    answer: async (cmd, args) => {
       __calls.push(cmd);
       switch (cmd) {
+        case 'history': return { undo: past.undo.length > 0, redo: past.redo.length > 0 };
+        case 'undo': return goBack(args.again);
+        case 'cancel_open': window.__cancelled = true; return true;
+        case 'recovered': return structuredClone(window.__recovered);
+        case 'discard_recovered': window.__recovered = window.__recovered.filter((r) => r.id !== args.id); return structuredClone(window.__recovered);
+        case 'open_recovered': window.__tookOver = args.id; return { ...show(), failed: [] };
         case 'initial_files': return ['/smoke.pdf'];
         case 'open_files':
+          if (window.__hold) {
+            await window.__hold;
+            return null;
+          }
+          if (!args.add) Object.assign(past, { undo: [], redo: [] });
           if (args.add) {
             docs.push({ label: 'Low brass', doc: second, instrument: 'Bass' });
             selected = 1;
@@ -320,6 +374,11 @@ window.__TAURI__ = {
           window.__staves = args.structure.systems.map((l) => l.staves);
           Object.assign(opened, { structure: args.structure, bars_checked: true });
           return structuredClone(opened);
+        case 'staves_seen':
+          // The two lines there, a staff that goes with the second of them,
+          // and a line of its own.
+          return { key: 'page', staves: [[200, true], [500, true], [570, false], [800, false]].map(([y0, read]) =>
+            ({ x0: 100, x1: 899, y0, y1: y0 + 40, joined: y0 === 570, read })) };
         case 'find_bars': {
           // Two bars in 3/4, when a check asks for them.
           if (!window.__findBars) return null;
@@ -381,6 +440,7 @@ window.__TAURI__ = {
   event: { listen: async (name, f) => { if (name === 'settings') window.__settings = (payload) => f({ payload }); } },
   webviewWindow: { getCurrentWebviewWindow: () => ({ listen: async (name, f) => {
     if (name === 'closing') window.__close = () => f({});
+    if (name === 'progress') window.__progress = (payload) => f({ payload });
     if (name === 'menu') window.__menu = (payload) => f({ payload });
   } }) },
   webview: { getCurrentWebview: () => ({ onDragDropEvent: async (f) => {
@@ -409,7 +469,7 @@ const mouse = (target, type, x, y) =>
     await wait(100);
 
     // The Bars step.
-    check(text('#status').startsWith('8 bars on 2 lines'), 'bars: status ' + text('#status'));
+    check(text('#status').includes('8 bars on 2 lines'), 'bars: status ' + text('#status'));
     check($$('.bar-box').length === 8, 'bars: 8 bar boxes, not ' + $$('.bar-box').length);
     check($$('.barline-handle').length === 10, 'bars: 10 barline handles, not ' + $$('.barline-handle').length);
     check($$('#lines li').length === 2, 'bars: 2 lines listed');
@@ -500,6 +560,79 @@ const mouse = (target, type, x, y) =>
     }
 
     check(!window.__unsaved, 'bars: nothing to save yet');
+
+    // What wasn't read is pointed out: a staff of the second line, and a line.
+    {
+      key('Escape');
+      const left = () => (text('#status').match(/^([^·]*) not read · /) ?? [])[1] ?? '';
+      const outlines = () => $$('.missed[data-id]').length;
+      const at = () => $('.missed.current')?.dataset.id ?? text('#bar-title');
+      check(left() === '1 line and 1 staff', 'missed: counted: ' + text('#status'));
+      check(outlines() === 2 && text('#legend').includes('Not read'), 'missed: outlined, and in the legend: ' + text('#legend'));
+      check($$('#missed li .line').map((b) => b.textContent).join() === 'Page 1, on line 2,Page 1, after line 2', 'missed: listed: ' + text('#missed'));
+      check($('#missed').compareDocumentPosition($('#lines')) & Node.DOCUMENT_POSITION_FOLLOWING, 'missed: before the lines');
+      const box = $('.missed[data-id="page/100,800"]').getBoundingClientRect();
+      const page = $('.page').getBoundingClientRect();
+      check(Math.abs((box.top - page.top) / page.height - 782 / 1400) < 0.003 && Math.abs(box.width / page.width - 0.8) < 0.01,
+        'missed: the outline is over it: ' + [(box.top - page.top) / page.height, box.width / page.width]);
+
+      // The buttons go through them, with the unsure bars.
+      const went = [];
+      while (!$('#next').disabled && went.length < 9) {
+        $('#next').click();
+        went.push(at());
+      }
+      check(went.join() === 'Bar 3,page/100,570,page/100,800', 'missed: Next goes to each: ' + went);
+      check($('#missed li.current')?.textContent.includes('after line 2'), 'missed: and shows it in the panel');
+      $('#prev').click();
+      $('#prev').click();
+      check(at() === 'Bar 3' && $('#prev').disabled, 'missed: and Previous back: ' + at());
+
+      // Going on asks first.
+      $('#bars-done').click();
+      await until(() => $('#missed-choice').open);
+      check(text('#missed-text').startsWith("1 line and 1 staff on the page aren't read"), 'missed: it says so: ' + text('#missed-text'));
+      button('#missed-choice', 'Show me').click();
+      await wait(50);
+      check(at() === 'page/100,570' && !$('#panel-bars-empty').hidden && !__calls.includes('set_structure'), 'missed: it shows the first: ' + at());
+
+      // The staff goes on its line, the other one is a line.
+      button('.missed.current', 'Add this staff').click();
+      await wait(100);
+      check(text('#status').includes('8 bars on 2 lines') && $$('#line-parts .staff-row').length === 2 && left() === '1 line',
+        'missed: the staff is on its line: ' + text('#status'));
+      button('#line-parts', '×') && $$('#line-parts .staff-remove')[1].click();
+      await wait(50);
+      check(left() === '1 line and 1 staff', 'missed: it is back without it: ' + text('#status'));
+      button('.missed[data-id="page/100,570"]', 'Not music').click();
+      window.__findBars = true;
+      button('.missed[data-id="page/100,800"]', 'Add this line').click();
+      await wait(100);
+      window.__findBars = false;
+      check(text('#status').startsWith('10 bars on 3 lines') && !left() && !outlines(), 'missed: the line is there: ' + text('#status'));
+      // Finding its bars belongs to the same step.
+      key('z', { metaKey: true });
+      await wait(150);
+      check(text('#status').includes('8 bars on 2 lines') && left() === '1 line', 'missed: undone at once: ' + text('#status'));
+      key('z', { metaKey: true, shiftKey: true });
+      await wait(150);
+      check(text('#status').startsWith('10 bars on 3 lines') && !left(), 'missed: and there again: ' + text('#status'));
+      $('.bar-box[data-key="2/0"]').click();
+      $('#remove-line').click();
+      await wait(50);
+      check(left() === '1 line' && outlines() === 1, 'missed: and back once removed: ' + text('#status'));
+
+      // A line taken out on purpose isn't one.
+      $('.bar-box[data-key="1/0"]').click();
+      $('#remove-line').click();
+      await wait(50);
+      check(text('#status').includes('4 bars on 1 line') && left() === '1 line', 'missed: not one taken out: ' + text('#status'));
+      $('#toast .undo').click();
+      await wait(50);
+      button('#missed li', 'Not music').click();
+      check(!left() && !outlines() && !text('#missed') && !text('#legend').includes('Not read'), 'missed: none left: ' + text('#status'));
+      key('Escape');
+    }
     $('.bar-box[data-key="0/1"]').click();
     await wait(100);
     check(text('#bar-title') === 'Bar 2', 'bars: bar 2 selected, title ' + text('#bar-title'));
@@ -734,7 +867,7 @@ const mouse = (target, type, x, y) =>
     {
       const over = () => ['--scan', '--rendered'].map((v) => $('#pages').style.getPropertyValue(v)).join();
       const bars = () => $$('.rendering > :not(.heading, .systems, .endings)');
-      check(!$('#blend').hidden && over() === '1,0' && bars().length === 0, 'rendered: the scan alone at first: ' + over());
+      check(!$('#blend').hidden && over() === '1,1', 'rendered: compared with the scan from the start: ' + over());
       key('r');
       check(over() === '0,1' && $('#pages').classList.contains('only-rendered'), 'rendered: R shows the score alone: ' + over());
       await until(() => bars().length === 8, 10000);
@@ -1082,6 +1215,73 @@ const mouse = (target, type, x, y) =>
     await wait(200);
     check(slurs() === '[]', 'notes: Backspace removes it: ' + slurs());
 
+    // Lyrics: typed note after note, on into the next bar, and in verses.
+    const lyrics = (i) => JSON.stringify(marks[i].filter((m) => m.kind === 'lyric').map((m) =>
+      [m.verse, m.offset.num + '/' + m.offset.den, m.text + { space: '', hyphen: '-', extender: '_' }[m.then]]));
+    const syllable = () => $('.marking.of-lyric input');
+    const sing = async (value, by) => {
+      syllable().focus();
+      syllable().value = value;
+      syllable().dispatchEvent(new Event('change'));
+      syllable().dispatchEvent(new KeyboardEvent('keydown', { key: by, bubbles: true, cancelable: true }));
+      await wait(250);
+    };
+    mouse($('.strip'), 'mousedown', ...beat(3));
+    tool('Lyrics');
+    await wait(100);
+    check(document.activeElement === syllable() && text('.marking .at') === 'beat 3', 'notes: a syllable can be typed at once');
+    await sing('Glo', '-');
+    check(document.activeElement === syllable() && text('.marking .at') === 'beat 4', 'notes: a hyphen goes on to beat 4: ' + text('.marking'));
+    await sing('ri', '-');
+    await wait(200);
+    check($('.box[data-key="0/3"]').classList.contains('current') || text('#measure-title') === 'Bar 4', 'notes: then to the next bar: ' + text('#measure-title'));
+    check(document.activeElement === syllable() && text('.marking .at') === 'beat 1', 'notes: to its first note: ' + text('.marking'));
+    await sing('a', '_');
+    await sing('', ' ');
+    await sing('in', ' ');
+    check(lyrics(2) === '[[1,"1/2","Glo-"],[1,"3/4","ri-"]]' && lyrics(3) === '[[1,"0/1","a_"],[1,"1/2","in"]]',
+      'notes: lyrics over two bars: ' + lyrics(2) + lyrics(3));
+    check(text('#markings-summary').includes('a in'), 'notes: folded, it says the lyrics: ' + text('#markings-summary'));
+    $('.box[data-key="0/2"]').click();
+    await wait(200);
+    // Going over them with the space bar leaves them.
+    mouse($('.strip'), 'mousedown', ...beat(3));
+    const sung = $('.strip .of-lyric');
+    mouse(sung, 'mousedown', 5, 5);
+    mouse(document, 'mouseup', 5, 5);
+    await wait(100);
+    const lyricsSent = __calls.filter((c) => c === 'set_markings').length;
+    syllable().focus();
+    syllable().dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    await wait(200);
+    check(markingSaves(lyricsSent) && lyrics(2).includes('Glo-') && syllable().value === 'ri', 'notes: space over what is there leaves it: ' + lyrics(2));
+    // A second verse, on the same note.
+    set('.marking.of-lyric select', '2');
+    await wait(200);
+    check(document.activeElement === syllable() && syllable().value === '' && text('.marking .at') === 'beat 4', 'notes: the second verse is empty there');
+    set('.marking.of-lyric input', 'Sing');
+    await wait(200);
+    check(lyrics(2) === '[[1,"1/2","Glo-"],[1,"3/4","ri-"],[2,"3/4","Sing"]]', 'notes: a second verse: ' + lyrics(2));
+    check($$('.strip .of-lyric').length === 3, 'notes: the strip has the lyrics');
+    const [one, two] = $$('.strip .of-lyric').slice(1).map((m) => m.getBoundingClientRect());
+    check(two.y > one.y && two.bottom <= $('.strip').getBoundingClientRect().bottom, 'notes: the second verse is under the first');
+    $$('.after-syllable button')[1].click();
+    await wait(200);
+    check(lyrics(2).includes('[2,"3/4","Sing-"]'), 'notes: a hyphen by its button: ' + lyrics(2));
+    // The arrow keys move it to notes without one.
+    $$('.strip .of-lyric')[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    await wait(200);
+    check(lyrics(2).includes('[2,"1/2","Sing-"]'), 'notes: a syllable moves to the note before: ' + lyrics(2));
+    key('Backspace');
+    await wait(200);
+    check(lyrics(2) === '[[1,"1/2","Glo-"],[1,"3/4","ri-"]]', 'notes: Backspace removes a syllable: ' + lyrics(2));
+    marks[2] = marks[2].filter((m) => m.kind !== 'lyric');
+    marks[3] = marks[3].filter((m) => m.kind !== 'lyric');
+    $('.box[data-key="0/3"]').click();
+    await wait(100);
+    $('.box[data-key="0/2"]').click();
+    await wait(200);
+
     key('e');
     await wait(300);
     check($('#markings').hidden, 'notes: no dynamics while writing a bar');
@@ -1380,7 +1580,7 @@ const mouse = (target, type, x, y) =>
     // from bar 4 past the linked 5 and 6 to 7, then around to 2.
     $('.box[data-key="0/3"]').click();
     await wait(200);
-    for (const [bar, status] of [['Bar 7', '2 unflagged bars left'], ['Bar 2', '1 unflagged bar left']]) {
+    for (const [bar, status] of [['Bar 7', '5 of 8 bars checked'], ['Bar 2', '6 of 8 bars checked']]) {
       key('1');
       await wait(200);
       check(text('#measure-title') === bar, 'notes: on to ' + bar + ', not ' + text('#measure-title'));
@@ -1534,6 +1734,12 @@ const mouse = (target, type, x, y) =>
     reopen();
     await until(() => !$('#bars-done').hidden && !$('#panel-bar').hidden);
     check(!$('#bars-done').hidden && text('#bar-title') === 'Bar 7', 'reopened: in the bars step at bar 7, not ' + text('#bar-title'));
+    // What isn't read is pointed out again in a sheet opened anew.
+    const dismissMissed = async () => {
+      await until(() => $$('.missed[data-id]').length === 2);
+      while ($('.missed[data-id]')) button('.missed[data-id]', 'Not music').click();
+    };
+    await dismissMissed();
 
     // Every step is shown, even with nothing to check in it, and the
     // header leads to any of them.
@@ -1541,6 +1747,7 @@ const mouse = (target, type, x, y) =>
     opened.place = { step: 'bars', selected: null };
     reopen();
     await until(() => !$('#panel-bars-empty').hidden);
+    await dismissMissed();
     const reads = called('set_structure');
     const shown = () => ['review', 'export'].filter((s) => !$('#' + s).hidden).join() + ' ' + stepAt();
     $('#bars-done').click();
@@ -1551,13 +1758,13 @@ const mouse = (target, type, x, y) =>
     key('ArrowRight');
     key('ArrowRight');
     await wait(200);
-    check(text('#measure-title') === 'Bar 3', 'steps: → goes through the sure bars, not to ' + text('#measure-title'));
+    check(text('#measure-title') === 'Bar 2', 'steps: → goes through all bars, not to ' + text('#measure-title'));
     $('#to-export').click();
     await until(() => !$('#export').hidden);
     check(shown() === 'export step-export', 'steps: on to the export, not ' + shown());
     $('#back-to-review').click();
     await wait(100);
-    check(shown() === 'review step-notes' && text('#measure-title') === 'Bar 3', 'steps: back to the notes, not ' + shown());
+    check(shown() === 'review step-notes' && text('#measure-title') === 'Bar 2', 'steps: back to the notes, not ' + shown());
     $('#step-export').click();
     await until(() => !$('#export').hidden);
     $('#step-bars').click();
@@ -1565,7 +1772,7 @@ const mouse = (target, type, x, y) =>
     check(shown() === 'review step-bars' && !$('#bars-done').hidden, 'steps: from the export to the bars, not ' + shown());
     $('#step-notes').click();
     await wait(200);
-    check(shown() === 'review step-notes' && text('#measure-title') === 'Bar 3', 'steps: the notes are where they were left: ' + text('#measure-title'));
+    check(shown() === 'review step-notes' && text('#measure-title') === 'Bar 2', 'steps: the notes are where they were left: ' + text('#measure-title'));
     $('#step-bars').click();
     await wait(100);
     check(!$('#step-export').disabled, 'steps: unchanged bars can be exported');
@@ -1581,6 +1788,203 @@ const mouse = (target, type, x, y) =>
     $('#step-notes').click();
     await until(() => stepAt() === 'step-notes');
     check(called('set_structure') === reads + 1 && !$('#step-export').disabled, 'steps: changed bars are read again');
+
+    // Everything can be undone, and redone, where it was.
+    {
+      const mod = (k, more = {}) => key(k, { metaKey: true, ...more });
+      const settle = () => wait(250);
+      await settle();
+      const at = () => text('#measure-title');
+      const checked = () => measures.filter((m) => m.reviewed).length;
+      $('.box[data-key="0/6"]').click();
+      await settle();
+      measures[6].reviewed = false;
+      const before = checked();
+      key('1');
+      await settle();
+      check(checked() === before + 1 && at() !== 'Bar 7' && !$('#undo').disabled, 'undo: a reading is picked, and it goes on: ' + at());
+      mod('z');
+      await settle();
+      check(checked() === before && at() === 'Bar 7' && !$('#redo').disabled, 'undo: not picked, and back at it: ' + at());
+      mod('z', { shiftKey: true });
+      await settle();
+      check(checked() === before + 1, 'undo: picked again');
+      window.__menu('undo');
+      await settle();
+      check(checked() === before && at() === 'Bar 7', 'undo: from the menu');
+      // To a bar beside it, checked or not, and back to one just picked.
+      key('1');
+      await settle();
+      $('.box[data-key="0/7"]').click();
+      await settle();
+      key('ArrowLeft');
+      await settle();
+      check(at() === 'Bar 7', 'arrows: back to a bar already checked: ' + at());
+
+      // While writing, it's what was last written.
+      $('.box[data-key="0/2"]').click();
+      await settle();
+      key('e');
+      await wait(100);
+      const events = () => JSON.stringify(window.__drafted?.[0].reading.voices[0].events.map((e) => e.pitches?.[0].step));
+      check($('#undo').disabled, 'undo: nothing is written yet');
+      key('d');
+      await settle();
+      const one = events();
+      key('a');
+      await settle();
+      const two = events();
+      key('ArrowLeft');
+      mod('z');
+      await settle();
+      check(one !== two && events() === one && !$('#editor').hidden, 'undo: the last note written: ' + [one, two, events()]);
+      mod('z', { shiftKey: true });
+      await settle();
+      check(events() === two, 'undo: and written again: ' + events());
+      key('Escape');
+      await wait(100);
+
+      // Bars: several changes, one at a time, from another step too.
+      $('#step-bars').click();
+      await wait(100);
+      const barline = () => opened.structure.systems[0].bars[2].structure.barline_after ?? JSON.stringify(opened.structure.systems[0].bars[2].structure);
+      const usual = barline();
+      $('.bar-box[data-key="0/2"]').click();
+      button('#barline-after', 'Double').click();
+      await wait(100);
+      const double = barline();
+      button('#barline-after', 'End').click();
+      await wait(100);
+      const end = barline();
+      check(new Set([usual, double, end]).size === 3, 'undo: the barline changes: ' + [usual, double, end]);
+      $('.bar-box[data-key="1/0"]').click();
+      mod('z');
+      await settle();
+      check(barline() === double && text('#bar-title') === 'Bar 3', 'undo: one barline back, and there: ' + barline() + text('#bar-title'));
+      $('#undo').click();
+      await settle();
+      check(barline() === usual, 'undo: and the other: ' + barline());
+      $('#redo').click();
+      await settle();
+      check(barline() === double, 'undo: redone by its button');
+      mod('z');
+      await settle();
+      // Typing has its own.
+      const calls = called('undo');
+      const field = $('#bar-rest-count');
+      field.disabled = false;
+      field.focus();
+      mod('z');
+      check(called('undo') === calls, 'undo: in a field, only what was typed');
+      field.blur();
+    }
+
+    // Bars it isn't sure of have to be looked at, or passed knowingly.
+    {
+      opened.structure.systems[0].bars[1].flags = ['uncertain_barline'];
+      opened.structure.systems[1].bars[2].flags = ['uncertain_barline'];
+      opened.bars_checked = false;
+      opened.place = { step: 'bars', selected: null };
+      reopen();
+      await until(() => !$('#panel-bars-empty').hidden && text('#status').includes('unsure'));
+      await dismissMissed();
+      check(text('#status').includes('2 unsure'), 'unsure: said above: ' + text('#status'));
+      const reads = called('set_structure');
+      $('#bars-done').click();
+      await wait(50);
+      check($('#unsure-bars').open && called('set_structure') === reads && text('#unsure-bars-text').includes('2 bars'), 'unsure: asked about first');
+      $('#unsure-look').click();
+      await wait(50);
+      check(!$('#unsure-bars').open && text('#bar-title') === 'Bar 2' && !$('#bar-ok').hidden, 'unsure: shows the first: ' + text('#bar-title'));
+      key('n');
+      check(text('#bar-title') === 'Bar 7', 'unsure: N goes to the next: ' + text('#bar-title'));
+      key('p');
+      check(text('#bar-title') === 'Bar 2', 'unsure: and P back: ' + text('#bar-title'));
+      key('ArrowRight');
+      check(text('#bar-title') === 'Bar 3', 'unsure: → to the one beside it: ' + text('#bar-title'));
+      key('p');
+      key('Enter');
+      await wait(100);
+      check(text('#status').includes('1 unsure') && text('#bar-title') === 'Bar 7', 'unsure: Enter says it is right: ' + text('#status') + text('#bar-title'));
+      $('#bars-done').click();
+      await wait(50);
+      $('#unsure-go-on').click();
+      await until(() => stepAt() === 'step-notes');
+      check(stepAt() === 'step-notes', 'unsure: gone on with anyway');
+      await wait(200);
+    }
+
+    // Zooming keeps the place.
+    {
+      const wide = () => Math.round($('.page').getBoundingClientRect().width);
+      const usual = wide();
+      key('+', { metaKey: true });
+      check(Math.abs(wide() - usual * 1.25) < 2 && text('#zoom-usual') === '125%', 'zoom: larger: ' + usual + ' ' + wide());
+      $('#zoom-in').click();
+      $('#zoom-in').click();
+      $('#zoom-in').click();
+      const pages = $('#pages');
+      pages.scrollLeft = 0;
+      check($('.page').getBoundingClientRect().left >= pages.getBoundingClientRect().left, 'zoom: the left edge can be scrolled to');
+      const box = $('.box[data-key="0/5"]').getBoundingClientRect();
+      pages.dispatchEvent(new WheelEvent('wheel', { deltaY: -20, ctrlKey: true, clientX: box.x, clientY: box.y, bubbles: true, cancelable: true }));
+      const now = $('.box[data-key="0/5"]').getBoundingClientRect();
+      check(now.width > box.width * 1.1 && Math.abs(now.x - box.x) < 3 && Math.abs(now.y - box.y) < 3, 'zoom: what is under the pointer stays: ' + [box.x, now.x, box.y, now.y]);
+      key('0', { metaKey: true });
+      check(wide() === usual, 'zoom: back to the usual size');
+    }
+
+    // The list of keys.
+    key('?', { shiftKey: true });
+    check($('#shortcuts').open && text('#shortcut-list').includes('Next bar to check') && text('#shortcut-list').includes('Undo'), 'keys: ? lists them');
+    {
+      const body = $('#shortcuts .settings-body');
+      check(body.scrollWidth <= body.clientWidth && text('#shortcut-list').includes('Tuplets'), 'keys: all are in view, or below: ' + body.scrollWidth + ' ' + body.clientWidth);
+    }
+    $('#shortcuts-close').click();
+    check(!$('#shortcuts').open, 'keys: and closes');
+
+    // Reading files says how far it is, and can be given up.
+    {
+      let letGo;
+      window.__hold = new Promise((r) => (letGo = r));
+      const title = text('#measure-title');
+      window.__answer = 'discard';
+      window.__pick = ['/Other.pdf'];
+      $('#open-another').click();
+      await until(() => !$('#loading').hidden);
+      window.__progress({ message: 'Reading page 2 of 4', done: 0.25 });
+      check(text('#loading-detail') === 'Reading page 2 of 4' && $('#loading-done').value === 0.25 && !$('#loading-cancel').hidden, 'loading: says how far it is');
+      key('Escape');
+      await wait(100);
+      check(window.__cancelled && !$('#review').hidden && $('#loading').hidden && text('#measure-title') === title, 'loading: given up, all is as it was');
+      window.__hold = undefined;
+      letGo();
+      await wait(100);
+      check(!$('#review').hidden && $('#toast').hidden, 'loading: and nothing comes of it: ' + text('#toast'));
+      window.__pick = undefined;
+    }
+
+    // Work from before a crash is on the first screen: to discard, which
+    // takes two clicks, or to open, and then it isn't saved yet.
+    {
+      check($$('#recovered-list li').length === 2 && !$('#recovered').hidden, 'recovered: both are listed: ' + text('#recovered'));
+      const discard = $$('#recovered-list .discard')[1];
+      discard.click();
+      await wait(50);
+      check($$('#recovered-list li').length === 2, 'recovered: one click discards nothing');
+      discard.click();
+      await wait(50);
+      check($$('#recovered-list li').length === 1 && text('#recovered-list').startsWith('Lost'), 'recovered: the second does: ' + text('#recovered-list'));
+      $('#save-work').click();
+      await until(() => window.__unsaved === false);
+      check(window.__unsaved === false, 'recovered: all saved before');
+      opened.place = { step: 'notes', selected: [0, 2] };
+      $('#recovered-list li button').click();
+      await until(() => window.__tookOver && !$('#review').hidden && $('#loading').hidden);
+      await wait(300);
+      check(window.__tookOver === '1/work-0' && !$('#review').hidden && window.__unsaved === true, 'recovered: opened, and not saved yet: ' + window.__unsaved);
+    }
 
     // Settings: a changed key works, and shows where it's named.
     key(',', { metaKey: true });
@@ -1621,7 +2025,7 @@ const mouse = (target, type, x, y) =>
     await wait(100);
     check(called('save_work') === savesBefore + 1, 'settings: so does the one with a modifier');
     $('#app-menu').click();
-    check($$('.picture-menu .choice').length === 3, 'menu: has its entries');
+    check($$('.picture-menu .choice').length === 4, 'menu: has its entries');
     button('.picture-menu', 'New window').click();
     await wait(50);
     check($('.picture-menu') === null && window.__opened.length === 0, 'menu: opens a window');
@@ -1630,6 +2034,7 @@ const mouse = (target, type, x, y) =>
     // Last, as it leaves the bars otherwise.
     $('#step-bars').click();
     await wait(100);
+    await dismissMissed();
     // Any line can be taken out, and back.
     $('.bar-box[data-key="0/1"]').click();
     await wait(50);
@@ -1695,7 +2100,7 @@ const mouse = (target, type, x, y) =>
       'staff: it is on that line: ' + text('#status') + staffMarks());
     // Backspace takes out what is selected: a bar, a staff or the line.
     const what = () => $('#pages').dataset.selected;
-    const undo = async () => { $('#toast .undo').click(); await wait(50); };
+    const undo = async () => { $('#toast .undo').click(); await wait(100); };
     $('.bar-box[data-key="0/1"]').click();
     await wait(50);
     check(what() === 'bar' && $('#bar-remove kbd') && !$('#remove-line kbd'), 'backspace: a bar is selected: ' + what());
@@ -1851,6 +2256,29 @@ const mouse = (target, type, x, y) =>
       window.__picture = page.querySelector('.rendering').outerHTML;
       drawPages([]);
       page.remove();
+    }
+
+    // Opened again, what isn't read is pointed out anew, and one can go on
+    // without it: that is asked once.
+    {
+      window.__answer = 'discard';
+      Object.assign(opened, { bars_checked: false, place: null });
+      $('#recent-list button').click();
+      await until(() => $$('.missed[data-id]').length === 2);
+      check($$('.missed[data-id]').length === 2, 'missed: there again: ' + text('#status'));
+      $('#step-bars').click();
+      $('#bars-done').click();
+      await until(() => $('#missed-choice').open);
+      button('#missed-choice', 'Go on without').click();
+      await until(() => stepAt() === 'step-notes');
+      check(stepAt() === 'step-notes' && !$('.missed[data-id]'), 'missed: on to the notes without them: ' + stepAt());
+      $('#step-bars').click();
+      $('.bar-box').click();
+      $('#bar-rest').click();
+      check($$('.missed[data-id]').length === 2, 'missed: still outlined among the bars');
+      $('#bars-done').click();
+      await until(() => stepAt() === 'step-notes');
+      check(stepAt() === 'step-notes' && !$('#missed-choice').open, 'missed: not asked twice: ' + stepAt() + text('#toast'));
     }
 
   } catch (e) {

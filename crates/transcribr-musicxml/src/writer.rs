@@ -13,6 +13,7 @@ use crate::beams::{beams, Beams};
 use crate::divisions::{divisions_for, duration_ticks, event_ticks};
 use crate::drums::Kit;
 use crate::glissandos::{glissandos, Ends};
+use crate::lyrics::{syllables, Syllable};
 use crate::note_type::type_and_dots;
 use crate::slurs::slur_numbers;
 
@@ -77,6 +78,7 @@ fn write(score: &Score, beamed: bool) -> Result<String, WriteError> {
         let lines = Lines {
             glissandos: glissandos(part.measures()),
             slurs: slur_numbers(part.measures()),
+            lyrics: syllables(part.measures()),
         };
         for (measure_index, measure) in part.measures().iter().enumerate() {
             key = measure.attributes().key.unwrap_or(key);
@@ -159,6 +161,8 @@ struct Lines {
     glissandos: Vec<Vec<Vec<Ends>>>,
     /// Their numbers.
     slurs: BTreeMap<SpanId, usize>,
+    /// By measure.
+    lyrics: Vec<Vec<Syllable>>,
 }
 
 /// What the part is played on. A drum kit is an instrument for each drum
@@ -328,6 +332,10 @@ fn write_measure(
                 {
                     write_harmony(w, h, duration_ticks(h.offset - onset, divisions))?;
                 }
+                let sung: Vec<&Syllable> = lines.lyrics[measure_index]
+                    .iter()
+                    .filter(|s| (s.voice, s.offset) == (voice_index, onset))
+                    .collect();
                 onset = end;
                 write_event(
                     w,
@@ -340,6 +348,7 @@ fn write_measure(
                         beams: beams.as_ref().map(|b| &b[event_index]),
                         glissandos: &lines.glissandos[measure_index][voice_index][event_index],
                         slurs: &lines.slurs,
+                        lyrics: &sung,
                         kit,
                     },
                     EventIndex {
@@ -852,6 +861,7 @@ struct Engraving<'a> {
     glissandos: &'a Ends,
     /// Their numbers.
     slurs: &'a BTreeMap<SpanId, usize>,
+    lyrics: &'a [&'a Syllable],
     /// In a drum part, whose notes are drums rather than pitches.
     kit: Option<&'a Kit>,
 }
@@ -1016,10 +1026,26 @@ fn write_event(
                     write_marks(w, &played)?;
                     w.write_event(Event::End(quick_xml::events::BytesEnd::new("notations")))?;
                 }
+                for syllable in engraving.lyrics.iter().filter(|_| note_index == 0) {
+                    write_lyric(w, syllable)?;
+                }
                 w.write_event(Event::End(quick_xml::events::BytesEnd::new("note")))?;
             }
         }
     }
+    Ok(())
+}
+
+fn write_lyric(w: &mut XmlWriter<Cursor<Vec<u8>>>, syllable: &Syllable) -> Result<(), WriteError> {
+    let mut lyric = BytesStart::new("lyric");
+    lyric.push_attribute(("number", syllable.verse.to_string().as_str()));
+    w.write_event(Event::Start(lyric))?;
+    write_text_element(w, "syllabic", syllable.syllabic)?;
+    write_text_element(w, "text", &syllable.text)?;
+    if syllable.extended {
+        w.write_event(Event::Empty(BytesStart::new("extend")))?;
+    }
+    w.write_event(Event::End(quick_xml::events::BytesEnd::new("lyric")))?;
     Ok(())
 }
 

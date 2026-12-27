@@ -36,7 +36,7 @@ What makes up for the risks in the table:
 - When MuseScore changes the format, it still reads files of earlier versions.
 
 Scores merged from other programs' files can have things in them that we never
-write, such as lyrics and grace notes. The writer says what it had no place for.
+write, such as grace notes. The writer says what it had no place for.
 MuseScore makes those files instead if it is installed; if not, the person is told
 what was left out. Reading `.mscz` files, to merge them, still takes MuseScore.
 
@@ -286,8 +286,9 @@ How we use it:
   `score.pdf`, align our MusicXML with `truth.musicxml` measure by measure,
   and report: measure count, pitch accuracy, duration accuracy, rest
   accuracy, accidentals, tuplets, multi-bar rests. These match the problems
-  listed in §3, so we can see each one improve. Elements we don't recognize
-  yet (chord symbols, lyrics, dynamics) are ignored when comparing.
+  listed in §3, so we can see each one improve. Lyrics count as right if a
+  syllable says the same, on the same note and in the same verse. Elements we
+  don't recognize yet are ignored when comparing.
 - **Detector training and testing.** The SVG boxes give labelled examples of
   every symbol class. That covers the rest-vs-notehead confusion directly,
   and it's what an ML detector (M6) would be trained on.

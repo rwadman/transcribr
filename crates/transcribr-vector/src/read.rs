@@ -5,12 +5,13 @@
 //! what each one is is known; only where it belongs is worked out here.
 
 use transcribr_ir::Mark;
+use transcribr_omr::lyrics::{printed_rows, syllables, Piece, Row};
 use transcribr_omr::{
     metronome_note, text_markings, Barline, Dynamic, Hairpin, HeadKind, HeaderLine, HeaderReading,
     MeasureBox, MultiRest, PageLayout, Rest, RestKind, Staff, StaffLayout, StaffLook, Stem,
     SystemLayout, TupletNumber, OVER_BARLINE,
 };
-use transcribr_sanitize::{RawClef, RawMarkingKind};
+use transcribr_sanitize::{AfterSyllable, RawClef, RawMarkingKind};
 
 use crate::extract::{Fill, Glyph, Line, VectorPage};
 use crate::marks::{note_marks, staff_of};
@@ -199,15 +200,27 @@ pub fn read_page(page: &VectorPage) -> Option<PageLayout> {
         }
     }
 
+    let sung = lyric_rows(page, &layouts, &heads, sp);
+    // Lyrics are no other text, nor their numbers tuplets.
+    let spoken = without_lyrics(page, &sung);
     let mut systems: Vec<SystemLayout> = systems
         .into_iter()
         .map(|staves| {
-            let measures = measures(&layouts, &staves, &glyphs, page, sp, em);
+            let measures = measures(&layouts, &staves, &glyphs, &spoken, sp, em);
+            let lyrics = staves
+                .iter()
+                .map(|&k| {
+                    let right = layouts[k].right as f64;
+                    let between = |from: f64, to: f64, row: &Row| line_after(page, from, to, row);
+                    syllables(&sung[k], right, &between)
+                })
+                .collect();
             SystemLayout {
                 staves,
                 measures,
                 parts: Vec::new(),
                 looks: Vec::new(),
+                lyrics,
             }
         })
         .collect();
@@ -285,6 +298,112 @@ pub fn read_page(page: &VectorPage) -> Option<PageLayout> {
     };
     layout.carry_marks_to_next_line();
     Some(layout)
+}
+
+/// The rows of lyrics under each staff.
+fn lyric_rows(page: &VectorPage, layouts: &[StaffLayout], heads: &[&G], sp: f64) -> Vec<Vec<Row>> {
+    // Rehearsal marks can be in line with the lyrics.
+    let framed = frames(page, sp);
+    let in_frame = |g: &Glyph| {
+        let boxed = |b: &(f64, f64, f64, f64)| b.0 < g.x && g.x < b.1 && b.2 < g.y && g.y < b.3;
+        framed.iter().any(boxed)
+    };
+    // Syllables can be so near each other that only what is drawn right
+    // after the last letter, in both place and time, goes on with it.
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut last = None;
+    for (at, g) in page.glyphs.iter().enumerate() {
+        let elision = is_elision(g.ch);
+        if (is_music(g.ch) && !elision) || g.size <= 0.8 * sp || in_frame(g) {
+            continue;
+        }
+        let end = g.x + g.width.unwrap_or(0.5 * g.size);
+        let space = elision || g.ch.is_whitespace();
+        let ch = if space { ' ' } else { g.ch };
+        let follows = last.is_some_and(|l| l + 1 == at);
+        last = Some(at);
+        let goes_on = |p: &&mut Piece| {
+            let gap = g.x - p.x1;
+            (p.y - g.y).abs() < 0.05 * g.size
+                && gap < 0.06 * g.size
+                && gap > -0.25 * g.size
+                && (elision || (p.size - g.size).abs() < 0.05 * g.size)
+        };
+        match pieces.last_mut().filter(|_| follows).filter(goes_on) {
+            Some(p) => {
+                p.x1 = p.x1.max(end);
+                p.text.push(ch);
+            }
+            None if !space => pieces.push(Piece {
+                x0: g.x,
+                x1: end,
+                y: g.y,
+                size: g.size,
+                text: ch.to_string(),
+            }),
+            None => {}
+        }
+    }
+    for p in &mut pieces {
+        for (joined, letters) in [
+            ("ﬁ", "fi"),
+            ("ﬂ", "fl"),
+            ("ﬀ", "ff"),
+            ("ﬃ", "ffi"),
+            ("ﬄ", "ffl"),
+        ] {
+            p.text = p.text.replace(joined, letters);
+        }
+    }
+    let mut columns: Vec<Vec<f64>> = vec![Vec::new(); layouts.len()];
+    for h in heads {
+        let away = |s: &StaffLayout| {
+            let (top, bottom) = (s.staff.top(), s.staff.bottom());
+            (top - h.g.y).max(h.g.y - bottom).max(0.0)
+        };
+        let nearest =
+            (0..layouts.len()).min_by(|&a, &b| away(&layouts[a]).total_cmp(&away(&layouts[b])));
+        if let Some(k) = nearest {
+            columns[k].push(h.center_x(sp));
+        }
+    }
+    printed_rows(layouts, pieces, &columns)
+}
+
+/// The sign that joins two words sung on one note.
+fn is_elision(ch: char) -> bool {
+    matches!(ch, '\u{E550}'..='\u{E552}' | '\u{203F}')
+}
+
+/// The page without the letters of the lyrics in `rows`.
+fn without_lyrics(page: &VectorPage, rows: &[Vec<Row>]) -> VectorPage {
+    let mut page = page.clone();
+    let pieces: Vec<&Piece> = rows.iter().flatten().flat_map(|r| &r.pieces).collect();
+    page.glyphs.retain(|g| {
+        is_music(g.ch)
+            || !pieces
+                .iter()
+                .any(|p| (p.y - g.y).abs() < 0.05 * p.size && g.x >= p.x0 - 0.01 && g.x < p.x1)
+    });
+    page
+}
+
+/// The hyphen or line drawn in the columns `from..to` at a row of lyrics.
+fn line_after(page: &VectorPage, from: f64, to: f64, row: &Row) -> AfterSyllable {
+    let size = row.pieces.first().map_or(0.0, |p| p.size);
+    let here = page.lines.iter().filter(|l| {
+        l.is_horizontal()
+            && l.left() > from - 0.2 * size
+            && l.left() < to
+            && l.y0 > row.y - 0.5 * size
+            && l.y0 < row.y + 0.2 * size
+    });
+    // A hyphen is as high as the middle of a letter, a line under them.
+    match here.min_by(|a, b| a.left().total_cmp(&b.left())) {
+        Some(l) if l.y0 < row.y - 0.1 * size => AfterSyllable::Hyphen,
+        Some(_) => AfterSyllable::Extender,
+        None => AfterSyllable::Space,
+    }
 }
 
 /// The name that `glyphs` spell, in order: its lines and words with a
@@ -1894,6 +2013,39 @@ mod tests {
             lines,
             fills: Vec::new(),
         }
+    }
+
+    #[test]
+    fn syllables_that_touch_are_told_apart_by_how_they_are_drawn() {
+        let mut page = page();
+        page.glyphs
+            .retain(|g| !matches!(g.ch, '\u{E4E5}' | '\u{E0A2}'));
+        let c5 = 100.0 + 1.5 * SP;
+        for x in [250.0, 300.0, 350.0] {
+            page.glyphs.push(glyph(0xE0A4, x, c5));
+        }
+        // "and" is right after "me", and the letters after an "f" are
+        // drawn in under it.
+        let mut write = |text: &str, x: f64, kern: f64| {
+            for (i, ch) in text.chars().enumerate() {
+                page.glyphs.push(Glyph {
+                    ch,
+                    x: x + 14.0 * i as f64 - if i > 0 { kern } else { 0.0 },
+                    y: 100.0 + 9.0 * SP,
+                    size: 2.0 * SP,
+                    width: Some(14.0),
+                    bounds: None,
+                });
+            }
+        };
+        write("and", 238.0, 0.0);
+        write("me", 210.0, 0.0);
+        write("fa", 300.0, 4.0);
+        write("la", 350.0, 0.0);
+        let layout = read_page(&page).unwrap();
+        let sung = &layout.systems[0].lyrics[0];
+        let texts: Vec<&str> = sung.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, ["me", "and", "fa", "la"]);
     }
 
     #[test]

@@ -2,12 +2,13 @@
 // which key it is now. Keys that go with what they write (note letters,
 // digits, arrows, Esc, Enter, ⌫ and the tuplets' ⌘2–⌘9) are fixed.
 
-/// Where a key works: everywhere, while checking bars, while checking
-/// notes, or while writing a bar.
-type Place = "app" | "bars" | "notes" | "writing";
+/// Where a key works: everywhere, while checking bars or notes, only one
+/// of those, or while writing a bar.
+type Place = "app" | "checking" | "bars" | "notes" | "writing";
 
 export const PLACES: Record<Place, string> = {
   app: "Anywhere",
+  checking: "Checking the bars or notes",
   bars: "Checking the bars",
   notes: "Checking the notes",
   writing: "Writing a bar",
@@ -48,6 +49,9 @@ export const ACTIONS = {
   tenuto: action("writing", "Tenuto", "Shift+N"),
   accent: action("writing", "Accent", "Shift+V"),
   marcato: action("writing", "Marcato", "Shift+O"),
+  // Last, so that a key someone has given to something else stays its.
+  next_unsure: action("checking", "Next bar to check", "N"),
+  previous_unsure: action("checking", "Previous bar to check", "P"),
 } satisfies Record<string, Action>;
 
 export type ActionId = keyof typeof ACTIONS;
@@ -89,12 +93,14 @@ export function shown(key: string): string {
   return [...(has("Mod") ? ["Ctrl"] : []), ...(has("Shift") ? ["Shift"] : []), last].join("+");
 }
 
-const meets = (a: Place, b: Place) => a === b || a === "app" || b === "app";
+/// Whether keys for `a` work while `place` is what's being done.
+const worksIn = (a: Place, place: Place) => a === place || (a === "checking" && (place === "bars" || place === "notes"));
+const meets = (a: Place, b: Place) => a === "app" || b === "app" || worksIn(a, b) || worksIn(b, a);
 
 /// What `e` does while `place` is what's being done.
 export function actionOf(e: KeyboardEvent, place: Place): ActionId | null {
   const key = pressed(e);
-  return ACTION_IDS.find((id) => ACTIONS[id].place === place && keyOf(id) === key) ?? null;
+  return ACTION_IDS.find((id) => worksIn(ACTIONS[id].place, place) && keyOf(id) === key) ?? null;
 }
 
 /// Why `key` can't be `id`'s, or `null` if it can.
@@ -104,7 +110,7 @@ export function refusal(id: ActionId, key: string): string | null {
   if (last.length > 1 && last !== "Space" && !/^F\d+$/.test(last)) return `${shown(key)} is always the same key.`;
   if (/^[0-9]$/.test(last)) return "The digits pick readings, values and tuplets.";
   if (key.startsWith("Mod+")) {
-    if (/^[ACHMQVWXZ]$/.test(last)) return `${shown(key)} is the system's.`;
+    if (/^[ACHMQVWXYZ+-]$/.test(last)) return `${shown(key)} is the system's.`;
   } else if (place === "app" && last.length === 1) {
     return `This one works while you type too, so it needs ${isMac ? "⌘" : "Ctrl"}.`;
   } else if (place === "writing" && /^[A-G]$/.test(last)) {
@@ -112,6 +118,7 @@ export function refusal(id: ActionId, key: string): string | null {
   } else if (last === "Space") {
     return "Space presses the button you're at.";
   }
+  if (key === "?") return "? always lists the keys.";
   if (place === "writing" && key === "+" && id !== "tie") return "+ always ties.";
   const other = ACTION_IDS.find((o) => o !== id && meets(ACTIONS[o].place, place) && keyOf(o) === key);
   return other ? `${shown(key)} is already “${ACTIONS[other].label}”.` : null;

@@ -5,6 +5,7 @@
 // Rust commands; this only shows it.
 
 import {
+  AFTER,
   BarMarkings,
   BEATS,
   chordParts,
@@ -13,18 +14,25 @@ import {
   compare,
   DYNAMICS,
   isLine,
+  isLyric,
   Line,
+  Lyric,
   Marking,
+  MOST_VERSES,
   newMarking,
+  noteAt,
   placeName,
   placeOf,
   placeValue,
   slurStart,
+  sungOn,
+  versesOf,
 } from "./markings.js";
 import { Adjust, askAdjust, startAdjust } from "./adjust.js";
 import { el } from "./dom.js";
-import { ActionId, actionOf, isMac, keyOf, labelKeys, shown } from "./keys.js";
+import { ActionId, actionOf, isMac, keyOf, labelKeys, pressed, shown } from "./keys.js";
 import { closeMenu, Menu, openMenu } from "./menu.js";
+import { linesBefore, Missed, missedText, startMissed } from "./missed.js";
 import { joinLines, joinTies, PlacedBox, PlacedSnippet, renderPlaced, renderSnippet, Snippet } from "./notation.js";
 import { startPanel } from "./panel.js";
 import { alignStaves, drawPages, PlacedEnding, PlacedSystem, PlacedText } from "./rendering.js";
@@ -59,6 +67,8 @@ import {
   warningNote,
 } from "./parts.js";
 import { baseName, Settings, showSettings, startSettings, takeSettings } from "./settings.js";
+import { showShortcuts, startShortcuts } from "./shortcuts.js";
+import { startZoom, zoomKey } from "./zoom.js";
 import {
   addLine,
   betterBars,
@@ -158,6 +168,8 @@ interface Session {
 }
 
 interface Opened {
+  /// Another one once the pages are others.
+  id?: number;
   pages: { width: number; height: number }[];
   session: Session;
   flagged: [number, number][];
@@ -331,8 +343,9 @@ let lookalikesOfCurrent: number[] = [];
 /// ("followers").
 let picking: "source" | "followers" | null = null;
 
-/// How far the page is from the scan (0) to the score as read (1).
-let blend = 0;
+/// How far the page is from the scan (0) to the score as read (1). In the
+/// middle to begin with: what doesn't match stands out.
+let blend = 0.5;
 
 /// Changes made to the open score, and how many of them are saved.
 let changes = 0;
@@ -351,6 +364,7 @@ function show(screen: Screen) {
   $("steps").hidden = screen !== "review" && screen !== "export";
   $("review-actions").hidden = screen !== "review";
   $("save-work").hidden = screen !== "review" && screen !== "export";
+  $("history").hidden = $("save-work").hidden;
   tellUnsaved();
   updateStatus();
 }
@@ -404,6 +418,67 @@ function markChanged() {
   notation.clear();
   renderScore();
   tellUnsaved();
+  // Once what is being changed has been sent.
+  setTimeout(showHistory);
+}
+
+// ---- Undo ----
+
+/// Whether there is anything to undo, and to redo.
+async function showHistory() {
+  if (draft) {
+    showUndoable(written.length > 0, unwritten.length > 0);
+    return;
+  }
+  if (!doc) return;
+  try {
+    await sending;
+    const { undo, redo } = await invoke<{ undo: boolean; redo: boolean }>("history");
+    if (!draft) showUndoable(undo, redo);
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+function showUndoable(undo: boolean, redo: boolean) {
+  $<HTMLButtonElement>("undo").disabled = !undo;
+  $<HTMLButtonElement>("redo").disabled = !redo;
+}
+
+/// Undoes the last change, or makes it `again`, and goes to where it was.
+/// While a bar is being written, that is what was last written in it.
+async function undo(again = false) {
+  if (draft) {
+    undoWriting(again);
+    return;
+  }
+  if (!doc || !$("rereading").hidden || ($("review").hidden && $("export").hidden)) return;
+  // Pressed several times, each counts.
+  while (switching) await switching;
+  if (draft) return;
+  const what = again ? "redo it" : "undo it";
+  await changeParts(what, async () => {
+    const opened = await invoke<Opened | null>("undo", { again });
+    if (!opened) return;
+    const exporting = !$("export").hidden;
+    await goBackTo(opened);
+    markChanged();
+    if (exporting && opened.bars_checked) await showExport();
+  });
+}
+
+/// Shows the part as it was, or is again.
+async function goBackTo(opened: Opened) {
+  if (opened.id === undefined || opened.id !== doc?.id) {
+    await load(opened);
+    return;
+  }
+  setPicking(null);
+  setDrawing(false);
+  closeEditor();
+  await refreshParts();
+  takeOpened(opened);
+  goToPlace(opened);
 }
 
 let asking = false;
@@ -427,29 +502,54 @@ const measureAt = (k: Key) => doc!.session.parts[k[0]].measures[k[1]];
 
 // ---- Opening ----
 
+/// Counted up when files start to be read and when that is given up.
+let reading = 0;
+/// Where to go back to if it is.
+let readingFrom: Screen = "start";
+
+async function cancelReading() {
+  // Too late: they are about to be shown.
+  if ($("loading").hidden || !(await invoke<boolean>("cancel_open"))) return;
+  reading++;
+  replacing = false;
+  show(readingFrom);
+}
+
+/// Shows that something is being read, with how far it is if `steps`.
+function showReading(title: string, detail: string, steps: boolean) {
+  readingFrom = (["review", "export"] as Screen[]).find((s) => !$(s).hidden) ?? "start";
+  $("loading-title").textContent = title;
+  $("loading-detail").textContent = detail;
+  $("loading-done").hidden = !steps;
+  $("loading-done").removeAttribute("value");
+  $("loading-cancel").hidden = !steps;
+  show("loading");
+}
+
 /// Opens files as a new piece, or as more parts of this one.
 async function openFiles(paths: string[], add = false) {
   if (paths.length === 0 || (!add && !(await mayLeave()))) return;
-  const back = (["review", "export"] as Screen[]).find((s) => !$(s).hidden) ?? "start";
   clearTimeout(partsTimer);
   if (add) await sendBars();
   replacing = !add;
   const saved = paths.every((p) => /\.transcribr$/i.test(p));
   const what = paths.length === 1 ? baseName(paths[0]) : `${paths.length} files`;
-  $("loading-title").textContent = `${saved ? "Opening" : "Reading"} ${what}…`;
-  $("loading-detail").textContent = saved ? "" : "Finding staves, bars and notes";
-  show("loading");
-  let opened: OpenedFiles;
+  showReading(`${saved ? "Opening" : "Reading"} ${what}…`, "", !saved);
+  const ticket = ++reading;
+  let opened: OpenedFiles | null;
   try {
-    opened = await invoke<OpenedFiles>("open_files", { paths, add });
+    opened = await invoke<OpenedFiles | null>("open_files", { paths, add });
   } catch (e) {
+    if (ticket !== reading) return;
     replacing = false;
-    show(back);
+    show(readingFrom);
     toast(`Couldn't read that file: ${e}`);
     return;
   }
+  if (!opened || ticket !== reading) return;
   if (add) changes++;
   else changes = savedChanges = 0;
+  if (!add) missed.forget();
   replacing = false;
   // A failure from here on is the window's, not the file's.
   try {
@@ -459,6 +559,56 @@ async function openFiles(paths: string[], add = false) {
     toast(`Couldn't show it: ${e}`);
   }
   if (opened.failed.length) toast(`Couldn't read ${opened.failed.join("; ")}`);
+}
+
+/// Work from before the app ended without saving it.
+interface Recovered {
+  id: string;
+  title: string;
+  file: string | null;
+  time: number;
+}
+
+function showRecovered(found: Recovered[]) {
+  $("recovered").hidden = found.length === 0;
+  $("recovered-list").replaceChildren(
+    ...found.map((work) => {
+      const when = new Date(work.time).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+      const open = el("button", { title: work.file ?? "Never saved" }, el("span", { className: "part-name" }, work.title), el("span", { className: "hint" }, when));
+      open.addEventListener("click", () => openRecovered(work));
+      const discard = el("button", { className: "link discard", title: "Delete this work for good" }, "Discard");
+      discard.addEventListener("click", async () => {
+        // It can't be undone, so it takes two clicks.
+        if (!discard.dataset.sure) {
+          discard.dataset.sure = "yes";
+          discard.textContent = "Really discard?";
+          return;
+        }
+        try {
+          showRecovered(await invoke<Recovered[]>("discard_recovered", { id: work.id }));
+        } catch (e) {
+          toast(`Couldn't discard it: ${e}`);
+        }
+      });
+      return el("li", {}, open, discard);
+    }),
+  );
+}
+
+async function openRecovered({ id, title }: Recovered) {
+  showReading(`Opening ${title}…`, "", false);
+  try {
+    const opened = await invoke<OpenedFiles>("open_recovered", { id });
+    // It isn't saved yet.
+    [changes, savedChanges] = [1, 0];
+    missed.forget();
+    tellUnsaved();
+    await load(opened);
+  } catch (e) {
+    show("start");
+    toast(`Couldn't open it: ${e}`);
+    showRecovered(await invoke<Recovered[]>("recovered"));
+  }
 }
 
 async function pickAndOpen(add: boolean) {
@@ -517,11 +667,16 @@ async function load(opened: Opened) {
   pageImages = await Promise.all(opened.pages.map((_, i) => loadPage(i)));
   await refreshParts();
   takeOpened(opened);
+  missed.look(opened.pages.length);
   renderPages();
   $("pages").scrollTop = 0;
-  // A part, like saved work, goes on where it was left.
-  const { place } = opened;
-  if (place ? place.step === "notes" : opened.bars_checked) {
+  goToPlace(opened);
+  showHistory();
+}
+
+/// A part, like saved work, goes on where it was left.
+function goToPlace({ place, bars_checked }: Opened) {
+  if (place ? place.step === "notes" : bars_checked) {
     enterNotes(place?.selected);
   } else {
     enterBars();
@@ -668,7 +823,7 @@ function partsChanged() {
   if (!doc || !together()) return;
   partsTimer = window.setTimeout(async () => {
     // Between two parts, these bars may not be the selected one's.
-    if (switching) return;
+    if (switching || !$("rereading").hidden) return;
     const of = doc;
     try {
       await sendBars();
@@ -683,13 +838,16 @@ function partsChanged() {
 
 /// Where this part was left, and the bars being checked as they are now,
 /// to the Rust side: they're there when the part is shown again.
-async function sendBars() {
+function sendBars(): Promise<unknown> {
   clearTimeout(partsTimer);
-  if (!doc) return;
+  if (!doc) return Promise.resolve();
   const inBars = step === "bars";
   const place: Place = { step, selected: inBars ? currentBar : current };
-  await invoke("keep_part", { structure: inBars ? bars : null, place });
+  const now = { structure: inBars ? structuredClone(bars) : null, place };
+  // One after the other: each can be undone.
+  return (sending = sending.catch(() => {}).then(() => invoke("keep_part", now)));
 }
+let sending: Promise<unknown> = Promise.resolve();
 
 /// The differences at a bar (`null`: all of them).
 const differencesAt = (key: BarKey | null) =>
@@ -808,6 +966,8 @@ function renderEmptyPages() {
   $("pages").querySelectorAll(".page-empty").forEach((e) => e.remove());
   doc!.adjustable.forEach((adjustable, i) => {
     if (!adjustable || step !== "bars" || bars.systems.some((s) => s.page === i)) return;
+    // Lines that can be seen there are pointed out instead.
+    if (missed.all().some((m) => m.page === i)) return;
     const say = "No music was found on this page. If there is some, the page may be turned, bent or seen from the side.";
     pageElement(i).append(el("div", { className: "page-empty" }, el("p", {}, say), adjustButton(i, "Adjust page…", "primary")));
   });
@@ -856,6 +1016,7 @@ function renderOverlay() {
   showBlend();
   renderScore();
   renderEmptyPages();
+  missed.render();
   if (step === "bars") {
     renderBarBoxes();
     return;
@@ -1109,12 +1270,13 @@ function updateLegend() {
     ["linked", "Plays the same as the selected bar"],
     ["lookalike", "Looks similar to it"],
     ["differs", "Unlike the other parts"],
+    ["missed", "Not read"],
     ["whole-line", selected === "line" ? "Selected line" : "Its line, all staves"],
     ["own-staff", selected === "staff" ? "Selected staff" : "Its staff"],
   ];
   $("legend").replaceChildren(
     ...kinds
-      .filter(([kind]) => $("pages").querySelector(`.box.${kind}, .line-mark.${kind}`))
+      .filter(([kind]) => $("pages").querySelector(`.box.${kind}, .line-mark.${kind}, .${kind}.missed`))
       .map(([kind, label]) => el("span", { className: "legend-item" }, el("i", { className: `swatch ${kind}` }), label)),
   );
 }
@@ -1134,19 +1296,19 @@ function updateStatus(compare = true) {
     const total = barCount(bars);
     const unsure = allBars(bars).filter((k) => barAt(bars, k).flags.length > 0).length;
     const lines = bars.systems.length;
-    status.textContent = `${total} bar${total === 1 ? "" : "s"} on ${lines} line${lines === 1 ? "" : "s"}${unsure ? ` · ${unsure} to check` : ""}${differences.length ? ` · ${differences.length} unlike the other parts` : ""}`;
+    const left = missedText(missed.all());
+    // First, as a narrow window cuts the rest off.
+    status.textContent = `${left ? `${left} not read · ` : ""}${total} bar${total === 1 ? "" : "s"} on ${lines} line${lines === 1 ? "" : "s"}${unsure ? ` · ${unsure} unsure` : ""}${differences.length ? ` · ${differences.length} unlike the other parts` : ""}`;
     ($("prev") as HTMLButtonElement).disabled = !unsureBar(-1);
     ($("next") as HTMLButtonElement).disabled = !unsureBar(1);
     return;
   }
-  const reviewed = doc.session.parts.flatMap((p) => p.measures).filter((m) => m.reviewed).length;
-  const open = unresolved().length;
+  const all = allMeasures();
+  const done = all.filter(isDone).length;
   status.textContent =
-    open === 0
-      ? `All bars checked${reviewed ? ` · ${reviewed} picked by you` : ""}`
-      : flagged.length === 0
-        ? `${open} unflagged bar${open === 1 ? "" : "s"} left · ${reviewed} done`
-        : `${flagged.length} bar${flagged.length === 1 ? "" : "s"} to check · ${reviewed} done`;
+    done === all.length
+      ? "All bars checked"
+      : `${done} of ${all.length} bars checked${flagged.length ? ` · ${flagged.length} unsure` : ""}`;
   ($("prev") as HTMLButtonElement).disabled = !neighbour(-1);
   ($("next") as HTMLButtonElement).disabled = !neighbour(1);
 }
@@ -1367,6 +1529,8 @@ async function choose(key: Key, reading: number) {
   markChanged();
   onward();
 }
+
+const allMeasures = (): Key[] => doc!.session.parts.flatMap((part, p) => part.measures.map((_, i): Key => [p, i]));
 
 /// The bars not settled yet, flagged or not: recognition can be wrong
 /// without knowing it. A bar playing another's music is settled with that
@@ -1852,6 +2016,7 @@ function moveGuide(key: BarKey, e: MouseEvent) {
 }
 
 function selectBar(key: BarKey | null) {
+  missed.choose(null);
   currentBar = key;
   selected = "bar";
   if (key) currentStaff = Math.min(currentStaff, bars.systems[key[0]].staves.length - 1);
@@ -1874,10 +2039,12 @@ function selectLine(line: number) {
   showBar(currentBar);
 }
 
-/// After a change to the bars: redraw them and the current one.
-function changed() {
+/// After a change to the bars: redraw them and the current one. It can be
+/// undone, unless it's only a step of one (`whole`).
+function changed(whole = true) {
   barsChanged = true;
   markChanged();
+  if (whole) sendBars().catch((e) => toast(`Couldn't keep that change: ${e}`));
   renderOverlay();
   showBar(currentBar);
   updateStatus();
@@ -2007,6 +2174,7 @@ function showBar(key: BarKey | null) {
   $("panel-bar").hidden = key === null;
   showDifferences();
   if (!key) {
+    missed.list();
     showLines();
     return;
   }
@@ -2024,6 +2192,7 @@ function showBar(key: BarKey | null) {
       ? bar.flags.map((f) => el("li", {}, BAR_REASONS[f] ?? reason(f)))
       : [el("li", { className: "ok" }, "Looks fine")]),
   );
+  $("bar-ok").hidden = bar.flags.length === 0;
   drawPagePart($<HTMLCanvasElement>("bar-crop"), system.page, lineBounds(i, bar), system.staves[0][1] - system.staves[0][0]);
 
   $("bar-signatures").replaceChildren(...signatureTiles(key, partsOf(system), changeBar));
@@ -2051,6 +2220,13 @@ function showBar(key: BarKey | null) {
   }
 
   showEnding(key);
+  // What is set there, as it's folded away; open for what is about staves.
+  const over = endingAt(bars, allBars(bars).findIndex((k) => sameBar(k, key)));
+  $("more-summary").textContent = [
+    over ? `ending ${endingName(over.numbers)}` : "",
+    staves > 1 ? `${staves} staves` : "",
+  ].filter(Boolean).join(" · ");
+  if (selected === "staff" || drawingOnto !== null) $<HTMLDetailsElement>("more-fields").open = true;
 
   $("remove-line").hidden = bars.systems.length < 2;
   const removes = (what: typeof selected) => (selected === what ? [" ", el("kbd", {}, "⌫")] : []);
@@ -2131,7 +2307,6 @@ function selectStaff(staff: number) {
 /// Changes which staves and lines there are, and selects the line whose
 /// index `f` returns, if any. It can be undone.
 function regroup(message: string, f: () => number | null) {
-  const before = structuredClone(bars);
   const [at, staff, what] = [currentBar, currentStaff, selected];
   const line = f();
   currentBar = line === null ? null : [line, Math.min(at?.[1] ?? 0, bars.systems[line].bars.length - 1)];
@@ -2139,10 +2314,15 @@ function regroup(message: string, f: () => number | null) {
   if (selected === "staff" && line !== null && bars.systems[line].staves.length < 2) selected = "line";
   splitting = false;
   changed();
-  toastUndo(message, () => {
-    bars = before;
-    [currentBar, currentStaff, selected] = [at, staff, what];
-    changed();
+  toastUndo(message, async () => {
+    await undo();
+    // With the same selected as then, too.
+    if (step !== "bars" || !at || !bars.systems[at[0]]?.bars[at[1]]) return;
+    selectBar(at);
+    currentStaff = Math.min(staff, bars.systems[at[0]].staves.length - 1);
+    selected = what;
+    updateBarBoxes();
+    showBar(currentBar);
   });
 }
 
@@ -2174,16 +2354,69 @@ function showLines() {
   );
 }
 
+/// The current bar is right as it is: on to the next one to check.
+function barIsRight() {
+  if (!currentBar || !barAt(bars, currentBar).flags.length) return;
+  changeBar(() => {});
+  const next = unsureBar(1);
+  if (next) {
+    next();
+    return;
+  }
+  const first = allBars(bars).find((k) => barAt(bars, k).flags.length > 0);
+  if (first) selectBar(first);
+}
+
 /// The next (+1) or previous (-1) bar recognition is unsure of, or that
-/// differs from the other parts.
-function unsureBar(direction: 1 | -1): BarKey | null {
+/// differs from the other parts, or line it missed, and how to go there.
+function unsureBar(direction: 1 | -1): (() => void) | null {
   const unsure = allBars(bars).filter((k) => barAt(bars, k).flags.length > 0 || differencesAt(k).length > 0);
   const after = (a: BarKey, b: BarKey) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
-  if (!currentBar) return direction === 1 ? unsure[0] ?? null : null;
+  // What was missed comes between two lines.
+  const between = (m: Missed): BarKey => [linesBefore(bars, m) - 0.5, m.staves[0][0]];
+  const stops = [
+    ...unsure.map((at) => ({ at, go: () => selectBar(at) })),
+    ...missed.all().map((m) => ({ at: between(m), go: () => selectMissed(m) })),
+  ].sort((a, b) => (after(a.at, b.at) ? 1 : -1));
+  const now = missed.current();
+  const here = now ? between(now) : currentBar;
+  if (!here) return direction === 1 ? stops[0]?.go ?? null : null;
   const candidates = direction === 1
-    ? unsure.filter((k) => after(k, currentBar!))
-    : unsure.filter((k) => after(currentBar!, k)).reverse();
-  return candidates[0] ?? null;
+    ? stops.filter((s) => after(s.at, here))
+    : stops.filter((s) => after(here, s.at)).reverse();
+  return candidates[0]?.go ?? null;
+}
+
+/// The staves on the pages that aren't on any line.
+const missed = startMissed({
+  invoke,
+  bars: () => bars,
+  shown: () => step === "bars" && !!doc,
+  pageElement: (page) => pageElement(page),
+  pageSize: (page) => doc!.pages[page],
+  add: addMissed,
+  select: selectMissed,
+  changed: () => {
+    missed.render();
+    if (step !== "bars") return;
+    renderEmptyPages();
+    missed.list();
+    updateLegend();
+    updateStatus(false);
+  },
+});
+
+function selectMissed(m: Missed) {
+  selectBar(null);
+  missed.choose(m);
+  updateStatus(false);
+}
+
+/// Adds what was missed, as a line drawn in there.
+function addMissed({ page, x0, x1, staves, onto }: Missed) {
+  const parts = linePlaced(bars, page, staves[0][0])?.parts;
+  setDrawing(onto !== null, onto);
+  takeLine(addLine(bars, page, x0, x1, staves, parts?.length === staves.length ? parts : undefined));
 }
 
 /// The bar next to the current one (+1 after, -1 before), on any line.
@@ -2216,6 +2449,7 @@ async function readInto(structure: Structure) {
   $("rereading-detail").textContent = "";
   $("rereading").hidden = false;
   try {
+    await sending;
     takeOpened(await invoke<Opened>("set_structure", { structure }));
   } finally {
     $("rereading").hidden = true;
@@ -2261,9 +2495,28 @@ async function changeSignature(measure: Key, key: BarKey, f: (bar: Bar) => void)
 
 /// The bars are right: the notes are read into them, unless they have
 /// been already.
-async function confirmBars() {
+/// Those nobody has looked at are asked about first, unless `anyway`.
+async function confirmBars(anyway = false) {
   if (notesRead()) {
     enterNotes(leftAt);
+    return;
+  }
+  const looked = missed.goOn(async (looking) => {
+    $("rereading-title").textContent = "Looking for lines not read…";
+    $("rereading-detail").textContent = "";
+    $("rereading").hidden = false;
+    await looking;
+    $("rereading").hidden = true;
+  });
+  if (!(await looked)) return;
+  const unsure = allBars(bars).filter((k) => barAt(bars, k).flags.length > 0).length;
+  if (unsure && !anyway) {
+    $("unsure-bars-text").textContent =
+      unsure === 1
+        ? "transcribr isn't sure of one bar (orange), and you haven't checked it."
+        : `transcribr isn't sure of ${unsure} bars (orange), and you haven't checked them.`;
+    $("unsure-look").textContent = unsure === 1 ? "Look at it" : "Look at them";
+    $<HTMLDialogElement>("unsure-bars").showModal();
     return;
   }
   clearTimeout(partsTimer);
@@ -2413,7 +2666,7 @@ async function takeLine(line: number, clicked: number | null = null) {
   setDrawing(false);
   currentBar = [line, 0];
   currentStaff = 0;
-  changed();
+  changed(false);
   selectBar([line, 0]);
   const drawn = bars.systems[line].bars[0];
   // This takes a moment: nothing can be changed meanwhile.
@@ -2425,7 +2678,7 @@ async function takeLine(line: number, clicked: number | null = null) {
     if (found) bars = found;
     const now = bars.systems[line];
     if (!found) {
-      toast("Couldn't find any staff lines there: it stays as you drew it.");
+      toast("Couldn't make out the staff lines there: it's one bar for now, so add its barlines yourself.");
     } else if (onto === null && now.bars.length === 1 && now.bars[0].x0 === drawn.x0 && now.bars[0].x1 === drawn.x1) {
       toast("Couldn't find any bars there: add the barlines yourself.");
     }
@@ -2555,6 +2808,8 @@ function barKey(e: KeyboardEvent): boolean {
     if (!e.repeat) removeSelected();
   } else if (action === "join") {
     joinBars(currentBar);
+  } else if (e.key === "Enter" && !(e.target instanceof HTMLElement && e.target.closest("button, summary, a"))) {
+    barIsRight();
   } else {
     return false;
   }
@@ -2923,7 +3178,7 @@ function showTouched(run: [number, number, number] | null) {
   });
 }
 
-// ---- Chords, dynamics, slurs and text ----
+// ---- Chords, dynamics, slurs, lyrics and text ----
 
 /// The current bar's, as last sent or received; a text being added has
 /// nothing in it yet and isn't sent.
@@ -2932,10 +3187,18 @@ let marked: BarMarkings | null = null;
 let picked: Marking | null = null;
 /// Where in the bar the next one goes.
 let markAt: Fraction = { num: 0, den: 1 };
+/// The verse whose lyrics are being written.
+let verseNow = 1;
 
 const markingsOf = ([part, measure]: Key) => invoke<BarMarkings>("markings", { part, measure });
 
-async function showMarkings(key: Key) {
+/// Done when the current bar's are there.
+let markingsShown: Promise<void> = Promise.resolve();
+function showMarkings(key: Key): Promise<void> {
+  return (markingsShown = readMarkings(key));
+}
+
+async function readMarkings(key: Key) {
   marked = null;
   picked = null;
   markAt = { num: 0, den: 1 };
@@ -3015,7 +3278,8 @@ function drawMarkings(key: Key) {
   const shown = now.markings.filter((m) => !isBlank(m));
   $("markings-summary").replaceChildren(
     ...runningIn(now).map(([what, from]) => el("span", {}, `${what} from bar ${barNumbers[p][from]}`)),
-    ...shown.map(face),
+    ...shown.filter((m) => !isLyric(m)).map(face),
+    ...versesOf(shown).map((verse) => el("span", { className: "lyric" }, verse)),
   );
   const focused = $("marking-strip").contains(document.activeElement);
   $("marking-strip").replaceChildren(
@@ -3043,6 +3307,7 @@ function drawMarkings(key: Key) {
 function pickMarking(key: Key, m: Marking) {
   picked = m;
   markAt = m.offset;
+  if (isLyric(m)) verseNow = m.verse;
   renderMarkings(key);
   focusPicked();
 }
@@ -3059,7 +3324,8 @@ function removeMarking(key: Key, m: Marking) {
   renderMarkings(key);
   // One with nothing in it was never sent.
   if (isBlank(m)) return;
-  removedMarkings.set(removedId(key, m.kind), { ...m });
+  // A syllable is for its own note, not the next one written on.
+  if (!isLyric(m)) removedMarkings.set(removedId(key, m.kind), { ...m });
   saveMarkings(key);
 }
 
@@ -3071,7 +3337,7 @@ function markingTools(key: Key): HTMLElement[] {
   /// The one of `kind` picked, or at the place picked.
   const there = (kind: Marking["kind"]) =>
     picked?.kind === kind ? picked : now.markings.find((m) => m.kind === kind && compare(m.offset, markAt) === 0);
-  const add = (kind: Exclude<Marking["kind"], "slur">) => {
+  const add = (kind: Exclude<Marking["kind"], "slur" | "lyric">) => {
     const made = newMarking(kind, now, key[1], measureAt(key).length, markAt);
     const was = removedMarkings.get(removedId(key, kind));
     if (was) {
@@ -3117,6 +3383,12 @@ function markingTools(key: Key): HTMLElement[] {
       if (!again) $("markings-body").querySelector<HTMLInputElement>(".marking input")?.select();
       if (!isBlank(picked)) saveMarkings(key, false);
     });
+  const sung = noteAt(sungOn(now), markAt);
+  const lyric = picked && isLyric(picked) ? picked : sung && lyricAt(now, sung);
+  const lyricTool = tool(el("span", { className: "lyric" }, "la-la"), "Lyrics", lyric, () => {
+    if (sung) writeLyric(key, sung);
+    else toast("There is no note in this bar to sing on.");
+  });
   const tempo = el("span", { className: "tempo" });
   tempo.innerHTML = glyph(false, 2, 0);
   tempo.append("=");
@@ -3128,6 +3400,7 @@ function markingTools(key: Key): HTMLElement[] {
       ...DYNAMICS.slice(8).map(dynamic),
       written("chord", chordFace("C7"), "Chord"),
       written("words", el("i", { className: "words" }, "Text"), "Text"),
+      lyricTool,
       written("tempo", tempo, "Tempo"),
       written("rehearsal", el("span", { className: "rehearsal" }, "A"), "Rehearsal mark"),
     ),
@@ -3161,6 +3434,45 @@ async function addSlur(key: Key) {
 
 const isBlank = (m: Marking) => "text" in m && !m.text.trim();
 
+/// The syllable at `at` of the verse being written, if there is one.
+const lyricAt = (now: BarMarkings, at: Fraction) =>
+  now.markings.find((m): m is Lyric => isLyric(m) && m.verse === verseNow && compare(m.offset, at) === 0);
+
+/// Opens the syllable on the note at `at` to be written, a new one if
+/// there's none.
+function writeLyric(key: Key, at: Fraction) {
+  const now = marked!;
+  markAt = at;
+  picked = lyricAt(now, at) ?? null;
+  if (!picked) {
+    picked = { kind: "lyric", verse: verseNow, text: "", then: "space", offset: at, below: true };
+    now.markings.push(picked);
+  }
+  renderMarkings(key);
+  $("markings-body").querySelector<HTMLInputElement>(".marking input")?.select();
+}
+
+/// Goes on from the note at `at` to the next one, in this bar or the
+/// first later one with notes; after the last, stays.
+async function nextLyric(key: Key, at: Fraction) {
+  const [p, measure] = key;
+  const next = sungOn(marked!).find((f) => compare(f, at) > 0);
+  if (next) return writeLyric(key, next);
+  const count = doc!.session.parts[p].measures.length;
+  for (let i = measure + 1; i < count; i++) {
+    const there = await markingsOf([p, i]).catch(() => null);
+    if (!same(current, key)) return;
+    if (!there || !sungOn(there).length) continue;
+    select([p, i]);
+    await markingsShown;
+    // Another bar may have been selected meanwhile.
+    const first = marked && sungOn(marked)[0];
+    if (first && same(current, [p, i])) writeLyric([p, i], first);
+    return;
+  }
+  focusPicked();
+}
+
 /// What can be set of the marking picked; it's saved at once.
 function markingRow(key: Key, m: Marking): HTMLElement {
   const now = marked!;
@@ -3189,6 +3501,22 @@ function markingRow(key: Key, m: Marking): HTMLElement {
         e.preventDefault();
         field.blur();
         if ((await saved) && same(current, key)) nextChord(key, m);
+        return;
+      }
+      // Shift and space is a space: two words can share a note.
+      const typed = isLyric(m) && !(e.shiftKey && e.key === " ") && !e.isComposing && AFTER.find(([, by]) => by === e.key);
+      if (isLyric(m) && typed) {
+        // On to the next note.
+        e.preventDefault();
+        // Going over what's there already leaves it as it is.
+        const [then] = typed;
+        const changes = field.value.trim() !== m.text || then !== "space";
+        const other = changes && then !== m.then && field.value.trim() !== "";
+        if (changes) m.then = then;
+        const before = saved;
+        field.blur();
+        if (other && saved === before) saved = saveMarkings(key, false);
+        if ((await saved) && same(current, key)) await nextLyric(key, m.offset);
         return;
       }
       if (e.key === "Enter" || e.key === "Escape") {
@@ -3239,6 +3567,32 @@ function markingRow(key: Key, m: Marking): HTMLElement {
     case "rehearsal":
       fields.push(input("Rehearsal mark", m.text, "short", (v) => (m.text = v)));
       break;
+    case "lyric": {
+      const field = input("Syllable", m.text, "syllable", (v) => (m.text = v));
+      field.title = "Space goes on to the next note's word, - to the next syllable, _ draws a line. ⇧Space: a space";
+      const verse = el("select", { ariaLabel: "Verse", title: "Verse" });
+      const last = Math.max(m.verse, ...now.markings.filter(isLyric).map((o) => o.verse));
+      for (let v = 1; v <= Math.min(last + 1, MOST_VERSES); v++) {
+        verse.append(el("option", { value: String(v), selected: v === m.verse }, `Verse ${v}`));
+      }
+      verse.addEventListener("change", () => {
+        // To that verse's syllable on this note.
+        verseNow = Number(verse.value);
+        writeLyric(key, m.offset);
+      });
+      const after = AFTER.map(([then, , title, sign]) => {
+        const b = el("button", { className: `mark-tool${m.then === then ? " on" : ""}`, title, ariaLabel: title }, sign);
+        b.setAttribute("aria-pressed", String(m.then === then));
+        b.addEventListener("click", () => {
+          m.then = then;
+          if (isBlank(m)) renderMarkings(key);
+          else save();
+        });
+        return b;
+      });
+      fields.push(verse, field, el("span", { className: "after-syllable" }, ...after));
+      break;
+    }
     case "chord": {
       const field = input("Chord symbol", chordTyped(m.text), "chord", (v) => (m.text = chordText(v)));
       field.placeholder = "Cm7, F#dim, Bb/D";
@@ -3461,6 +3815,7 @@ const sameMarking = (a: Marking, b: Marking) =>
   a.below === b.below &&
   compare(a.offset, b.offset) === 0 &&
   (a.kind !== "slur" || b.kind !== "slur" || a.voice === b.voice) &&
+  (a.kind !== "lyric" || b.kind !== "lyric" || a.verse === b.verse) &&
   (!("text" in a) || !("text" in b) || a.text === b.text);
 
 /// Whether these are the same markings, in whatever order.
@@ -3614,6 +3969,7 @@ function openEditor(first = current?.[1], last = first) {
   $("same-bars").hidden = true;
   $("editor").hidden = false;
   renderEditor();
+  showHistory();
 }
 
 /// How high a staff is drawn in the editor of several bars, and the room
@@ -3727,7 +4083,34 @@ function closeEditor() {
   $("markings").hidden = false;
   $("same-bars").hidden = false;
   $("editor").hidden = true;
+  [written, unwritten] = [[], []];
   tellUnsaved();
+  showHistory();
+}
+
+/// The bars being written, at some time.
+type Written = { measure: number; state: string; follows: number | null; active: boolean }[];
+/// Before each of the last changes to them, and after each of those undone.
+let written: Written[] = [];
+let unwritten: Written[] = [];
+
+const writtenNow = (): Written =>
+  writingBars.map((b) => ({ measure: b.measure, state: b.draft.state(), follows: b.follows, active: b.draft === draft }));
+
+function undoWriting(again: boolean) {
+  const [from, to] = again ? [unwritten, written] : [written, unwritten];
+  const then = from.pop();
+  if (!then) return;
+  to.push(writtenNow());
+  for (const { measure, state, follows, active } of then) {
+    const bar = writingBars.find((b) => b.measure === measure);
+    if (!bar) continue;
+    bar.draft.restore(state);
+    bar.follows = follows;
+    if (active) draft = bar.draft;
+  }
+  renderEditor();
+  showHistory();
 }
 
 /// Closes it; after several bars, back to the one it was opened from.
@@ -3967,7 +4350,14 @@ function edit(change: () => void) {
   (document.activeElement as HTMLElement | null)?.blur();
   const followers = writingBars.filter((b) => b.follows !== null);
   const before = followers.map((b) => JSON.stringify(b.draft.reading()));
+  const [music, all] = [JSON.stringify(writingBars.map((b) => b.draft.reading())), writtenNow()];
   change();
+  // Going from note to note is nothing to undo.
+  if (JSON.stringify(writingBars.map((b) => b.draft.reading())) !== music) {
+    written.push(all);
+    unwritten = [];
+    showHistory();
+  }
   // Written in, it no longer plays the same as another.
   followers.forEach((b, k) => {
     if (JSON.stringify(b.draft.reading()) !== before[k]) b.follows = null;
@@ -4082,7 +4472,8 @@ async function showExport() {
   }
   const many = together();
   const bars = Math.max(0, ...project.parts.map((p) => p.bars));
-  const reviewed = project.parts.reduce((n, p) => n + p.reviewed, 0);
+  const total = project.parts.reduce((n, p) => n + p.measures, 0);
+  const checked = project.parts.reduce((n, p) => n + p.checked, 0);
   const left = project.parts.reduce((n, p) => n + p.flagged, 0);
   const open = project.parts.filter((p) => !p.bars_checked).length;
   const parts = many ? project.parts.length : doc!.session.parts.length;
@@ -4090,7 +4481,7 @@ async function showExport() {
   $("export-summary").textContent = [
     `${bars} bar${bars === 1 ? "" : "s"}`,
     parts > 1 ? `${parts} parts` : "",
-    reviewed ? `${reviewed} picked by you` : "",
+    `${checked === total ? "all" : checked || "none"} checked by you`,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -4098,9 +4489,9 @@ async function showExport() {
     ? `${left} bar${left === 1 ? " is" : "s are"} still unchecked. They get a red “?” in MuseScore so you can find them there.`
     : many && open
       ? "The bars of some parts haven't been checked."
-      : reviewed
-        ? "Every bar transcribr was unsure of has been checked."
-        : "transcribr was sure of every bar.";
+      : checked === total
+        ? "You have checked every bar."
+        : "transcribr was sure of the notes in the bars you haven't checked, but it can be wrong: compare them with the page.";
   $("export-result").textContent = "";
   $("export-warnings").replaceChildren();
   $("export-parts").hidden = !many;
@@ -4240,28 +4631,34 @@ $("open").addEventListener("click", () => pickAndOpen(false));
 $("open-another").addEventListener("click", () => pickAndOpen(false));
 $("add-part").addEventListener("click", () => pickAndOpen(true));
 $("export-add-part").addEventListener("click", () => pickAndOpen(true));
-$("prev").addEventListener("click", () => {
+/// To the next (+1) or previous (-1) bar to check.
+function goToUnsure(direction: 1 | -1) {
   if (step === "bars") {
-    const k = unsureBar(-1);
-    if (k) selectBar(k);
+    unsureBar(direction)?.();
     return;
   }
-  const k = neighbour(-1);
+  const k = neighbour(direction);
   if (k) select(k);
-});
-$("next").addEventListener("click", () => {
-  if (step === "bars") {
-    const k = unsureBar(1);
-    if (k) selectBar(k);
-    return;
-  }
-  const k = neighbour(1);
-  if (k) select(k);
-});
+}
+$("prev").addEventListener("click", () => goToUnsure(-1));
+$("next").addEventListener("click", () => goToUnsure(1));
 $("step-bars").addEventListener("click", goToBars);
 $("step-notes").addEventListener("click", goToNotes);
 $("step-export").addEventListener("click", goToExport);
-$("bars-done").addEventListener("click", confirmBars);
+$("bars-done").addEventListener("click", () => confirmBars());
+$("bar-ok").addEventListener("click", barIsRight);
+$("unsure-go-on").addEventListener("click", () => {
+  $<HTMLDialogElement>("unsure-bars").close();
+  confirmBars(true);
+});
+$("unsure-look").addEventListener("click", () => {
+  $<HTMLDialogElement>("unsure-bars").close();
+  const first = allBars(bars).find((k) => barAt(bars, k).flags.length > 0);
+  if (first) selectBar(first);
+});
+$("undo").addEventListener("click", () => undo());
+$("redo").addEventListener("click", () => undo(true));
+$("loading-cancel").addEventListener("click", cancelReading);
 $("bar-rest").addEventListener("change", () =>
   changeBar((b) => (b.multi_rest = $<HTMLInputElement>("bar-rest").checked ? Math.max(2, b.multi_rest ?? 2) : null)),
 );
@@ -4290,6 +4687,8 @@ const resized = () => {
 };
 window.addEventListener("resize", resized);
 startPanel(resized);
+startZoom();
+startShortcuts();
 $("bar-join-prev").addEventListener("click", () => {
   if (currentBar && currentBar[1] > 0) joinBars([currentBar[0], currentBar[1] - 1]);
 });
@@ -4388,12 +4787,39 @@ for (const [id, act] of [
   });
 }
 
+/// Undoes what was typed in the field the focus is in, or else [`undo`].
+function undoTyped(again: boolean) {
+  const at = document.activeElement;
+  if (at instanceof HTMLInputElement && ["text", "number"].includes(at.type)) document.execCommand(again ? "redo" : "undo");
+  else undo(again);
+}
+
 document.addEventListener("keydown", (e) => {
   if (!$("rereading").hidden) {
     e.preventDefault();
     return;
   }
   if (document.querySelector("dialog[open]")) return;
+  if (!$("loading").hidden) {
+    if (e.key === "Escape" && !$("loading-cancel").hidden) cancelReading();
+    return;
+  }
+  const key = pressed(e);
+  const typing = e.target instanceof HTMLInputElement && e.target.type === "text";
+  if (key === "Mod+Z" || key === "Mod+Shift+Z" || (key === "Mod+Y" && !isMac)) {
+    e.preventDefault();
+    undoTyped(key !== "Mod+Z");
+    return;
+  }
+  if (!$("review").hidden && zoomKey(key)) {
+    e.preventDefault();
+    return;
+  }
+  if (e.key === "?" && !typing) {
+    e.preventDefault();
+    showShortcuts();
+    return;
+  }
   const anywhere = APP_ACTIONS[actionOf(e, "app")!];
   if (anywhere) {
     e.preventDefault();
@@ -4421,6 +4847,11 @@ document.addEventListener("keydown", (e) => {
   const slider = e.target === $("blend-amount");
   if (slider && /^(Arrow|Page|Home|End)/.test(e.key)) return;
   if ((e.target instanceof HTMLInputElement && !slider) || e.target instanceof HTMLSelectElement) return;
+  if (action === "next_unsure" || action === "previous_unsure") {
+    goToUnsure(action === "next_unsure" ? 1 : -1);
+    e.preventDefault();
+    return;
+  }
   if (step === "bars") {
     if (barKey(e)) e.preventDefault();
     return;
@@ -4443,7 +4874,7 @@ document.addEventListener("keydown", (e) => {
     openEditor();
     e.preventDefault();
   } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-    const k = neighbour(e.key === "ArrowRight" ? 1 : -1);
+    const k = neighbour(e.key === "ArrowRight" ? 1 : -1, allMeasures());
     if (k) select(k);
     e.preventDefault();
   } else if (current && e.key === "0") {
@@ -4457,8 +4888,9 @@ document.addEventListener("keydown", (e) => {
 });
 
 const thisWindow = tauri.webviewWindow.getCurrentWebviewWindow();
-thisWindow.listen<{ message: string }>("progress", (e) => {
+thisWindow.listen<{ message: string; done: number | null }>("progress", (e) => {
   $("loading-detail").textContent = e.payload.message;
+  if (e.payload.done !== null) $<HTMLProgressElement>("loading-done").value = e.payload.done;
   $("rereading-detail").textContent = e.payload.message;
 });
 
@@ -4483,16 +4915,26 @@ tauri.webview.getCurrentWebview().onDragDropEvent((e) => {
   }
 });
 
-thisWindow.listen<ActionId>("menu", (e) => {
+// Once: the work itself is as it was.
+thisWindow.listen<string>("not_copied", (e) => {
+  toast(`Unsaved work can't be kept in case of a crash, so save your progress now and then. (${e.payload})`);
+});
+
+thisWindow.listen<ActionId | "undo" | "redo">("menu", (e) => {
+  if (e.payload === "undo" || e.payload === "redo") {
+    if ($("rereading").hidden) undoTyped(e.payload === "redo");
+    return;
+  }
   if ($("rereading").hidden && !document.querySelector("dialog[open]")) APP_ACTIONS[e.payload]?.();
 });
 $("app-menu").addEventListener("click", () => {
   const items: [ActionId, string][] = [["new_window", "New window"], ["open", "Open…"], ["settings", "Settings…"]];
+  const choices = items.map(([value, label]) => ({ value: value as string, drawn: "", name: label, caption: shown(keyOf(value)), wide: true }));
   openMenu($("app-menu"), {
-    choices: items.map(([value, label]) => ({ value, drawn: "", name: label, caption: shown(keyOf(value)), wide: true })),
+    choices: [...choices, { value: "shortcuts", drawn: "", name: "Keys", caption: "?", wide: true }],
     columns: 4,
     current: "",
-    pick: (value) => APP_ACTIONS[value as ActionId]?.(),
+    pick: (value) => (value === "shortcuts" ? showShortcuts() : APP_ACTIONS[value as ActionId]?.()),
   });
 });
 
@@ -4511,3 +4953,4 @@ invoke<Settings>("settings").then(settingsChanged);
 invoke<string[]>("initial_files").then((paths) => {
   if (paths.length) openFiles(paths);
 });
+invoke<Recovered[]>("recovered").then(showRecovered, (e) => console.error(e));
