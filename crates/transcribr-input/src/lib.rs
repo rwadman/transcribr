@@ -1,11 +1,13 @@
 //! Loads sheet-music pages from image files and PDFs as grayscale raster
 //! images, ready for preprocessing (see [`preprocess`]) and staff detection.
 
+pub mod flatten;
+pub mod geometry;
 pub mod preprocess;
 
 use std::path::{Path, PathBuf};
 
-use image::GrayImage;
+use image::{GrayImage, ImageDecoder};
 use thiserror::Error;
 
 const DEFAULT_DPI: f64 = 300.0;
@@ -44,7 +46,17 @@ pub fn load_pages(path: &Path) -> Result<Vec<PageImage>, InputError> {
         .map(|e| e.to_ascii_lowercase());
     match extension.as_deref() {
         Some("png") | Some("jpg") | Some("jpeg") | Some("tif") | Some("tiff") | Some("bmp") => {
-            let image = image::open(path)?;
+            // Cameras save the picture as the sensor lies, and note beside
+            // it which way is up.
+            let mut decoder = image::ImageReader::open(path)
+                .and_then(|r| r.with_guessed_format())
+                .map_err(image::ImageError::IoError)?
+                .into_decoder()?;
+            let orientation = decoder
+                .orientation()
+                .unwrap_or(image::metadata::Orientation::NoTransforms);
+            let mut image = image::DynamicImage::from_decoder(decoder)?;
+            image.apply_orientation(orientation);
             Ok(vec![PageImage {
                 gray: image.to_luma8(),
                 dpi: DEFAULT_DPI,

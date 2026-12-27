@@ -278,10 +278,11 @@ fn recognize(
         let layout = &page.layout;
         let measures: usize = layout.systems.iter().map(|s| s.measures.len()).sum();
         eprintln!(
-            "page {}: {:.0} dpi, deskewed {:.2} degrees, {} staves in {} system(s), {} measure(s)",
+            "page {}: {:.0} dpi, deskewed {:.2} degrees{}, {} staves in {} system(s), {} measure(s)",
             index + 1,
             page.dpi,
             page.angle,
+            if page.flattened { ", flattened" } else { "" },
             layout.staves.len(),
             layout.systems.len(),
             measures

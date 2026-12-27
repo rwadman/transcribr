@@ -10,6 +10,7 @@ mod missed;
 pub mod mscx;
 pub mod mscz;
 pub mod musescore;
+mod page;
 mod reread;
 
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use transcribr_detector::{Detection, Detector, Ocr, TextReader};
 use transcribr_ir::Score;
 use transcribr_omr::learned::Found;
 use transcribr_omr::lyrics::LYRICS;
-use transcribr_omr::{parts, HeaderLine, PageLayout};
+use transcribr_omr::{parts, HeaderLine, PageLayout, Staff};
 use transcribr_sanitize::{
     Attributes, ChoiceError, Fraction, Marking, Reading, ReadingError, ReadingEvent, ReadingVoice,
     Session, SessionPitch,
@@ -28,6 +29,7 @@ use transcribr_sanitize::{
 
 pub use instrument::Instrument;
 pub use missed::{staves_seen, SeenStaff};
+pub use page::Adjust;
 pub use reread::{find_bars, find_staves, reread};
 
 /// One page as recognized.
@@ -38,10 +40,15 @@ pub struct RecognizedPage {
     /// The page as scanned, straightened the same way, for showing to a
     /// person: the same size as `image`, so the boxes fit it too.
     pub display: GrayImage,
+    /// The page as it was scanned or photographed, if `display` isn't just
+    /// that.
+    pub original: Option<GrayImage>,
     pub layout: PageLayout,
     pub dpi: f64,
     /// How far the page was turned to straighten it, in degrees.
     pub angle: f64,
+    /// It was bent, or seen from the side, and has been flattened.
+    pub flattened: bool,
     /// Read exactly from the PDF's music glyphs rather than from the
     /// image.
     pub exact: bool,
@@ -238,10 +245,26 @@ const LYRICS_SURE: f32 = 0.3;
 /// paper), or `None` without a detector; with what the text reader reads
 /// in the boxes of text, where it is there.
 fn learned_symbols(page: &GrayImage) -> Option<Vec<Found>> {
+    learned_symbols_on(page, None)
+}
+
+/// [`learned_symbols`] on a page whose staves have a line about every `space`
+/// pixels, if that is known: a guess from the page alone can be far off on a
+/// photo that shows other things too.
+fn learned_symbols_on(page: &GrayImage, space: Option<f32>) -> Option<Vec<Found>> {
     match symbol_cache(page) {
-        Some(file) => cached_symbols(&file, || find_symbols(page)),
-        None => find_symbols(page),
+        Some(file) => cached_symbols(&file, || find_symbols(page, space)),
+        None => find_symbols(page, space),
     }
+}
+
+/// The symbols on a page put straight, which has these `staves`: without
+/// any, there is nothing they could belong to.
+fn symbols_by_staves(page: &GrayImage, staves: &[Staff]) -> Option<Vec<Found>> {
+    let mut spaces: Vec<f64> = staves.iter().map(|s| s.staff_space).collect();
+    spaces.sort_by(f64::total_cmp);
+    let space = *spaces.get(spaces.len() / 2)?;
+    learned_symbols_on(page, Some(space as f32))
 }
 
 /// For working on what comes after the detector: with the folder
@@ -277,9 +300,12 @@ fn cached_symbols(file: &Path, find: impl FnOnce() -> Option<Vec<Found>>) -> Opt
     Some(found)
 }
 
-fn find_symbols(page: &GrayImage) -> Option<Vec<Found>> {
+fn find_symbols(page: &GrayImage, space: Option<f32>) -> Option<Vec<Found>> {
     let mut detector = detector()?.lock().ok()?;
-    let staff_space = transcribr_detector::staff_space(page)?;
+    let guess = transcribr_detector::staff_space(page);
+    // Close by, the guess is the finer one.
+    let close = |g: &f32| space.is_none_or(|s| (g / s - 1.0).abs() < 0.25);
+    let staff_space = guess.filter(close).or(space)?;
     let found = detector.detect(page, staff_space, 0.3).ok()?;
     let mut reader = text_reader().and_then(|r| r.lock().ok());
     let mut words = ocr().and_then(|o| o.lock().ok());
@@ -573,44 +599,98 @@ pub fn recognize_while(
             let page = RecognizedPage {
                 image: page.gray.clone(),
                 display: page.gray.clone(),
+                original: None,
                 layout,
                 dpi: page.dpi,
                 angle: 0.0,
+                flattened: false,
                 exact: true,
             };
             on_page(index, &page);
             recognized.push(page);
             continue;
         }
-        let binary = transcribr_input::preprocess::binarize_sauvola(&page.gray, 25, 0.2);
-        let (deskewed, angle) = transcribr_input::preprocess::deskew(&binary);
-        let image = transcribr_input::preprocess::denoise(&deskewed);
-        let display = transcribr_input::preprocess::straighten(&page.gray, angle);
-        let found = learned_symbols(&display);
-        let mut layout = transcribr_omr::analyze_page_with(&image, found.as_deref());
-        layout.header = read_header(&display, &layout);
-        heading::set(&mut layout, display.dimensions());
-        // The detector's boxes on the heading aren't the first staff's text.
-        let music = found.and_then(|f| heading::without_heading(f, &layout));
-        if let Some(music) = music {
-            let header = std::mem::take(&mut layout.header);
-            layout = transcribr_omr::analyze_page_with(&image, Some(&music));
-            layout.header = header;
-            heading::set(&mut layout, display.dimensions());
-        }
-        let page = RecognizedPage {
-            image,
-            display,
-            layout,
-            dpi: page.dpi,
-            angle,
-            exact: false,
-        };
+        let page = read_scan(&page.gray, page.dpi);
         on_page(index, &page);
         recognized.push(page);
     }
     match_parts(&mut recognized);
     Ok(Some(recognized))
+}
+
+/// Puts a scanned page straight and reads it.
+fn read_scan(gray: &GrayImage, dpi: f64) -> RecognizedPage {
+    let mut straight = page::straight(gray);
+    let staves = transcribr_omr::detect_staves(&straight.image);
+    let mut found = symbols_by_staves(&straight.display, &staves);
+    if let Some(symbols) = found
+        .as_ref()
+        .filter(|f| page::is_doubtful(f, staves.len()))
+    {
+        let turned = image::imageops::rotate180(&straight.display);
+        let other = symbols_by_staves(&turned, &staves);
+        if other
+            .as_ref()
+            .is_some_and(|o| page::is_upside_down(symbols, o))
+        {
+            straight = page::turn_around(straight);
+            found = other;
+        }
+    }
+    read_straight(gray, dpi, straight, found)
+}
+
+/// Reads one scanned page again from its `original`, put straight as a
+/// person says. It is read on its own: which parts its staves are is told
+/// as if there were no other pages.
+pub fn read_adjusted(
+    original: &GrayImage,
+    dpi: f64,
+    adjust: &Adjust,
+) -> Result<RecognizedPage, String> {
+    let straight = page::adjusted(original, adjust)?;
+    let staves = transcribr_omr::detect_staves(&straight.image);
+    let found = symbols_by_staves(&straight.display, &staves);
+    let mut pages = [read_straight(original, dpi, straight, found)];
+    match_parts(&mut pages);
+    let [page] = pages;
+    Ok(page)
+}
+
+/// Reads a page that was put straight, with the symbols `found` on it.
+fn read_straight(
+    gray: &GrayImage,
+    dpi: f64,
+    straight: page::Straight,
+    found: Option<Vec<Found>>,
+) -> RecognizedPage {
+    let page::Straight {
+        image,
+        display,
+        angle,
+        flattened,
+    } = straight;
+    let mut layout = transcribr_omr::analyze_page_with(&image, found.as_deref());
+    layout.header = read_header(&display, &layout);
+    heading::set(&mut layout, display.dimensions());
+    // The detector's boxes on the heading aren't the first staff's text.
+    let music = found.and_then(|f| heading::without_heading(f, &layout));
+    if let Some(music) = music {
+        let header = std::mem::take(&mut layout.header);
+        layout = transcribr_omr::analyze_page_with(&image, Some(&music));
+        layout.header = header;
+        heading::set(&mut layout, display.dimensions());
+    }
+    RecognizedPage {
+        original: (display != *gray).then(|| gray.clone()),
+        image,
+        display,
+        layout,
+        dpi,
+        angle,
+        flattened,
+        exact: false,
+    }
 }
 
 /// Says which part each staff of a document's pages belongs to, reading

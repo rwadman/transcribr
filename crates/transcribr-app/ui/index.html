@@ -285,6 +285,27 @@
         <button id="drop-add" class="primary">Add to this score</button>
       </div>
     </dialog>
+    <dialog id="adjust" class="adjust" aria-labelledby="adjust-title">
+      <h2 id="adjust-title">Adjust page</h2>
+      <p>Turn the page the right way up. If the photo shows more than the page, or is taken from the side, drag the corners to those of the page.</p>
+      <div class="adjust-tools">
+        <button id="adjust-left" title="Turn a quarter to the left">↺ Turn left</button>
+        <button id="adjust-right" title="Turn a quarter to the right">↻ Turn right</button>
+        <button id="adjust-reset" title="Take the whole picture as the page">Reset corners</button>
+        <label class="check" title="Levels the staves and takes out the bends in the paper"><input type="checkbox" id="adjust-flatten" /> Straighten and flatten by the staves</label>
+      </div>
+      <div class="adjust-stage" id="adjust-stage">
+        <div class="adjust-frame" id="adjust-frame">
+          <canvas id="adjust-page"></canvas>
+          <svg id="adjust-outline" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"></svg>
+        </div>
+      </div>
+      <p class="hint">The page is read again, so its bars and notes start over. Other pages keep theirs.</p>
+      <div class="dialog-actions">
+        <button id="adjust-cancel">Cancel</button>
+        <button id="adjust-done" class="primary">Read page again</button>
+      </div>
+    </dialog>
     <dialog id="unsure-bars">
       <p id="unsure-bars-text"></p>
       <div class="dialog-actions">

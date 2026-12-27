@@ -10,10 +10,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use transcribr_pipeline::compare::Outline;
-use transcribr_pipeline::{Instrument, PlacedSnippet, RecognizedPage};
+use transcribr_pipeline::{Adjust, Instrument, PlacedSnippet, RecognizedPage};
 use transcribr_sanitize::{
     Bar, BarMarkings, Bounds, ChoiceError, Marking, RawPage, Reading, ReadingError, Reread,
-    RereadLine, Session, SessionMeasure, Structure,
+    RereadLine, Session, SessionMeasure, Structure, SystemBars,
 };
 
 use crate::work::{Place, Step};
@@ -64,6 +64,11 @@ pub struct Doc {
     /// document as it was before the last changes.
     pub pages: Vec<Arc<[u8]>>,
     pub sizes: Vec<PageSize>,
+    /// Each page as it was scanned, as PNG, to put it straight otherwise;
+    /// `None` where that is what [`Doc::pages`] has.
+    pub originals: Vec<Option<Arc<[u8]>>>,
+    /// How a person had each page put straight, if one did.
+    pub adjusted: Vec<Option<Adjust>>,
     /// The instrument was picked by hand rather than guessed.
     pub instrument_picked: bool,
     /// Where someone was in the review when they left it.
@@ -97,6 +102,10 @@ pub struct Opened {
     pub instrument_picked: bool,
     /// Where to go on, in a part left earlier.
     pub place: Option<Place>,
+    /// For each page, whether it can be put straight otherwise: it is a
+    /// picture, not read from what a PDF draws.
+    pub adjustable: Vec<bool>,
+    pub adjusted: Vec<Option<Adjust>>,
 }
 
 impl Doc {
@@ -109,13 +118,8 @@ impl Doc {
                 .map(|i| i.name.to_string());
         }
         let pages = recognized.iter().map(|p| png(&p.display).into()).collect();
-        let sizes = recognized
-            .iter()
-            .map(|p| PageSize {
-                width: p.image.width(),
-                height: p.image.height(),
-            })
-            .collect();
+        let originals = recognized.iter().map(original_of).collect();
+        let sizes = recognized.iter().map(size_of).collect();
         Doc {
             id: next_id(),
             inputs,
@@ -127,6 +131,8 @@ impl Doc {
             session,
             pages,
             sizes,
+            originals,
+            adjusted: vec![None; recognized.len()],
             instrument_picked: false,
             place: None,
             stale: false,
@@ -149,6 +155,8 @@ impl Doc {
             },
             instrument_picked: self.instrument_picked,
             place: self.place,
+            adjustable: self.exact.iter().map(|exact| !exact).collect(),
+            adjusted: self.adjusted.clone(),
         }
     }
 
@@ -341,34 +349,7 @@ impl Doc {
     pub fn append(&mut self, next: Doc) {
         let first = self.raw.len();
         let mut added = next.structure;
-        let kept = added.without_removed(&next.raw);
-        // On its own, its first bar had to state a time and key even if
-        // the page doesn't: here they go on from before.
-        let read = Structure::of(&kept);
-        if let (Some(bar), Some(read)) = (first_bar(&mut added), first_bar(&mut read.clone())) {
-            let measures: Vec<_> = kept
-                .iter()
-                .find_map(|p| p.systems.first())
-                .iter()
-                .flat_map(|s| &s.staves)
-                .map(|s| s.measures.first())
-                .collect();
-            let unread = |k: usize| {
-                measures
-                    .get(k)
-                    .copied()
-                    .flatten()
-                    .is_none_or(|m| m.key.is_none())
-            };
-            if bar.time == read.time && measures.iter().flatten().all(|m| m.time.is_none()) {
-                bar.time = None;
-            }
-            for (k, key) in bar.keys.iter_mut().enumerate() {
-                if *key == read.keys.get(k).copied().flatten() && unread(k) {
-                    *key = None;
-                }
-            }
-        }
+        go_on(&mut added, &next.raw);
         self.inputs.extend(next.inputs);
         self.raw.extend(next.raw);
         self.exact.extend(next.exact);
@@ -379,6 +360,8 @@ impl Doc {
         self.id = next_id();
         self.pages.extend(next.pages);
         self.sizes.extend(next.sizes);
+        self.originals.extend(next.originals);
+        self.adjusted.extend(next.adjusted);
         for system in &mut added.systems {
             system.page += first;
         }
@@ -409,6 +392,8 @@ impl Doc {
         self.id = next_id();
         let pages = self.pages.split_off(page);
         let sizes = self.sizes.split_off(page);
+        let originals = self.originals.split_off(page);
+        let adjusted = self.adjusted.split_off(page);
         let (mut systems, own): (Vec<_>, Vec<_>) = std::mem::take(&mut self.structure.systems)
             .into_iter()
             .partition(|s| s.page >= page);
@@ -493,6 +478,8 @@ impl Doc {
             session: choices,
             pages,
             sizes,
+            originals,
+            adjusted,
             instrument_picked: false,
             place: None,
             stale: true,
@@ -518,6 +505,86 @@ impl Doc {
             self.session.keep_players(&before, own);
         }
         Ok(rest)
+    }
+
+    /// Page `page` as it was scanned, as PNG.
+    pub fn original(&self, page: usize) -> Option<&Arc<[u8]>> {
+        self.originals
+            .get(page)?
+            .as_ref()
+            .or_else(|| self.pages.get(page))
+    }
+
+    /// Page `page` was read again, put straight as `adjust` says. Its bars
+    /// start over, and all have to be checked; the other pages keep theirs,
+    /// with what was chosen and written in them.
+    pub fn replace_page(
+        &mut self,
+        page: usize,
+        read: &RecognizedPage,
+        adjust: Adjust,
+    ) -> Result<(), String> {
+        if page >= self.raw.len() {
+            return Err("no such page".into());
+        }
+        let raw = [read.layout.to_raw_page()];
+        let mut own = Structure::of(&raw);
+        let at = |s: &&SystemBars| s.page < page;
+        let before = self.structure.systems.iter().filter(at).count();
+        if before > 0 {
+            go_on(&mut own, &raw);
+        }
+        for system in &mut own.systems {
+            system.page = page;
+        }
+        let looks: Vec<Vec<_>> = raw[0]
+            .systems
+            .iter()
+            .map(|s| {
+                let first = s.staves.iter().map(|staff| staff.measures.first());
+                first
+                    .map(|m| m.map_or((None, None), |m| (m.clef, m.key)))
+                    .collect()
+            })
+            .collect();
+        let new = own.systems.len();
+        self.structure.removed.retain(|&(p, _)| p != page);
+        self.structure.systems.retain(|s| s.page != page);
+        let parts = |s: &SystemBars| {
+            let count = s.staves.len();
+            (0..count).map(|k| s.part_of(k) + 1).max().unwrap_or(0)
+        };
+        let others = self.structure.systems.iter().map(parts).max().unwrap_or(0);
+        self.structure.systems.splice(before..before, own.systems);
+        // It was read as if there were no other pages: where some parts
+        // rest, theirs say which these are.
+        for (line, looks) in (before..before + new).zip(looks) {
+            let system = &self.structure.systems[line];
+            if others > 0 && system.staves.len() != others && looks.len() == system.staves.len() {
+                self.structure.match_parts(line, &looks);
+            }
+        }
+        let [raw] = raw;
+        self.id = next_id();
+        self.raw[page] = raw;
+        self.exact[page] = false;
+        self.reread.retain(|r| r.page != page);
+        self.originals[page] = original_of(read);
+        self.pages[page] = png(&read.display).into();
+        self.sizes[page] = size_of(read);
+        self.adjusted[page] = Some(adjust);
+        // What is now in the same place on it is something else.
+        for measure in self.session.parts.iter_mut().flat_map(|p| &mut p.measures) {
+            measure.location = measure.location.filter(|l| l.page != page);
+        }
+        self.refresh_from_bars();
+        if self.session.parts.len() == 1 && !self.instrument_picked {
+            let guess = transcribr_pipeline::guess_instrument(&self.session, &self.inputs);
+            if let Some(instrument) = guess {
+                self.session.instrument = Some(instrument.name.to_string());
+            }
+        }
+        Ok(())
     }
 
     fn refresh_from_bars(&mut self) {
@@ -722,6 +789,57 @@ pub(crate) fn decoded(png: &[u8]) -> Option<image::GrayImage> {
     Some(image.into_luma8())
 }
 
+/// Reads a page again from its `original`, given as PNG, put straight as
+/// `adjust` says. This takes a while.
+pub fn read_adjusted(original: &[u8], adjust: &Adjust) -> Result<RecognizedPage, String> {
+    let page = decoded(original).ok_or("the page can't be opened")?;
+    transcribr_pipeline::read_adjusted(&page, 300.0, adjust)
+}
+
+fn original_of(page: &RecognizedPage) -> Option<Arc<[u8]>> {
+    page.original.as_ref().map(|image| png(image).into())
+}
+
+fn size_of(page: &RecognizedPage) -> PageSize {
+    PageSize {
+        width: page.image.width(),
+        height: page.image.height(),
+    }
+}
+
+/// Makes `structure`, of the pages `raw`, one that goes on from pages before
+/// them. On its own, its first bar had to state a time and key even if the
+/// page doesn't.
+fn go_on(structure: &mut Structure, raw: &[RawPage]) {
+    let kept = structure.without_removed(raw);
+    let mut read = Structure::of(&kept);
+    let (Some(bar), Some(read)) = (first_bar(structure), first_bar(&mut read)) else {
+        return;
+    };
+    let measures: Vec<_> = kept
+        .iter()
+        .find_map(|p| p.systems.first())
+        .iter()
+        .flat_map(|s| &s.staves)
+        .map(|s| s.measures.first())
+        .collect();
+    let unread = |k: usize| {
+        measures
+            .get(k)
+            .copied()
+            .flatten()
+            .is_none_or(|m| m.key.is_none())
+    };
+    if bar.time == read.time && measures.iter().flatten().all(|m| m.time.is_none()) {
+        bar.time = None;
+    }
+    for (k, key) in bar.keys.iter_mut().enumerate() {
+        if *key == read.keys.get(k).copied().flatten() && unread(k) {
+            *key = None;
+        }
+    }
+}
+
 fn first_bar(structure: &mut Structure) -> Option<&mut Bar> {
     structure
         .systems
@@ -741,13 +859,15 @@ pub(crate) fn png(image: &image::GrayImage) -> Vec<u8> {
 pub(crate) mod tests {
     use super::*;
     use transcribr_ir::Heading;
-    use transcribr_sanitize::{RawClef, RawMeasure, RawStaff, RawSystem, SystemBars};
+    use transcribr_sanitize::{RawClef, RawMeasure, RawStaff, RawSystem};
 
     pub(crate) fn blank_page() -> RecognizedPage {
         let image = image::GrayImage::from_pixel(200, 100, image::Luma([255]));
         let layout = transcribr_omr::analyze_page(&image);
         RecognizedPage {
             display: image.clone(),
+            original: None,
+            flattened: false,
             image,
             layout,
             dpi: 300.0,
@@ -851,6 +971,64 @@ pub(crate) mod tests {
         assert_eq!(measures[1].same_as, None);
         assert!(measures[1].readings[readings[1]].by_hand);
         assert!(!measures[2].readings[readings[2]].by_hand);
+    }
+
+    /// A page as photographed: `staves` staves with barlines, upside down.
+    fn photo(staves: u32) -> image::GrayImage {
+        image::GrayImage::from_fn(900, 200 + 150 * staves, |x, y| {
+            let y = 199 + 150 * staves - y;
+            let down = (y.max(100) - 100) % 150;
+            let on = (100..100 + 150 * staves).contains(&y) && down <= 49;
+            let line = down % 12 < 2;
+            let bar = (x.max(80) - 80) % 180 < 2;
+            let ink = on && (80..802).contains(&x) && (line || bar);
+            image::Luma([if ink { 20 } else { 240 }])
+        })
+    }
+
+    #[test]
+    fn one_page_is_read_again_and_the_others_kept() {
+        let read = |turns, staves| {
+            let adjust = Adjust {
+                turns,
+                corners: None,
+                flatten: false,
+            };
+            let page = photo(staves);
+            transcribr_pipeline::read_adjusted(&page, 300.0, &adjust).unwrap()
+        };
+        let pages = [read(2, 2), read(1, 2), read(2, 1)];
+        let mut doc = Doc::new(vec![PathBuf::from("/x/a.jpg")], &pages);
+        let lines =
+            |doc: &Doc| -> Vec<usize> { doc.structure.systems.iter().map(|s| s.page).collect() };
+        // On its side, nothing is found on the second.
+        assert_eq!(lines(&doc), [0, 0, 2]);
+        assert_eq!(doc.opened().adjustable, [true; 3]);
+        assert_eq!(doc.original(1), Some(&png(&photo(2)).into()));
+
+        // The last bar, on the last page, is chosen.
+        let last = doc.session.parts[0].measures.len() - 1;
+        doc.choose(0, last, 0).unwrap();
+        doc.structure.systems[0].bars.pop();
+        let (id, kept) = (doc.id, doc.structure.systems[0].clone());
+        let adjust: Adjust =
+            serde_json::from_str(r#"{"turns": 2, "corners": null, "flatten": true}"#).unwrap();
+        let again = read_adjusted(doc.original(1).unwrap(), &adjust).unwrap();
+        doc.replace_page(1, &again, adjust.clone()).unwrap();
+        assert_eq!(lines(&doc), [0, 0, 1, 1, 2]);
+        assert_eq!(doc.structure.systems[0], kept);
+        assert_ne!(doc.id, id);
+        assert_eq!(doc.adjusted, [None, Some(adjust.clone()), None]);
+        assert_eq!(doc.sizes[1].width, again.image.width());
+        assert_eq!(doc.original(1), Some(&png(&photo(2)).into()));
+        assert!(!doc.bars_checked);
+        // It goes on from the page before: no time or key of its own.
+        assert_eq!(doc.structure.systems[2].bars[0].time, None);
+        assert_eq!(doc.structure.systems[2].bars[0].keys, [None]);
+        let measures = &doc.session.parts[0].measures;
+        assert!(measures[measures.len() - 1].reviewed);
+        assert_eq!(measures.iter().filter(|m| m.reviewed).count(), 1);
+        assert!(doc.replace_page(3, &again, adjust).is_err());
     }
 
     #[test]
@@ -994,6 +1172,8 @@ pub(crate) mod tests {
         let page = RecognizedPage {
             layout: transcribr_omr::analyze_page(&image),
             display: image.clone(),
+            original: None,
+            flattened: false,
             image,
             dpi: 300.0,
             angle: 0.0,
