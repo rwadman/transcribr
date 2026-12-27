@@ -1648,6 +1648,7 @@ mod tests {
             past: 0.0,
             offset: None,
             below: true,
+            lower: false,
         }];
         let as_read = Structure::of(&pages);
         let mut structure = as_read.clone();

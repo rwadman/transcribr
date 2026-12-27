@@ -100,3 +100,63 @@ fn a_fermata_can_be_over_a_rest() {
     assert_eq!(xml.matches("<fermata").count(), 2);
     assert!(!xml.contains("accent"));
 }
+
+#[test]
+fn lyrics_say_which_part_of_a_word_they_are() {
+    use transcribr_ir::{AfterSyllable, Lyric};
+    let c = Pitch::new(Step::C, 0, 5).unwrap();
+    let lyric = |num, verse, text: &str, then| Lyric {
+        offset: Rational::new(num, 4),
+        verse,
+        text: text.into(),
+        then,
+    };
+    let measure = |attributes, lyrics| {
+        let events = vec![
+            Event::note(c, Rational::QUARTER),
+            Event::note(c, Rational::QUARTER),
+            Event::rest(Rational::HALF),
+        ];
+        let voice = Voice::new(events, Rational::WHOLE).unwrap();
+        Measure::new(attributes, vec![voice])
+            .unwrap()
+            .with_lyrics(lyrics)
+    };
+    let attributes = MeasureAttributes {
+        clef: None,
+        key: Some(Key::c_major()),
+        time: Some(Time::new(4, 4).unwrap()),
+    };
+    let measures = vec![
+        measure(
+            attributes,
+            vec![
+                lyric(0, 1, "Hal", AfterSyllable::Hyphen),
+                lyric(1, 1, "le", AfterSyllable::Hyphen),
+                lyric(1, 2, "Oh", AfterSyllable::Space),
+                // Nobody sings a rest, nor two syllables at once.
+                lyric(2, 1, "not", AfterSyllable::Space),
+                lyric(1, 1, "nor", AfterSyllable::Space),
+            ],
+        ),
+        measure(
+            MeasureAttributes::default(),
+            vec![lyric(0, 1, "lu", AfterSyllable::Extender)],
+        ),
+    ];
+    let part = PartBuilder::new().finish("Voice", measures).unwrap();
+    let verified = write_verified(&Score::new(vec![part]).unwrap());
+    assert!(!verified.fell_back_to_skeleton);
+    let xml: String = verified.musicxml.lines().map(str::trim).collect();
+    let written = |verse, syllabic, text, more| {
+        format!(
+            "<lyric number=\"{verse}\"><syllabic>{syllabic}</syllabic>\
+             <text>{text}</text>{more}</lyric>"
+        )
+    };
+    assert_eq!(xml.matches("<lyric").count(), 4);
+    assert!(xml.contains(&written(1, "begin", "Hal", "")));
+    let second = written(1, "middle", "le", "") + &written(2, "single", "Oh", "");
+    assert!(xml.contains(&(second + "</note>")), "{xml}");
+    assert!(xml.contains(&written(1, "end", "lu", "<extend/>")));
+}

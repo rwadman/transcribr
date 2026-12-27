@@ -1654,6 +1654,12 @@ main {
   white-space: nowrap;
 }
 
+.lyric {
+  font-family: "Times New Roman", Times, serif;
+  font-size: 14px;
+  white-space: nowrap;
+}
+
 .marker .rehearsal,
 .mark-tool .rehearsal,
 #markings-summary .rehearsal {
@@ -1756,8 +1762,10 @@ span.tempo svg {
 
 /* The bar: room above a staff, the staff, room below, and the beats. */
 .strip {
+  --verses: 0;
+  --verse-line: 20px;
   position: relative;
-  height: 88px;
+  height: calc(88px + var(--verses) * var(--verse-line));
   border: 1px solid var(--line);
   border-radius: 6px;
   background:
@@ -1769,7 +1777,7 @@ span.tempo svg {
 
 /* What's in it is placed from its top, but for the chord symbols' line. */
 .strip.with-chords {
-  height: 110px;
+  height: calc(110px + var(--verses) * var(--verse-line));
   background-position: 0 51px, 0 0;
 }
 
@@ -1827,6 +1835,18 @@ span.tempo svg {
 
 .strip .marker.below {
   top: 52px;
+}
+
+/* Under the beats, its middle at its note. */
+.strip .marker.of-lyric {
+  top: calc(86px + var(--verse) * var(--verse-line));
+  height: 20px;
+  padding: 0 2px;
+  transform: translateX(-50%);
+}
+
+.strip .marker.of-lyric.first {
+  transform: translateX(-12px);
 }
 
 .strip .marker:hover {
@@ -1910,6 +1930,11 @@ span.tempo svg {
 
 .marking input {
   width: 150px;
+}
+
+.marking .after-syllable {
+  display: flex;
+  gap: 2px;
 }
 
 .marking input.short {

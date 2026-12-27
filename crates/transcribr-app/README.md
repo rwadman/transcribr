@@ -85,8 +85,8 @@ those left as they were count as checked. A line that is too long for the panel
 scrolls sideways; drag the panel's edge to give it more room. The width is kept
 (double-click the edge for the usual one).
 
-A bar's chord symbols, dynamics, hairpins, slurs, tempo and rehearsal marks and
-other text are under its readings when checking the notes, drawn at their
+A bar's chord symbols, dynamics, hairpins, slurs, tempo and rehearsal marks,
+lyrics and other text are under its readings when checking the notes, drawn at their
 beats. Click a beat, then what goes there; click its button again (or press
 Backspace) to take it away, and once more to get it back as it was. Drag one
 to move it. A chord symbol can be typed ("Bbm7b5/Ab"; space goes on to the
@@ -97,6 +97,17 @@ one short. Slurs work the same way, but go from note to note, in one voice;
 they aren't read off the page yet, so all of them are put in by hand. What
 you've set stays when the bars are read again, unless the
 bar itself moves.
+
+Lyrics are read from PDFs and scans, a verse for each line of them under a
+staff, and are sung on the notes they are printed at. "la-la" writes them by
+hand, with MuseScore's keys: type a syllable, then space for the next word,
+- for the next syllable of the same one, or _ for a line under the notes it is
+held over. Each goes on to the next note, also in the next bar. ⇧Space puts two
+words on one note. Going over lyrics with the space bar leaves them as they are.
+What is sung on a note that changes place goes along with it, and goes to the
+next note if its own becomes a rest. On a scan, syllables printed so near each
+other that there is no gap between them are read as one, and have to be put
+apart by hand.
 
 Writing a bar takes MuseScore's keys: 2–7 for note values, W and Q to
 double and halve (with ⇧, to the next value, dotted ones among them), T or +

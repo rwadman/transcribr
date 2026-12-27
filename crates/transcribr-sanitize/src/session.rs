@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use transcribr_ir::{
-    skeleton, Clef, ClefSign, Direction, DirectionKind, Event, Harmony, Heading, Key, Mark,
+    skeleton, Clef, ClefSign, Direction, DirectionKind, Event, Harmony, Heading, Key, Lyric, Mark,
     Measure, MeasureAttributes, NoteHead, PartBuilder, Pitch, Rational, Score, Step, Time, Tuplet,
     Voice,
 };
@@ -382,6 +382,10 @@ fn harmonies(
 pub(crate) struct Place {
     /// The first voice's event onsets.
     onsets: Vec<Rational>,
+    /// The second voice's, if there is one.
+    lower: Vec<Rational>,
+    /// Where the notes of any voice start: what can be sung on.
+    notes: Vec<Rational>,
     rest_only: bool,
     two_voices: bool,
     length: Rational,
@@ -398,10 +402,27 @@ impl Place {
             onsets.push(at);
             at = at + e.duration();
         }
+        let mut notes = Vec::new();
+        let mut lower = Vec::new();
+        for (index, voice) in measure.voices().iter().enumerate() {
+            let mut at = Rational::ZERO;
+            for e in voice.events() {
+                if index == 1 {
+                    lower.push(at);
+                }
+                if matches!(e, Event::Chord { .. }) {
+                    notes.push(at);
+                }
+                at = at + e.duration();
+            }
+        }
+        notes.sort();
         let mut index = 0..;
         onsets.retain(|_| !index.next().is_some_and(|i| missed.contains(&i)));
         Place {
             onsets,
+            lower,
+            notes,
             rest_only: events.iter().all(|e| matches!(e, Event::Rest { .. })),
             two_voices: measure.voices().len() > 1,
             length,
@@ -462,7 +483,18 @@ impl Place {
     /// Where a marking stands: where someone put it, else by the notes it
     /// was printed at. One put past the end (the bar has been made shorter
     /// since) goes to the last event, a hairpin's end to the bar's end.
+    /// A syllable is always at a note, if there is one: the next, or the
+    /// last.
     fn marking(&self, m: &crate::RawMarking) -> Rational {
+        let offset = self.printed_at(m);
+        if !matches!(m.kind, crate::RawMarkingKind::Lyric { .. }) {
+            return offset;
+        }
+        let next = self.notes.iter().find(|&&n| n >= offset);
+        next.or(self.notes.last()).copied().unwrap_or(offset)
+    }
+
+    fn printed_at(&self, m: &crate::RawMarking) -> Rational {
         match m.offset.and_then(Fraction::to_offset) {
             Some(offset) if offset < self.length => offset,
             Some(_)
@@ -475,6 +507,11 @@ impl Place {
             }
             Some(_) => self.onsets.last().copied().unwrap_or(Rational::ZERO),
             None if crate::markings::is_wedge(m) => self.hairpin_end(m),
+            None if m.lower && self.two_voices => {
+                let index = m.before.saturating_sub(m.before_upper);
+                let at = self.lower.get(index).or(self.lower.last());
+                at.copied().unwrap_or(Rational::ZERO)
+            }
             None => self.offset(m.before, m.before_upper, m.at),
         }
     }
@@ -580,7 +617,7 @@ fn directions(
                 DirectionKind::WedgeStop
             }
             // On the notes, not beside them.
-            K::SlurStart { .. } | K::SlurStop { .. } => continue,
+            K::SlurStart { .. } | K::SlurStop { .. } | K::Lyric { .. } => continue,
             K::Rehearsal(r) => DirectionKind::Rehearsal(r.clone()),
             K::Tempo {
                 beat_den,
@@ -600,6 +637,27 @@ fn directions(
         });
     }
     out
+}
+
+/// What is sung in `measure`, among its `markings`.
+fn lyrics(
+    markings: &[crate::RawMarking],
+    measure: &Measure,
+    length: Rational,
+    missed: &[usize],
+) -> Vec<Lyric> {
+    let place = Place::of(measure, length, missed);
+    let sung = place.in_order(markings).into_iter();
+    sung.filter_map(|(offset, _, m)| match &m.kind {
+        crate::RawMarkingKind::Lyric { verse, text, then } => Some(Lyric {
+            offset,
+            verse: (*verse).max(1),
+            text: text.clone(),
+            then: *then,
+        }),
+        _ => None,
+    })
+    .collect()
 }
 
 impl SessionMeasure {
@@ -1443,6 +1501,8 @@ impl Session {
                         &mut wedge_open,
                     );
                     first = first.with_directions(directions);
+                    let lyrics = lyrics(&m.markings, &first, length, &reading.missed);
+                    first = first.with_lyrics(lyrics);
                     let count = m.count.max(1);
                     let (start, end) = m.structure.split();
                     first = first.with_structure(if count > 1 {

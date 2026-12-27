@@ -39,6 +39,17 @@ pub struct Measure {
     /// How its notes are played: articulations, ornaments, slides and the
     /// like, each with its place and [`transcribr_ir::Mark::name`].
     pub marks: Vec<(Rational, &'static str)>,
+    /// What is sung.
+    pub lyrics: Vec<Lyric>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lyric {
+    pub onset: Rational,
+    pub verse: String,
+    pub text: String,
+    /// The word goes on in the next syllable.
+    pub goes_on: bool,
 }
 
 /// A chord symbol: where in the measure, and what it says.
@@ -355,6 +366,24 @@ fn parse_part(part: Node) -> Result<Vec<Staff>> {
                         if !current[staff - 1].marks.contains(&mark) {
                             current[staff - 1].marks.push(mark);
                         }
+                    }
+                    for lyric in el.children().filter(|n| n.has_tag_name("lyric")) {
+                        let texts = lyric.children().filter(|n| n.has_tag_name("text"));
+                        let text: Vec<&str> = texts.filter_map(|n| n.text()).collect();
+                        let text = text.join(" ").replace('’', "'");
+                        // As it can be told on the page: without spaces at
+                        // its ends.
+                        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let syllabic = child_text(lyric, "syllabic").unwrap_or("single");
+                        current[staff - 1].lyrics.push(Lyric {
+                            onset: place,
+                            verse: lyric.attribute("number").unwrap_or("1").to_string(),
+                            text,
+                            goes_on: matches!(syllabic, "begin" | "middle"),
+                        });
                     }
                     current[staff - 1].events.push(Ev {
                         onset: Rational::new(onset, divisions),

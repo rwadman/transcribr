@@ -5,8 +5,8 @@
 use image::{GrayImage, Luma};
 use transcribr_ir::{BarStyle, Heading};
 use transcribr_sanitize::{
-    past, Bounds, RawChord, RawMarking, RawMarkingKind, RawMeasure, RawPage, RawStaff,
-    RawStructure, RawSystem,
+    past, Bounds, RawChord, RawEventKind, RawMarking, RawMarkingKind, RawMeasure, RawPage,
+    RawStaff, RawStructure, RawSystem,
 };
 
 use crate::accidentals::attach_accidentals;
@@ -14,6 +14,7 @@ use crate::digits::DigitTemplates;
 use crate::events::{staff_events_at, PrintedMark, TupletNumber};
 use crate::form;
 use crate::learned::{self, Found};
+use crate::lyrics::{self, Syllable};
 use crate::markings;
 use crate::multirest::{count_glyphs, find_bar, read_count, MultiRest};
 use crate::notes::{detect_heads, Head};
@@ -128,6 +129,9 @@ pub struct SystemLayout {
     /// What tells each staff's part from another's, if more is known than
     /// what was read on it (the name beside it). Else empty.
     pub looks: Vec<StaffLook>,
+    /// The lyrics under each staff, from left to right by verse. Empty if
+    /// there are none in the system.
+    pub lyrics: Vec<Vec<Syllable>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -202,11 +206,19 @@ impl PageLayout {
             .map(|system| {
                 let staves: Vec<RawStaff> = (0..system.staves.len())
                     .map(|k| (k, &self.staves[system.staves[k]].staff))
-                    .map(|(k, staff)| RawStaff {
-                        measures: system
+                    .map(|(k, staff)| {
+                        // Where the notes are that can be sung on: their
+                        // column, measure, and how many events are before
+                        // them there (all, and those not in voice 2). And the
+                        // same for a verse of voice 2: its notes, where it
+                        // has any.
+                        let mut notes: Vec<(f64, usize, usize, usize)> = Vec::new();
+                        let mut lower = Vec::new();
+                        let mut measures: Vec<RawMeasure> = system
                             .measures
                             .iter()
-                            .map(|m| {
+                            .enumerate()
+                            .map(|(index, m)| {
                                 let signature = m.signatures.get(k).cloned().unwrap_or_default();
                                 let events = match (m.heads.get(k), m.rests.get(k)) {
                                     (Some(heads), Some(rests)) => {
@@ -223,6 +235,25 @@ impl PageLayout {
                                     }
                                     _ => Vec::new(),
                                 };
+                                let mut upper = 0;
+                                let from = notes.len();
+                                let sung_below = lower.len();
+                                for (before, (x, e)) in events.iter().enumerate() {
+                                    let is_note = matches!(e.kind, RawEventKind::Notes(_));
+                                    if e.voice == Some(2) {
+                                        if is_note {
+                                            lower.push((*x, index, before, upper));
+                                        }
+                                        continue;
+                                    }
+                                    if is_note {
+                                        notes.push((*x, index, before, upper));
+                                    }
+                                    upper += 1;
+                                }
+                                if lower.len() == sung_below {
+                                    lower.extend_from_slice(&notes[from..]);
+                                }
                                 RawMeasure {
                                     multi_rest: m.multi_rest.as_ref().and_then(|r| r.count),
                                     uncertain: m.uncertain,
@@ -260,6 +291,7 @@ impl PageLayout {
                                                 at,
                                                 offset: None,
                                                 below: *below,
+                                                lower: false,
                                             }
                                         })
                                         .collect(),
@@ -273,7 +305,36 @@ impl PageLayout {
                                     unread: false,
                                 }
                             })
-                            .collect(),
+                            .collect();
+                        let columns = |notes: &[(f64, usize, usize, usize)]| -> Vec<f64> {
+                            notes.iter().map(|n| n.0).collect()
+                        };
+                        let voices = [columns(&notes), columns(&lower)];
+                        let sung = system.lyrics.get(k).map_or(&[][..], |v| v.as_slice());
+                        let sp = staff.staff_space;
+                        for sung in lyrics::on_notes(sung, &voices, sp) {
+                            let from = if sung.lower { &lower } else { &notes };
+                            let (x, index, before, before_upper) = from[sung.note];
+                            let m = &system.measures[index];
+                            // A little before the note, so that it is still
+                            // the one after it if it is placed again.
+                            let left = x - 0.6 * sp - m.x0 as f64;
+                            measures[index].markings.push(RawMarking {
+                                kind: RawMarkingKind::Lyric {
+                                    verse: sung.verse,
+                                    text: sung.text,
+                                    then: sung.then,
+                                },
+                                before,
+                                before_upper,
+                                at: left / (m.x1 as f64 - m.x0 as f64).max(1.0),
+                                past: 1.0,
+                                offset: None,
+                                below: true,
+                                lower: sung.lower,
+                            });
+                        }
+                        RawStaff { measures }
                     })
                     .collect();
                 RawSystem {
@@ -416,6 +477,7 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
     // Over the whole page at once: what is under one system's last staff
     // isn't also over the next one's first.
     let markings = found.map(|found| markings_around(&without_lines, &staves, found));
+    let sung = found.map(|found| lyrics::scan_lyrics(&without_lines, &staves, found));
     let mut systems: Vec<SystemLayout> = group_systems(binary, &staves)
         .into_iter()
         .map(|members| {
@@ -424,6 +486,9 @@ pub fn analyze_page_with(binary: &GrayImage, found: Option<&[Found]>) -> PageLay
             read_signatures(&without_lines, &staves, &mut system, &signature_templates);
             if let Some(markings) = &markings {
                 place_markings(&mut system, &staves, markings);
+            }
+            if let Some(sung) = &sung {
+                system.lyrics = system.staves.iter().map(|&k| sung[k].clone()).collect();
             }
             match found {
                 Some(found) => read_music_learned(&without_lines, &staves, &mut system, found),
@@ -536,12 +601,15 @@ pub fn read_given(
             .collect(),
         parts: Vec::new(),
         looks: Vec::new(),
+        lyrics: Vec::new(),
     };
     read_signatures(&clean, &staves, &mut system, &templates);
     match found {
         Some(found) => {
             let markings = markings_around(&clean, &staves, found);
             place_markings(&mut system, &staves, &markings);
+            system.lyrics = lyrics::scan_lyrics(&clean, &staves, found);
+            system.lyrics.truncate(count);
             read_music_learned(&clean, &staves, &mut system, found);
         }
         None => read_music(&clean, &staves, &mut system, &templates),
@@ -607,6 +675,8 @@ pub fn find_bars(
         (Some(found), Some(_)) => {
             let markings = markings_around(&clean, &staves, found);
             place_markings(&mut systems[0], &staves, &markings);
+            systems[0].lyrics = lyrics::scan_lyrics(&clean, &staves, found);
+            systems[0].lyrics.truncate(count);
             read_music_learned(&clean, &staves, &mut systems[0], found);
             // Endings and signs stand high over the staff, but under the
             // line above.
@@ -1640,6 +1710,7 @@ fn build_system(
         measures,
         parts: Vec::new(),
         looks: Vec::new(),
+        lyrics: Vec::new(),
     }
 }
 

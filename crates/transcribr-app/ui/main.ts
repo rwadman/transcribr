@@ -5,6 +5,7 @@
 // Rust commands; this only shows it.
 
 import {
+  AFTER,
   BarMarkings,
   BEATS,
   chordParts,
@@ -13,13 +14,19 @@ import {
   compare,
   DYNAMICS,
   isLine,
+  isLyric,
   Line,
+  Lyric,
   Marking,
+  MOST_VERSES,
   newMarking,
+  noteAt,
   placeName,
   placeOf,
   placeValue,
   slurStart,
+  sungOn,
+  versesOf,
 } from "./markings.js";
 import { el } from "./dom.js";
 import { ActionId, actionOf, isMac, keyOf, labelKeys, shown } from "./keys.js";
@@ -2865,7 +2872,7 @@ function showTouched(run: [number, number, number] | null) {
   });
 }
 
-// ---- Chords, dynamics, slurs and text ----
+// ---- Chords, dynamics, slurs, lyrics and text ----
 
 /// The current bar's, as last sent or received; a text being added has
 /// nothing in it yet and isn't sent.
@@ -2874,10 +2881,18 @@ let marked: BarMarkings | null = null;
 let picked: Marking | null = null;
 /// Where in the bar the next one goes.
 let markAt: Fraction = { num: 0, den: 1 };
+/// The verse whose lyrics are being written.
+let verseNow = 1;
 
 const markingsOf = ([part, measure]: Key) => invoke<BarMarkings>("markings", { part, measure });
 
-async function showMarkings(key: Key) {
+/// Done when the current bar's are there.
+let markingsShown: Promise<void> = Promise.resolve();
+function showMarkings(key: Key): Promise<void> {
+  return (markingsShown = readMarkings(key));
+}
+
+async function readMarkings(key: Key) {
   marked = null;
   picked = null;
   markAt = { num: 0, den: 1 };
@@ -2957,7 +2972,8 @@ function drawMarkings(key: Key) {
   const shown = now.markings.filter((m) => !isBlank(m));
   $("markings-summary").replaceChildren(
     ...runningIn(now).map(([what, from]) => el("span", {}, `${what} from bar ${barNumbers[p][from]}`)),
-    ...shown.map(face),
+    ...shown.filter((m) => !isLyric(m)).map(face),
+    ...versesOf(shown).map((verse) => el("span", { className: "lyric" }, verse)),
   );
   const focused = $("marking-strip").contains(document.activeElement);
   $("marking-strip").replaceChildren(
@@ -2985,6 +3001,7 @@ function drawMarkings(key: Key) {
 function pickMarking(key: Key, m: Marking) {
   picked = m;
   markAt = m.offset;
+  if (isLyric(m)) verseNow = m.verse;
   renderMarkings(key);
   focusPicked();
 }
@@ -3001,7 +3018,8 @@ function removeMarking(key: Key, m: Marking) {
   renderMarkings(key);
   // One with nothing in it was never sent.
   if (isBlank(m)) return;
-  removedMarkings.set(removedId(key, m.kind), { ...m });
+  // A syllable is for its own note, not the next one written on.
+  if (!isLyric(m)) removedMarkings.set(removedId(key, m.kind), { ...m });
   saveMarkings(key);
 }
 
@@ -3013,7 +3031,7 @@ function markingTools(key: Key): HTMLElement[] {
   /// The one of `kind` picked, or at the place picked.
   const there = (kind: Marking["kind"]) =>
     picked?.kind === kind ? picked : now.markings.find((m) => m.kind === kind && compare(m.offset, markAt) === 0);
-  const add = (kind: Exclude<Marking["kind"], "slur">) => {
+  const add = (kind: Exclude<Marking["kind"], "slur" | "lyric">) => {
     const made = newMarking(kind, now, key[1], measureAt(key).length, markAt);
     const was = removedMarkings.get(removedId(key, kind));
     if (was) {
@@ -3059,6 +3077,12 @@ function markingTools(key: Key): HTMLElement[] {
       if (!again) $("markings-body").querySelector<HTMLInputElement>(".marking input")?.select();
       if (!isBlank(picked)) saveMarkings(key, false);
     });
+  const sung = noteAt(sungOn(now), markAt);
+  const lyric = picked && isLyric(picked) ? picked : sung && lyricAt(now, sung);
+  const lyricTool = tool(el("span", { className: "lyric" }, "la-la"), "Lyrics", lyric, () => {
+    if (sung) writeLyric(key, sung);
+    else toast("There is no note in this bar to sing on.");
+  });
   const tempo = el("span", { className: "tempo" });
   tempo.innerHTML = glyph(false, 2, 0);
   tempo.append("=");
@@ -3070,6 +3094,7 @@ function markingTools(key: Key): HTMLElement[] {
       ...DYNAMICS.slice(8).map(dynamic),
       written("chord", chordFace("C7"), "Chord"),
       written("words", el("i", { className: "words" }, "Text"), "Text"),
+      lyricTool,
       written("tempo", tempo, "Tempo"),
       written("rehearsal", el("span", { className: "rehearsal" }, "A"), "Rehearsal mark"),
     ),
@@ -3103,6 +3128,45 @@ async function addSlur(key: Key) {
 
 const isBlank = (m: Marking) => "text" in m && !m.text.trim();
 
+/// The syllable at `at` of the verse being written, if there is one.
+const lyricAt = (now: BarMarkings, at: Fraction) =>
+  now.markings.find((m): m is Lyric => isLyric(m) && m.verse === verseNow && compare(m.offset, at) === 0);
+
+/// Opens the syllable on the note at `at` to be written, a new one if
+/// there's none.
+function writeLyric(key: Key, at: Fraction) {
+  const now = marked!;
+  markAt = at;
+  picked = lyricAt(now, at) ?? null;
+  if (!picked) {
+    picked = { kind: "lyric", verse: verseNow, text: "", then: "space", offset: at, below: true };
+    now.markings.push(picked);
+  }
+  renderMarkings(key);
+  $("markings-body").querySelector<HTMLInputElement>(".marking input")?.select();
+}
+
+/// Goes on from the note at `at` to the next one, in this bar or the
+/// first later one with notes; after the last, stays.
+async function nextLyric(key: Key, at: Fraction) {
+  const [p, measure] = key;
+  const next = sungOn(marked!).find((f) => compare(f, at) > 0);
+  if (next) return writeLyric(key, next);
+  const count = doc!.session.parts[p].measures.length;
+  for (let i = measure + 1; i < count; i++) {
+    const there = await markingsOf([p, i]).catch(() => null);
+    if (!same(current, key)) return;
+    if (!there || !sungOn(there).length) continue;
+    select([p, i]);
+    await markingsShown;
+    // Another bar may have been selected meanwhile.
+    const first = marked && sungOn(marked)[0];
+    if (first && same(current, [p, i])) writeLyric([p, i], first);
+    return;
+  }
+  focusPicked();
+}
+
 /// What can be set of the marking picked; it's saved at once.
 function markingRow(key: Key, m: Marking): HTMLElement {
   const now = marked!;
@@ -3131,6 +3195,22 @@ function markingRow(key: Key, m: Marking): HTMLElement {
         e.preventDefault();
         field.blur();
         if ((await saved) && same(current, key)) nextChord(key, m);
+        return;
+      }
+      // Shift and space is a space: two words can share a note.
+      const typed = isLyric(m) && !(e.shiftKey && e.key === " ") && !e.isComposing && AFTER.find(([, by]) => by === e.key);
+      if (isLyric(m) && typed) {
+        // On to the next note.
+        e.preventDefault();
+        // Going over what's there already leaves it as it is.
+        const [then] = typed;
+        const changes = field.value.trim() !== m.text || then !== "space";
+        const other = changes && then !== m.then && field.value.trim() !== "";
+        if (changes) m.then = then;
+        const before = saved;
+        field.blur();
+        if (other && saved === before) saved = saveMarkings(key, false);
+        if ((await saved) && same(current, key)) await nextLyric(key, m.offset);
         return;
       }
       if (e.key === "Enter" || e.key === "Escape") {
@@ -3181,6 +3261,32 @@ function markingRow(key: Key, m: Marking): HTMLElement {
     case "rehearsal":
       fields.push(input("Rehearsal mark", m.text, "short", (v) => (m.text = v)));
       break;
+    case "lyric": {
+      const field = input("Syllable", m.text, "syllable", (v) => (m.text = v));
+      field.title = "Space goes on to the next note's word, - to the next syllable, _ draws a line. ⇧Space: a space";
+      const verse = el("select", { ariaLabel: "Verse", title: "Verse" });
+      const last = Math.max(m.verse, ...now.markings.filter(isLyric).map((o) => o.verse));
+      for (let v = 1; v <= Math.min(last + 1, MOST_VERSES); v++) {
+        verse.append(el("option", { value: String(v), selected: v === m.verse }, `Verse ${v}`));
+      }
+      verse.addEventListener("change", () => {
+        // To that verse's syllable on this note.
+        verseNow = Number(verse.value);
+        writeLyric(key, m.offset);
+      });
+      const after = AFTER.map(([then, , title, sign]) => {
+        const b = el("button", { className: `mark-tool${m.then === then ? " on" : ""}`, title, ariaLabel: title }, sign);
+        b.setAttribute("aria-pressed", String(m.then === then));
+        b.addEventListener("click", () => {
+          m.then = then;
+          if (isBlank(m)) renderMarkings(key);
+          else save();
+        });
+        return b;
+      });
+      fields.push(verse, field, el("span", { className: "after-syllable" }, ...after));
+      break;
+    }
     case "chord": {
       const field = input("Chord symbol", chordTyped(m.text), "chord", (v) => (m.text = chordText(v)));
       field.placeholder = "Cm7, F#dim, Bb/D";
@@ -3403,6 +3509,7 @@ const sameMarking = (a: Marking, b: Marking) =>
   a.below === b.below &&
   compare(a.offset, b.offset) === 0 &&
   (a.kind !== "slur" || b.kind !== "slur" || a.voice === b.voice) &&
+  (a.kind !== "lyric" || b.kind !== "lyric" || a.verse === b.verse) &&
   (!("text" in a) || !("text" in b) || a.text === b.text);
 
 /// Whether these are the same markings, in whatever order.

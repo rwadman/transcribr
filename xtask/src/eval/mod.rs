@@ -717,6 +717,18 @@ fn metrics(s: &Summary) -> Vec<(&'static str, Option<f64>)> {
                 c.markings[2].pred,
             ),
         ),
+        (
+            "lyrics (F1)",
+            f1(c.lyrics.matched, c.lyrics.truth, c.lyrics.pred),
+        ),
+        (
+            "  a syllable on the right note (F1)",
+            f1(c.placed_lyrics, c.lyrics.truth, c.lyrics.pred),
+        ),
+        (
+            "  words joined right (% of matched)",
+            pct(c.joined_lyrics, c.lyrics.matched),
+        ),
         ("articulations (F1)", marks(ARTICULATIONS)),
         ("falls, glissandos (F1)", marks(SLIDES)),
         (

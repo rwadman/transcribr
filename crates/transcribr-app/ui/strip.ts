@@ -1,8 +1,9 @@
 // The bar as a strip with its dynamics and text at their beats, above and
-// below a staff: click where to add, drag to move.
+// below a staff, and its lyrics under it all: click where to add, drag to
+// move.
 
 import { el } from "./dom.js";
-import { BarMarkings, BEATS, chordParts, compare, isLine, Marking, placeName } from "./markings.js";
+import { BarMarkings, BEATS, chordParts, compare, isLine, isLyric, Marking, placeName, sungOn } from "./markings.js";
 import { Fraction, glyph } from "./rhythm.js";
 
 export interface StripView {
@@ -26,8 +27,9 @@ export interface StripActions {
 }
 
 /// Whether it can go below the staff too: chord symbols, rehearsal and
-/// tempo marks can't, and a slur goes by its notes' stems.
-export const movable = (m: Marking) => m.kind !== "rehearsal" && m.kind !== "tempo" && m.kind !== "chord" && m.kind !== "slur";
+/// tempo marks can't, lyrics are nowhere else, and a slur goes by its
+/// notes' stems.
+export const movable = (m: Marking) => !["rehearsal", "tempo", "chord", "slur", "lyric"].includes(m.kind);
 
 /// A chord symbol, what follows its root a little smaller and raised.
 export function chordFace(text: string): HTMLElement {
@@ -57,6 +59,8 @@ export function face(m: Marking): Node {
       return el("i", { className: "words" }, m.text || "…");
     case "chord":
       return chordFace(m.text || "…");
+    case "lyric":
+      return el("span", { className: "lyric" }, (m.text || "…") + { space: "", hyphen: "-", extender: "_" }[m.then]);
   }
 }
 
@@ -83,6 +87,9 @@ export function strip(view: StripView, actions: StripActions): HTMLElement {
     all.reduce((a, b) => (Math.abs(value(b) - to) < Math.abs(value(a) - to) ? b : a));
   // Chord symbols have a line of their own, over the rest.
   const node = el("div", { className: `strip${now.markings.some((m) => m.kind === "chord") ? " with-chords" : ""}` });
+  // Each verse has a line under the beats.
+  const verses = Math.max(0, ...now.markings.filter(isLyric).map((m) => m.verse));
+  node.style.setProperty("--verses", String(verses));
   /// How far into the bar a distance on the screen is.
   const across = (dx: number) => (dx / node.clientWidth / 0.92) * whole;
 
@@ -104,13 +111,20 @@ export function strip(view: StripView, actions: StripActions): HTMLElement {
   });
 
   const here = (m: Marking) => isLine(m) && m.to_measure === measure;
-  /// Where it can start: a slur, at the notes of its voice.
-  const placesOf = (m: Marking) => (m.kind === "slur" ? now.notes[m.voice] ?? [] : now.places);
+  /// Where it can start: a slur, at the notes of its voice, and a syllable
+  /// at any that has none in its verse.
+  const placesOf = (m: Marking) => {
+    if (m.kind === "slur") return now.notes[m.voice] ?? [];
+    if (!isLyric(m)) return now.places;
+    const taken = now.markings.filter((o) => o !== m && isLyric(o) && o.verse === m.verse);
+    return sungOn(now).filter((f) => !taken.some((o) => compare(o.offset, f) === 0));
+  };
   /// Moves `m` by `by` (in whole notes); of a hairpin or slur, one end or both.
   const moved = (m: Marking, by: number, end: "start" | "stop" | null): Marking => {
     const to = { ...m };
     if (!isLine(m) || !isLine(to)) {
-      to.offset = nearest(now.places, value(m.offset) + by);
+      const free = placesOf(m);
+      if (free.length) to.offset = nearest(free, value(m.offset) + by);
       return to;
     }
     if (end !== "stop") {
@@ -132,6 +146,8 @@ export function strip(view: StripView, actions: StripActions): HTMLElement {
     const show = (as: Marking) => {
       mark.classList.toggle("below", as.below);
       mark.style.left = `${percent(as.offset)}%`;
+      // Not out over the edge.
+      if (isLyric(as)) mark.classList.toggle("first", percent(as.offset) < 10);
       if (isLine(as)) mark.style.width = `${(as.to_measure === measure ? percent(as.to) : 100) - percent(as.offset)}%`;
       mark.title = `${placeName(as.offset, now.beat_den)}: drag to move, ⌫ removes`;
     };
@@ -139,6 +155,8 @@ export function strip(view: StripView, actions: StripActions): HTMLElement {
     if (isLine(m)) {
       mark.append(el("span", { className: "grip from" }));
       mark.append(here(m) ? el("span", { className: "grip till" }) : el("span", { className: "on-to" }, `→ ${view.number(m.to_measure)}`));
+    } else if (isLyric(m)) {
+      mark.style.setProperty("--verse", String(m.verse - 1));
     } else {
       // Others at the same place go beside it.
       const spot = `${m.kind === "chord"} ${m.below} ${m.offset.num}/${m.offset.den}`;
@@ -152,7 +170,7 @@ export function strip(view: StripView, actions: StripActions): HTMLElement {
       e.preventDefault();
       const target = e.target as HTMLElement;
       const end = target.classList.contains("from") ? "start" : target.classList.contains("till") ? "stop" : null;
-      const middle = node.getBoundingClientRect().bottom - 49;
+      const middle = node.getBoundingClientRect().top + (node.classList.contains("with-chords") ? 61 : 39);
       let to: Marking | null = null;
       const drag = (e2: MouseEvent) => {
         if (!to && Math.hypot(e2.clientX - e.clientX, e2.clientY - e.clientY) < 4) return;

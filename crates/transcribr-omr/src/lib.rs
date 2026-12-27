@@ -9,6 +9,7 @@ mod events;
 mod form;
 mod layout;
 pub mod learned;
+pub mod lyrics;
 mod markings;
 mod multirest;
 mod notes;
