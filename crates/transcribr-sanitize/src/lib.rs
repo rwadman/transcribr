@@ -30,6 +30,8 @@ pub use session::{
 };
 pub use structure::{Bar, Reread, RereadLine, Structure, SystemBars};
 
+pub use transcribr_ir::AfterSyllable;
+
 use markings::Slur;
 use transcribr_ir::{
     Clef, ClefSign, Event, Heading, Measure, Pitch, Rational, Score, SpanRegistry, Time,
@@ -185,6 +187,10 @@ pub struct RawMarking {
     pub offset: Option<Fraction>,
     #[serde(default)]
     pub below: bool,
+    /// Whether it belongs to the notes of voice 2, as lyrics can, and is
+    /// placed among them: it is after `before` less `before_upper` of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lower: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -211,6 +217,13 @@ pub enum RawMarkingKind {
         per_minute: u32,
     },
     Words(String),
+    /// A syllable sung on the note it's at, in a verse (counting from 1).
+    Lyric {
+        verse: u8,
+        text: String,
+        #[serde(default)]
+        then: AfterSyllable,
+    },
 }
 
 fn at_next() -> f64 {

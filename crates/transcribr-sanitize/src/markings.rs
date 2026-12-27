@@ -1,5 +1,5 @@
-//! The chord symbols, dynamics, hairpins, slurs, rehearsal and tempo marks
-//! and text of a review session, as a person sees and changes them: each at
+//! The chord symbols, dynamics, hairpins, slurs, rehearsal and tempo marks,
+//! text and lyrics of a review session, as a person sees and changes them: each at
 //! a place in its bar, a hairpin or slur as one thing from where it starts
 //! to where it ends (in that bar or a later one).
 //!
@@ -9,7 +9,7 @@
 //! at if another reading is chosen.
 
 use serde::{Deserialize, Serialize};
-use transcribr_ir::{Event, MeasureAttributes, Rational};
+use transcribr_ir::{AfterSyllable, Event, MeasureAttributes, Rational};
 
 use crate::session::{notes, Place};
 use crate::{ChoiceError, Fraction, RawChord, RawMarking, RawMarkingKind, Session, SessionPart};
@@ -66,7 +66,18 @@ pub enum MarkingKind {
     Chord {
         text: String,
     },
+    /// A syllable sung on the note at its place, in a verse (counting from
+    /// 1).
+    Lyric {
+        verse: u8,
+        text: String,
+        #[serde(default)]
+        then: AfterSyllable,
+    },
 }
+
+/// More verses than are ever printed under a staff.
+const MOST_VERSES: u8 = 20;
 
 /// What there is to show and change in a bar.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -188,6 +199,7 @@ fn placed(kind: RawMarkingKind, offset: Rational, below: bool) -> RawMarking {
         past: 0.0,
         offset: Some(Fraction::of(offset)),
         below,
+        lower: false,
     }
 }
 
@@ -288,6 +300,11 @@ impl SessionPart {
                 RawMarkingKind::Dynamic(text) => MarkingKind::Dynamic { text: text.clone() },
                 RawMarkingKind::Rehearsal(text) => MarkingKind::Rehearsal { text: text.clone() },
                 RawMarkingKind::Words(text) => MarkingKind::Words { text: text.clone() },
+                RawMarkingKind::Lyric { verse, text, then } => MarkingKind::Lyric {
+                    verse: *verse,
+                    text: text.clone(),
+                    then: *then,
+                },
                 &RawMarkingKind::Tempo {
                     beat_den,
                     dotted,
@@ -367,6 +384,13 @@ impl SessionPart {
         match &marking.kind {
             MarkingKind::Dynamic { text: t } => text(t),
             MarkingKind::Rehearsal { text: t } | MarkingKind::Words { text: t } => text(t),
+            MarkingKind::Lyric { verse, text: t, .. } => {
+                text(t)?;
+                (1..=MOST_VERSES)
+                    .contains(verse)
+                    .then_some(())
+                    .ok_or("there is no such verse")
+            }
             MarkingKind::Chord { text: t } => {
                 text(t)?;
                 crate::chords::parse(t)
@@ -416,7 +440,7 @@ impl Session {
     }
 
     /// The chord symbols, dynamics, hairpins, slurs, rehearsal and tempo
-    /// marks and text of a measure.
+    /// marks, text and lyrics of a measure.
     pub fn markings(&self, part: usize, measure: usize) -> Result<BarMarkings, ChoiceError> {
         let p = self.part_with(part, measure)?;
         let lines = p.lines();
@@ -567,6 +591,11 @@ impl Session {
                 (MarkingKind::Words { text }, None) => {
                     RawMarkingKind::Words(text.trim().to_string())
                 }
+                (MarkingKind::Lyric { verse, text, then }, None) => RawMarkingKind::Lyric {
+                    verse: *verse,
+                    text: text.trim().to_string(),
+                    then: *then,
+                },
                 (
                     &MarkingKind::Tempo {
                         beat_den,
@@ -755,6 +784,7 @@ mod tests {
             past: 1.0,
             offset: None,
             below: true,
+            lower: false,
         }
     }
 
@@ -1170,6 +1200,119 @@ mod tests {
         }
         s.set_markings(0, 0, &[]).unwrap();
         assert!(written(&s).is_empty());
+    }
+
+    /// Each measure's lyrics as (offset, verse, text and what follows).
+    fn sung(session: &Session) -> Vec<Vec<(String, u8, String)>> {
+        let score = session.score();
+        assert!(!transcribr_musicxml::write_verified(&score).fell_back_to_skeleton);
+        let sung = |l: &transcribr_ir::Lyric| {
+            let then = match l.then {
+                AfterSyllable::Space => "",
+                AfterSyllable::Hyphen => "-",
+                AfterSyllable::Extender => "_",
+            };
+            (l.offset.to_string(), l.verse, format!("{}{then}", l.text))
+        };
+        let measures = score.parts()[0].measures().iter();
+        measures
+            .map(|m| m.lyrics().iter().map(sung).collect())
+            .collect()
+    }
+
+    #[test]
+    fn lyrics_are_read_changed_and_follow_their_notes() {
+        let syllable = |verse, text: &str, then| RawMarkingKind::Lyric {
+            verse,
+            text: text.into(),
+            then,
+        };
+        let mut s = session(vec![
+            vec![
+                read(syllable(1, "Glo", AfterSyllable::Hyphen), 1),
+                read(syllable(1, "ria", AfterSyllable::Extender), 2),
+                read(syllable(2, "Sing", AfterSyllable::Space), 1),
+            ],
+            vec![],
+        ]);
+        let says = |offset: &str, verse, text: &str| (offset.to_string(), verse, text.to_string());
+        assert_eq!(
+            sung(&s)[0],
+            [
+                says("1/4", 1, "Glo-"),
+                says("1/4", 2, "Sing"),
+                says("1/2", 1, "ria_")
+            ]
+        );
+        let mut markings = s.markings(0, 0).unwrap().markings;
+        assert_eq!(markings.len(), 3);
+        let MarkingKind::Lyric { text, .. } = &mut markings[2].kind else {
+            panic!("{markings:?}");
+        };
+        *text = " ry ".into();
+        markings.push(Marking {
+            offset: at(3, 4),
+            below: true,
+            kind: MarkingKind::Lyric {
+                verse: 1,
+                text: "be".into(),
+                then: AfterSyllable::Space,
+            },
+        });
+        s.set_markings(0, 0, &markings).unwrap();
+        assert_eq!(
+            sung(&s)[0][2..],
+            [says("1/2", 1, "ry_"), says("3/4", 1, "be")]
+        );
+        // The third quarter becomes a rest: what was sung on it goes to the
+        // next note.
+        let mut reading = s.parts[0].measures[0].readings[0].clone();
+        reading.voices[0].events[1] = crate::ReadingEvent::Rest {
+            duration: at(1, 4),
+            marks: Vec::new(),
+        };
+        s.edit(0, 0, reading).unwrap();
+        assert_eq!(sung(&s)[0][0], says("1/2", 1, "Glo-"));
+        let no_verse = Marking {
+            offset: at(0, 1),
+            below: true,
+            kind: MarkingKind::Lyric {
+                verse: 0,
+                text: "la".into(),
+                then: AfterSyllable::Space,
+            },
+        };
+        assert!(s.set_markings(0, 1, &[no_verse]).is_err());
+    }
+
+    #[test]
+    fn lyrics_of_voice_2_are_sung_on_its_notes() {
+        let lyric = RawMarkingKind::Lyric {
+            verse: 1,
+            text: "dom".into(),
+            then: AfterSyllable::Space,
+        };
+        // After a note of voice 1 and one of voice 2: on voice 2's second.
+        let dom = RawMarking {
+            before_upper: 1,
+            lower: true,
+            ..read(lyric, 2)
+        };
+        let mut pages = pages(vec![vec![dom], vec![]]);
+        let events = &mut pages[0].systems[0].staves[0].measures[0].events;
+        let note = |x: u32, voice: u8| {
+            let (num, den) = if voice == 1 { (1, 2) } else { (1, 4) };
+            RawEvent {
+                durations: vec![(Rational::new(num, den), 0.0)],
+                voice: Some(voice),
+                x,
+                ..events[0].clone()
+            }
+        };
+        let both = [(10, 1), (10, 2), (30, 2), (50, 1), (50, 2), (70, 2)];
+        *events = both.map(|(x, voice)| note(x, voice)).to_vec();
+        let s = Session::from_pages(&pages);
+        assert_eq!(sung(&s)[0], [("1/4".to_string(), 1, "dom".to_string())]);
     }
 
     #[test]

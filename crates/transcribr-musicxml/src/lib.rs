@@ -5,6 +5,7 @@ mod divisions;
 mod drums;
 mod glissandos;
 mod guarantee;
+mod lyrics;
 mod merge;
 mod mxl;
 mod note_type;

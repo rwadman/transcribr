@@ -1141,6 +1141,73 @@ const mouse = (target, type, x, y) =>
     await wait(200);
     check(slurs() === '[]', 'notes: Backspace removes it: ' + slurs());
 
+    // Lyrics: typed note after note, on into the next bar, and in verses.
+    const lyrics = (i) => JSON.stringify(marks[i].filter((m) => m.kind === 'lyric').map((m) =>
+      [m.verse, m.offset.num + '/' + m.offset.den, m.text + { space: '', hyphen: '-', extender: '_' }[m.then]]));
+    const syllable = () => $('.marking.of-lyric input');
+    const sing = async (value, by) => {
+      syllable().focus();
+      syllable().value = value;
+      syllable().dispatchEvent(new Event('change'));
+      syllable().dispatchEvent(new KeyboardEvent('keydown', { key: by, bubbles: true, cancelable: true }));
+      await wait(250);
+    };
+    mouse($('.strip'), 'mousedown', ...beat(3));
+    tool('Lyrics');
+    await wait(100);
+    check(document.activeElement === syllable() && text('.marking .at') === 'beat 3', 'notes: a syllable can be typed at once');
+    await sing('Glo', '-');
+    check(document.activeElement === syllable() && text('.marking .at') === 'beat 4', 'notes: a hyphen goes on to beat 4: ' + text('.marking'));
+    await sing('ri', '-');
+    await wait(200);
+    check($('.box[data-key="0/3"]').classList.contains('current') || text('#measure-title') === 'Bar 4', 'notes: then to the next bar: ' + text('#measure-title'));
+    check(document.activeElement === syllable() && text('.marking .at') === 'beat 1', 'notes: to its first note: ' + text('.marking'));
+    await sing('a', '_');
+    await sing('', ' ');
+    await sing('in', ' ');
+    check(lyrics(2) === '[[1,"1/2","Glo-"],[1,"3/4","ri-"]]' && lyrics(3) === '[[1,"0/1","a_"],[1,"1/2","in"]]',
+      'notes: lyrics over two bars: ' + lyrics(2) + lyrics(3));
+    check(text('#markings-summary').includes('a in'), 'notes: folded, it says the lyrics: ' + text('#markings-summary'));
+    $('.box[data-key="0/2"]').click();
+    await wait(200);
+    // Going over them with the space bar leaves them.
+    mouse($('.strip'), 'mousedown', ...beat(3));
+    const sung = $('.strip .of-lyric');
+    mouse(sung, 'mousedown', 5, 5);
+    mouse(document, 'mouseup', 5, 5);
+    await wait(100);
+    const lyricsSent = __calls.filter((c) => c === 'set_markings').length;
+    syllable().focus();
+    syllable().dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }));
+    await wait(200);
+    check(markingSaves(lyricsSent) && lyrics(2).includes('Glo-') && syllable().value === 'ri', 'notes: space over what is there leaves it: ' + lyrics(2));
+    // A second verse, on the same note.
+    set('.marking.of-lyric select', '2');
+    await wait(200);
+    check(document.activeElement === syllable() && syllable().value === '' && text('.marking .at') === 'beat 4', 'notes: the second verse is empty there');
+    set('.marking.of-lyric input', 'Sing');
+    await wait(200);
+    check(lyrics(2) === '[[1,"1/2","Glo-"],[1,"3/4","ri-"],[2,"3/4","Sing"]]', 'notes: a second verse: ' + lyrics(2));
+    check($$('.strip .of-lyric').length === 3, 'notes: the strip has the lyrics');
+    const [one, two] = $$('.strip .of-lyric').slice(1).map((m) => m.getBoundingClientRect());
+    check(two.y > one.y && two.bottom <= $('.strip').getBoundingClientRect().bottom, 'notes: the second verse is under the first');
+    $$('.after-syllable button')[1].click();
+    await wait(200);
+    check(lyrics(2).includes('[2,"3/4","Sing-"]'), 'notes: a hyphen by its button: ' + lyrics(2));
+    // The arrow keys move it to notes without one.
+    $$('.strip .of-lyric')[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    await wait(200);
+    check(lyrics(2).includes('[2,"1/2","Sing-"]'), 'notes: a syllable moves to the note before: ' + lyrics(2));
+    key('Backspace');
+    await wait(200);
+    check(lyrics(2) === '[[1,"1/2","Glo-"],[1,"3/4","ri-"]]', 'notes: Backspace removes a syllable: ' + lyrics(2));
+    marks[2] = marks[2].filter((m) => m.kind !== 'lyric');
+    marks[3] = marks[3].filter((m) => m.kind !== 'lyric');
+    $('.box[data-key="0/3"]').click();
+    await wait(100);
+    $('.box[data-key="0/2"]').click();
+    await wait(200);
+
     key('e');
     await wait(300);
     check($('#markings').hidden, 'notes: no dynamics while writing a bar');

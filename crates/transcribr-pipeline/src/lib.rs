@@ -16,9 +16,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use image::GrayImage;
-use transcribr_detector::{Detector, Ocr, TextReader};
+use transcribr_detector::{Detection, Detector, Ocr, TextReader};
 use transcribr_ir::Score;
 use transcribr_omr::learned::Found;
+use transcribr_omr::lyrics::LYRICS;
 use transcribr_omr::{parts, HeaderLine, PageLayout};
 use transcribr_sanitize::{
     Attributes, ChoiceError, Fraction, Marking, Reading, ReadingError, ReadingEvent, ReadingVoice,
@@ -229,6 +230,10 @@ const TEXT_SURE: f32 = 0.5;
 /// else: a letter in doubt matters less than missing it.
 const JUMP_SURE: f32 = 0.3;
 
+/// The same for lyrics: a syllable with a letter in doubt is quicker to
+/// correct than one that is missing.
+const LYRICS_SURE: f32 = 0.3;
+
 /// The symbols the learned detector finds on `page` (dark ink on light
 /// paper), or `None` without a detector; with what the text reader reads
 /// in the boxes of text, where it is there.
@@ -246,6 +251,8 @@ fn symbol_cache(page: &GrayImage) -> Option<PathBuf> {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let dir = std::env::var_os("TRANSCRIBR_SYMBOL_CACHE").filter(|d| !d.is_empty())?;
     let mut hash = DefaultHasher::new();
+    // Counted up when more of what is found is read.
+    2.hash(&mut hash);
     (page.dimensions(), page.as_raw()).hash(&mut hash);
     let words = ocr_paths().map(|(_, reader)| reader);
     for model in [detector_path(), text_reader_path(), words] {
@@ -282,6 +289,9 @@ fn find_symbols(page: &GrayImage) -> Option<Vec<Found>> {
         .filter(|d| Some(d.class) == rehearsal && d.score >= TEXT_SCORE)
         .map(|d| (d.x0, d.y0, d.x1, d.y1))
         .collect();
+    let (sung, found): (Vec<_>, Vec<_>) = found
+        .into_iter()
+        .partition(|d| detector.classes()[d.class] == LYRICS);
     let mut symbols: Vec<Found> = found
         .into_iter()
         .map(|d| {
@@ -308,7 +318,7 @@ fn find_symbols(page: &GrayImage) -> Option<Vec<Found>> {
                 })
                 .map(|(text, _)| text);
             let text = match words.as_mut() {
-                Some(ocr) if d.score >= TEXT_SCORE => in_words(&class, text, || {
+                Some(ocr) if is_text && d.score >= TEXT_SCORE => in_words(&class, text, || {
                     ocr.read_box(page, (d.x0, d.y0, x1, d.y1)).ok()
                 }),
                 _ => text,
@@ -325,10 +335,79 @@ fn find_symbols(page: &GrayImage) -> Option<Vec<Found>> {
         })
         .collect();
     if let Some(ocr) = words.as_mut() {
+        for d in sung.iter().filter(|d| d.score >= TEXT_SCORE) {
+            symbols.extend(syllables(page, d, staff_space, ocr));
+        }
         let numbers = tuplet_texts(page, &symbols, staff_space as f64, ocr);
         symbols.extend(numbers);
     }
     Some(symbols)
+}
+
+/// A box around text: left, top, right and bottom.
+type Area = (f32, f32, f32, f32);
+
+/// What a box of lyrics says: the whole of it read at once, or, where that
+/// misses that there are several syllables in it, one by one.
+fn syllables(page: &GrayImage, d: &Detection, sp: f32, ocr: &mut Ocr) -> Vec<Found> {
+    let mut read = |area: Area| {
+        let (text, sure) = ocr.read_box(page, area).ok()?;
+        let kept = !text.trim().is_empty() && sure >= LYRICS_SURE;
+        kept.then(|| Found {
+            class: LYRICS.into(),
+            score: d.score,
+            x0: area.0 as f64,
+            y0: area.1 as f64,
+            x1: area.2 as f64,
+            y1: area.3 as f64,
+            text: Some(text),
+        })
+    };
+    let all = (d.x0, d.y0, d.x1, d.y1);
+    let whole = read(all);
+    let said = whole.as_ref().and_then(|f| f.text.as_deref()).unwrap_or("");
+    let count = said
+        .split(|c: char| c.is_whitespace() || c == '-')
+        .filter(|w| !w.is_empty())
+        .count();
+    let parts = apart(page, all, sp);
+    if count >= parts.len() {
+        whole.into_iter().collect()
+    } else {
+        parts.into_iter().filter_map(read).collect()
+    }
+}
+
+/// How far apart two syllables are at least, in staff spaces: more than two
+/// letters of one.
+const SYLLABLE_GAP: f32 = 0.35;
+
+/// The syllables in a box of lyrics, `sp` being a staff space: what is
+/// printed there with a gap between, but for hyphens and lines.
+fn apart(page: &GrayImage, (x0, y0, x1, y1): Area, sp: f32) -> Vec<Area> {
+    let to = |v: f32, most: u32| (v.max(0.0) as u32).min(most);
+    let (top, bottom) = (to(y0, page.height()), to(y1.ceil(), page.height()));
+    let (left, right) = (to(x0, page.width()), to(x1.ceil(), page.width()));
+    // Each run of ink: its first and last column, and its height.
+    let mut runs: Vec<(u32, u32, u32, u32)> = Vec::new();
+    for x in left..right {
+        let mut ink = (top..bottom).filter(|&y| page.get_pixel(x, y).0[0] < 128);
+        let Some(first) = ink.next() else { continue };
+        let last = ink.next_back().unwrap_or(first);
+        match runs.last_mut() {
+            Some(run) if ((x - run.1) as f32) < SYLLABLE_GAP * sp => {
+                *run = (run.0, x, run.2.min(first), run.3.max(last));
+            }
+            _ => runs.push((x, x, first, last)),
+        }
+    }
+    if runs.len() < 2 {
+        return vec![(x0, y0, x1, y1)];
+    }
+    let words = runs.iter().filter(|r| (r.3 - r.2) as f32 > 0.4 * sp);
+    words
+        .map(|r| (r.0 as f32, y0, r.1 as f32 + 1.0, y1))
+        .collect()
 }
 
 /// What a box of `class` says. The text reader, whose reading is `text`,

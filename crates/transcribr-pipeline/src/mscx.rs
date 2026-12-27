@@ -93,6 +93,20 @@ struct Event {
     trill_line: bool,
     /// Slurs that end and start here, in order: number and whether it starts.
     slurs: Vec<(String, bool)>,
+    lyrics: Vec<Lyric>,
+}
+
+/// A syllable sung on a note.
+struct Lyric {
+    /// Counting from 0.
+    verse: i64,
+    text: String,
+    /// "begin", "middle" or "end"; `None` for a whole word.
+    syllabic: Option<&'static str>,
+    /// Followed by a line for as long as it's held.
+    extended: bool,
+    /// From its note to the last one it's held over.
+    held: Rational,
 }
 
 impl Event {
@@ -185,6 +199,7 @@ pub fn write(musicxml: &str) -> Result<Mscx, String> {
     for part in &mut parts {
         mark_courtesies(part);
         connect(part, &lengths, &mut left_out);
+        hold_lyrics(part, &lengths);
     }
     add_system(&mut parts[0], &system, &lengths);
 
@@ -528,6 +543,7 @@ fn read_part(
                     }
                     if let Some(event) = events.last_mut() {
                         read_notations(e, event, left_out);
+                        read_lyrics(e, event, left_out);
                         if e.find("rest").is_none() {
                             let note = read_note(e, &mut read, left_out);
                             event.notes.push(note);
@@ -939,6 +955,7 @@ fn read_event(e: &Element, onset: Rational, duration: Rational) -> Event {
         after: String::new(),
         trill_line: false,
         slurs: Vec::new(),
+        lyrics: Vec::new(),
     }
 }
 
@@ -961,10 +978,9 @@ fn read_note(e: &Element, part: &mut Part, left_out: &mut BTreeSet<String>) -> N
             "staff",
             "beam",
             "notations",
+            "lyric",
         ];
-        if c.is("lyric") {
-            left_out.insert("lyrics".to_string());
-        } else if !known.contains(&c.name.as_str()) {
+        if !known.contains(&c.name.as_str()) {
             left_out.insert(plain(&c.name));
         }
     }
@@ -1058,6 +1074,95 @@ fn steps(step: &str) -> i64 {
 /// Semitones over C.
 fn semitones(step: &str) -> i64 {
     [0, 2, 4, 5, 7, 9, 11][steps(step) as usize]
+}
+
+/// What is sung on a note.
+fn read_lyrics(e: &Element, event: &mut Event, left_out: &mut BTreeSet<String>) {
+    for lyric in e.all("lyric") {
+        // Several syllables on one note have what joins them in between.
+        let text: String = lyric
+            .children
+            .iter()
+            .filter(|c| c.is("text") || c.is("elision"))
+            .map(|c| {
+                if c.is("elision") && c.text.is_empty() {
+                    " "
+                } else {
+                    &c.text
+                }
+            })
+            .collect();
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if e.find("rest").is_some() {
+            left_out.insert("lyrics at rests".to_string());
+            continue;
+        }
+        let number = lyric.get("number").and_then(|n| n.parse::<i64>().ok());
+        let verse = number.unwrap_or(1).clamp(1, 100) - 1;
+        // Several syllables: the word goes on after the last one or not.
+        let first = lyric.text_of("syllabic").unwrap_or("single");
+        let last = lyric.all("syllabic").last();
+        let last = last.map_or("single", |s| s.text.trim());
+        let inside = matches!(first, "middle" | "end");
+        let goes_on = matches!(last, "begin" | "middle");
+        if event.lyrics.iter().any(|l| l.verse == verse) {
+            continue;
+        }
+        event.lyrics.push(Lyric {
+            verse,
+            text: text.to_string(),
+            syllabic: match (inside, goes_on) {
+                (false, false) => None,
+                (false, true) => Some("begin"),
+                (true, true) => Some("middle"),
+                (true, false) => Some("end"),
+            },
+            extended: lyric.find("extend").is_some(),
+            held: Rational::ZERO,
+        });
+    }
+    event.lyrics.sort_by_key(|l| l.verse);
+}
+
+/// Finds how long the syllables with a line after them are held: to the last
+/// note before the next syllable of the verse, or before a rest.
+fn hold_lyrics(part: &mut Part, lengths: &[Rational]) {
+    for voice in 0..4 {
+        // Where each verse's held syllable is, and where in the part.
+        let mut held: BTreeMap<i64, (usize, usize, usize, Rational)> = BTreeMap::new();
+        let mut start = Rational::ZERO;
+        for bar in 0..part.bars.len() {
+            let count = part.bars[bar].voices.get(&voice).map_or(0, Vec::len);
+            if count == 0 {
+                held.clear();
+            }
+            for e in 0..count {
+                let event = &part.bars[bar].voices[&voice][e];
+                let at = start + event.onset;
+                if event.notes.is_empty() {
+                    held.clear();
+                    continue;
+                }
+                let sung: Vec<(i64, bool)> =
+                    event.lyrics.iter().map(|l| (l.verse, l.extended)).collect();
+                for (index, &(verse, extended)) in sung.iter().enumerate() {
+                    held.remove(&verse);
+                    if extended {
+                        held.insert(verse, (bar, e, index, at));
+                    }
+                }
+                for &(bar, e, index, from) in held.values() {
+                    if let Some(event) = part.event_mut((bar, voice, e)) {
+                        event.lyrics[index].held = at - from;
+                    }
+                }
+            }
+            start = start + lengths[bar];
+        }
+    }
 }
 
 /// How a note or rest is played.
@@ -1552,6 +1657,20 @@ fn write_event(out: &mut String, event: &Event) {
     } else {
         let _ = writeln!(out, "<Chord>{dots}<durationType>{kind}</durationType>");
         out.push_str(&event.before);
+        for lyric in &event.lyrics {
+            out.push_str("<Lyrics>");
+            if lyric.verse > 0 {
+                let _ = write!(out, "<no>{}</no>", lyric.verse);
+            }
+            if let Some(syllabic) = lyric.syllabic {
+                let _ = write!(out, "<syllabic>{syllabic}</syllabic>");
+            }
+            if lyric.held.is_positive() {
+                let _ = write!(out, "<ticks_f>{}</ticks_f>", fraction(lyric.held));
+            }
+            let text = partial_escape(lyric.text.as_str());
+            let _ = writeln!(out, "<text>{text}</text></Lyrics>");
+        }
         for note in &event.notes {
             out.push_str("<Note>");
             if note.hidden {
@@ -2027,7 +2146,7 @@ fn write_instrument(out: &mut String, part: &Part, id: usize) {
 mod tests {
     use super::*;
     use transcribr_ir::*;
-    use transcribr_ir::{Event, Mark, Part};
+    use transcribr_ir::{Event, Lyric, Mark, Part};
 
     fn note(step: Step, octave: i8, num: i64, den: i64) -> Event {
         Event::note(
@@ -2265,6 +2384,41 @@ mod tests {
         .unwrap();
         let musicxml = transcribr_musicxml::write_musicxml(&score).unwrap();
         let sung = musicxml.replace("</note>", "<lyric><text>la</text></lyric></note>");
-        assert_eq!(write(&sung).unwrap().left_out, ["lyrics"]);
+        assert_eq!(write(&sung).unwrap().left_out, [""; 0]);
+        let rest = "<note><rest/><duration>4</duration><voice>1</voice>\
+                    <lyric><text>la</text></lyric></note></measure>";
+        let sung = musicxml.replace("</measure>", rest);
+        assert_eq!(write(&sung).unwrap().left_out, ["lyrics at rests"]);
+    }
+
+    #[test]
+    fn lyrics_are_sung_on_their_notes() {
+        let lyric = |num, verse, text: &str, then| Lyric {
+            offset: Rational::new(num, 4),
+            verse,
+            text: text.into(),
+            then,
+        };
+        let four = || (0..4).map(|_| note(Step::C, 5, 1, 4)).collect();
+        use AfterSyllable::{Extender, Hyphen, Space};
+        let bars = vec![
+            bar(four()).with_lyrics(vec![
+                lyric(0, 1, "Glo", Hyphen),
+                lyric(0, 2, "R & B", Space),
+                lyric(1, 1, "ri", Hyphen),
+                lyric(2, 1, "a", Extender),
+            ]),
+            bar(vec![note(Step::C, 5, 1, 2), Event::rest(Rational::HALF)]),
+        ];
+        let text = text(vec![part(PartBuilder::new(), bars)]);
+        for there in [
+            "<Lyrics><syllabic>begin</syllabic><text>Glo</text></Lyrics>\
+             <Lyrics><no>1</no><text>R &amp; B</text></Lyrics><Note>",
+            "<Lyrics><syllabic>middle</syllabic><text>ri</text></Lyrics>",
+            // Held over the last quarter, to the half note.
+            "<Lyrics><syllabic>end</syllabic><ticks_f>1/2</ticks_f><text>a</text></Lyrics>",
+        ] {
+            assert!(text.contains(there), "{there} in {text}");
+        }
     }
 }

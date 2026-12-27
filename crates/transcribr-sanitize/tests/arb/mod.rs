@@ -2,7 +2,7 @@
 //! (shared by the integration tests and the crate's own unit tests).
 
 use proptest::prelude::*;
-use transcribr_ir::{Mark, Rational};
+use transcribr_ir::{AfterSyllable, Mark, Rational};
 use transcribr_sanitize::{
     RawChord, RawClef, RawEvent, RawEventKind, RawHead, RawMarking, RawMarkingKind, RawMeasure,
     RawPage, RawStaff, RawStructure, RawSystem,
@@ -130,6 +130,19 @@ pub fn arb_measure() -> impl Strategy<Value = RawMeasure> {
                         per_minute: 0
                     }),
                     Just(RawMarkingKind::Words("Swing".into())),
+                    (
+                        0u8..4,
+                        prop_oneof![
+                            Just(AfterSyllable::Space),
+                            Just(AfterSyllable::Hyphen),
+                            Just(AfterSyllable::Extender),
+                        ]
+                    )
+                        .prop_map(|(verse, then)| RawMarkingKind::Lyric {
+                            verse,
+                            text: "la".into(),
+                            then,
+                        }),
                 ],
                 0usize..10,
                 0usize..10,
@@ -161,6 +174,7 @@ pub fn arb_measure() -> impl Strategy<Value = RawMeasure> {
                             past: at,
                             offset: None,
                             below,
+                            lower: false,
                         })
                         .collect(),
                     structure: RawStructure {
