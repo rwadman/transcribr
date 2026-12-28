@@ -28,7 +28,7 @@ import {
   sungOn,
   versesOf,
 } from "./markings.js";
-import { Adjust, askAdjust, startAdjust } from "./adjust.js";
+import { Adjust, askAdjust, startAdjust, undoAdjust } from "./adjust.js";
 import { el } from "./dom.js";
 import { ActionId, actionOf, isMac, keyOf, labelKeys, pressed, shown } from "./keys.js";
 import { closeMenu, Menu, openMenu } from "./menu.js";
@@ -470,7 +470,12 @@ async function undo(again = false) {
 /// Shows the part as it was, or is again.
 async function goBackTo(opened: Opened) {
   if (opened.id === undefined || opened.id !== doc?.id) {
+    const before = { adjusted: doc?.adjusted ?? [], parts: project.parts.length };
     await load(opened);
+    // To the page that is put straight otherwise, if that is the change.
+    if (project.parts.length !== before.parts || opened.adjusted.length !== before.adjusted.length) return;
+    const page = opened.adjusted.findIndex((a, i) => JSON.stringify(a) !== JSON.stringify(before.adjusted[i]));
+    if (page >= 0) pageElement(page).scrollIntoView();
     return;
   }
   setPicking(null);
@@ -4787,11 +4792,13 @@ for (const [id, act] of [
   });
 }
 
-/// Undoes what was typed in the field the focus is in, or else [`undo`].
+/// Undoes what was typed in the field the focus is in, or else what was
+/// done to the page being adjusted, or else [`undo`]. Behind any other
+/// dialog nothing changes.
 function undoTyped(again: boolean) {
   const at = document.activeElement;
   if (at instanceof HTMLInputElement && ["text", "number"].includes(at.type)) document.execCommand(again ? "redo" : "undo");
-  else undo(again);
+  else if (!undoAdjust(again) && !document.querySelector("dialog[open]")) undo(again);
 }
 
 document.addEventListener("keydown", (e) => {
@@ -4799,14 +4806,18 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     return;
   }
-  if (document.querySelector("dialog[open]")) return;
+  const key = pressed(e);
+  const undoes = key === "Mod+Z" || key === "Mod+Shift+Z" || (key === "Mod+Y" && !isMac);
+  if (document.querySelector("dialog[open]")) {
+    if (undoes && undoAdjust(key !== "Mod+Z")) e.preventDefault();
+    return;
+  }
   if (!$("loading").hidden) {
     if (e.key === "Escape" && !$("loading-cancel").hidden) cancelReading();
     return;
   }
-  const key = pressed(e);
   const typing = e.target instanceof HTMLInputElement && e.target.type === "text";
-  if (key === "Mod+Z" || key === "Mod+Shift+Z" || (key === "Mod+Y" && !isMac)) {
+  if (undoes) {
     e.preventDefault();
     undoTyped(key !== "Mod+Z");
     return;

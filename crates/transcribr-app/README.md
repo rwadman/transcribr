@@ -30,7 +30,9 @@ hundred changes, and the window goes to where the change was. The backend keeps
 the score as it was before each change (`Project::remember`); parts that didn't
 change are shared between them. Whatever changes the score has to go through
 `Work::change`. While a bar is being written, undo takes back what was last
-written in it, and in a text field what was typed.
+written in it, and in a text field what was typed. While a page is being
+adjusted, it takes back turns, moved corners and the choice to flatten it; once
+the page has been read again, all of that is one change to the score.
 
 Scans and photos are put straight before they are read. Where that fails,
 "Adjust page" on the page (`ui/adjust.ts`) shows it as it was scanned, to turn
