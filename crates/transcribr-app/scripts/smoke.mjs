@@ -230,10 +230,10 @@ const show = () => structuredClone({ ...docs[selected].doc, flagged: flaggedIn(d
 const checkedIn = (doc) => doc === second ? 0 : measures.filter((m, i) => m.reviewed || measures[source(i)].reviewed).length;
 // What can be undone, as the Rust side keeps it.
 const past = { undo: [], redo: [] };
-const CHANGES = ['keep_part', 'choose', 'link', 'unlink', 'edit_bars', 'set_markings', 'set_structure', 'move_part', 'remove_part', 'join_part', 'split_part'];
+const CHANGES = ['keep_part', 'choose', 'link', 'unlink', 'edit_bars', 'set_markings', 'set_structure', 'move_part', 'remove_part', 'join_part', 'split_part', 'adjust_page'];
 const state = () => structuredClone({
   selected, measures, marks,
-  docs: docs.map((d) => ({ label: d.label, instrument: d.instrument, structure: d.doc.structure, bars_checked: d.doc.bars_checked })),
+  docs: docs.map((d) => ({ label: d.label, instrument: d.instrument, structure: d.doc.structure, bars_checked: d.doc.bars_checked, adjusted: d.doc.adjusted })),
 });
 const refs = () => docs.map((d) => d.doc);
 const music = ({ now }) => JSON.stringify([now.measures, now.marks, now.docs]);
@@ -251,7 +251,8 @@ const goBack = (again) => {
   selected = then.now.selected;
   const [a, b] = [then.now, was.now].map((s) => s.docs[selected].structure.systems);
   const line = differs(a, b);
-  docs[selected].doc.place = line >= 0 || a.length !== b.length
+  const readAgain = JSON.stringify(then.now.docs[selected].adjusted) !== JSON.stringify(was.now.docs[selected]?.adjusted);
+  docs[selected].doc.place = readAgain ? { step: 'bars', selected: null } : line >= 0 || a.length !== b.length
     ? { step: 'bars', selected: line < 0 ? null : [line, Math.max(0, differs(a[line].bars, b[line]?.bars ?? []))] }
     : { step: 'notes', selected: measure >= 0 ? [0, measure] : null };
   return show();
@@ -2163,12 +2164,58 @@ const mouse = (target, type, x, y) =>
       check($('#adjust-done').disabled, 'adjust: corners that cross are no page');
       drag(0, -1, -1);
       check(!$('#adjust-done').disabled, 'adjust: back, they are');
+
+      // Each of these is undone by itself, and the score left alone.
+      const as = () => [shape().toFixed(2), $('#adjust-flatten').checked, ...[0, 1, 2, 3].map((i) => corner(i).style.cssText)].join('|');
+      const calls = (cmd) => __calls.filter((c) => c === cmd).length;
+      const undone = calls('undo');
+      const cmd = (k, more = {}) => key(k, { ctrlKey: true, metaKey: true, ...more });
+      const states = [as()];
+      const press = (k, more = {}) => corner(2).dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...more }));
+      $('#adjust-flatten').click();
+      states.push(as());
+      press('ArrowLeft');
+      press('ArrowLeft', { repeat: true });
+      states.push(as());
+      drag(3, 0.1, -0.1);
+      states.push(as());
+      drag(3, 0, 0);
+      $('#adjust-reset').click();
+      states.push(as());
+      $('#adjust-left').click();
+      states.push(as());
+      check(new Set(states).size === 6 && $('#adjust-redo').disabled, 'adjust undo: six states: ' + states.join(' / '));
+      cmd('z');
+      check(as() === states[4], 'adjust undo: turned back');
+      $('#adjust-undo').click();
+      check(as() === states[3], 'adjust undo: the corners are back');
+      window.__menu('undo');
+      check(as() === states[2], 'adjust undo: not dragged, from the menu');
+      corner(2).focus();
+      cmd('z');
+      check(as() === states[1] && document.activeElement === corner(2), 'adjust undo: held arrow keys are one change, and the corner stays selected');
+      cmd('z');
+      check(as() === states[0], 'adjust undo: flattened again');
+      states.slice(1).forEach((then, i) => {
+        if (i % 2) window.__menu('redo'); else cmd('z', { shiftKey: true });
+        check(as() === then, 'adjust redo: ' + (i + 1));
+      });
+      check($('#adjust-redo').disabled, 'adjust redo: nothing more');
+      cmd('z');
+      $('#adjust-right').click();
+      check($('#adjust-redo').disabled, 'adjust undo: nothing to redo after a change');
+      while (!$('#adjust-undo').disabled) $('#adjust-undo').click();
+      cmd('z');
+      check(dialog.open && $('#adjust-reset').disabled, 'adjust undo: back to the start, and no further');
+      await wait(50);
+      check(calls('undo') === undone, 'adjust undo: the score behind it stays');
+
       $('#adjust-cancel').click();
       await wait(50);
       check(!dialog.open && !window.__adjusted, 'adjust: cancelled, nothing is read');
 
       await open();
-      check($('#adjust-reset').disabled, 'adjust: and nothing kept');
+      check($('#adjust-reset').disabled && $('#adjust-undo').disabled, 'adjust: and nothing kept');
       $('#adjust-left').click();
       drag(2, -0.1, -0.1);
       $('#adjust-done').click();
@@ -2177,6 +2224,19 @@ const mouse = (target, type, x, y) =>
       check(index === 0 && turns === 3 && flatten && corners.length === 4 && Math.abs(corners[2][0] - 0.9) < 0.001 && corners[0].join() === '0,0',
         'adjust: sent as set: ' + JSON.stringify(window.__adjusted));
       check($('#step-bars').getAttribute('aria-current') === 'step', 'adjust: its bars are checked next');
+      // Read again, it's one change to the score.
+      await until(() => $('.page-adjust') && !$('#undo').disabled);
+      const adjusted = () => docs[selected].doc.adjusted[0];
+      key('z', { ctrlKey: true, metaKey: true });
+      await until(() => !adjusted() && !$('#redo').disabled);
+      check(!adjusted(), 'adjust: undone once read');
+      await open();
+      check($('#adjust-reset').disabled, 'adjust: undone, it opens as before');
+      $('#adjust-cancel').click();
+      await wait(50);
+      key('z', { ctrlKey: true, metaKey: true, shiftKey: true });
+      await until(() => adjusted() && $('#redo').disabled);
+      check(adjusted()?.turns === 3, 'adjust: and done again');
       // It opens as it was left, and what fails says so.
       await until(() => $('.page-adjust'));
       await open();

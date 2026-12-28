@@ -1032,6 +1032,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_adjusted_page_is_undone() {
+        let page = photo(2);
+        let as_scanned: Adjust =
+            serde_json::from_str(r#"{"turns": 0, "corners": null, "flatten": false}"#).unwrap();
+        let read = transcribr_pipeline::read_adjusted(&page, 300.0, &as_scanned).unwrap();
+        let mut project = crate::project::Project::default();
+        project.add(vec![Doc::new(vec![PathBuf::from("/x/a.jpg")], &[read])]);
+        let last = project.current().session.parts[0].measures.len() - 1;
+        project.current().choose(0, last, 0).unwrap();
+        let first = project.state();
+        let look = |project: &mut crate::project::Project| {
+            let doc = project.current();
+            (
+                doc.id,
+                doc.structure.clone(),
+                doc.session.clone(),
+                doc.adjusted.clone(),
+                doc.pages.clone(),
+            )
+        };
+        let was = look(&mut project);
+
+        let cut: Adjust = serde_json::from_str(
+            r#"{"turns": 2, "corners": [[0, 0], [1, 0], [1, 0.6], [0, 0.6]], "flatten": false}"#,
+        )
+        .unwrap();
+        let again = read_adjusted(project.current().original(0).unwrap(), &cut).unwrap();
+        project.current().replace_page(0, &again, cut).unwrap();
+        project.changed();
+        project.remember(first);
+        let adjusted = look(&mut project);
+        assert_ne!(adjusted.1, was.1);
+        assert_ne!(adjusted.4, was.4);
+
+        assert!(project.step(false));
+        assert!(look(&mut project) == was);
+        assert!(project.step(true));
+        assert!(look(&mut project) == adjusted);
+    }
+
+    #[test]
     fn checked_bars_rebuild_the_session() {
         let mut doc = Doc::new(
             vec![PathBuf::from("/x/All of Me - Tenor Saxophone.pdf")],

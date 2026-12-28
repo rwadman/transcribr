@@ -15,6 +15,12 @@ export interface Adjust {
   flatten: boolean;
 }
 
+interface State {
+  turns: number;
+  corners: Point[];
+  flatten: boolean;
+}
+
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const CORNERS = ["Top left", "Top right", "Bottom right", "Bottom left"];
 const WHOLE: Point[] = [[0, 0], [1, 0], [1, 1], [0, 1]];
@@ -22,9 +28,17 @@ const WHOLE: Point[] = [[0, 0], [1, 0], [1, 1], [0, 1]];
 let image: HTMLImageElement;
 let turns = 0;
 let corners: Point[] = [];
+let flatten = true;
+/// How it was before each of the last changes, and after each of those
+/// undone.
+let past: State[] = [];
+let undone: State[] = [];
+/// While a corner is being dragged.
+let dragging = false;
 let done: ((adjust: Adjust | null) => void) | null = null;
 
 const dialog = () => $<HTMLDialogElement>("adjust");
+const state = (): State => ({ turns, corners: corners.map((c) => [...c]), flatten });
 const whole = () => corners.every((c, i) => c[0] === WHOLE[i][0] && c[1] === WHOLE[i][1]);
 
 /// Whether these are a page's corners, in order: each is a turn to the
@@ -42,13 +56,19 @@ const turned = ([x, y]: Point): Point => [1 - y, x];
 export function startAdjust() {
   $("adjust-left").addEventListener("click", () => turn(3));
   $("adjust-right").addEventListener("click", () => turn(1));
+  $("adjust-undo").addEventListener("click", () => undoAdjust(false));
+  $("adjust-redo").addEventListener("click", () => undoAdjust(true));
+  $("adjust-flatten").addEventListener("change", () => {
+    remember(state());
+    flatten = $<HTMLInputElement>("adjust-flatten").checked;
+  });
   $("adjust-reset").addEventListener("click", () => {
+    remember(state());
     corners = WHOLE.map((c) => [...c]);
     render();
   });
   $("adjust-cancel").addEventListener("click", () => dialog().close());
   $("adjust-done").addEventListener("click", () => {
-    const flatten = $<HTMLInputElement>("adjust-flatten").checked;
     finish({ turns, corners: whole() ? null : (corners as Adjust["corners"]), flatten });
     dialog().close();
   });
@@ -67,13 +87,44 @@ export function askAdjust(page: HTMLImageElement, before: Adjust | null): Promis
   image = page;
   turns = before?.turns ?? 0;
   corners = (before?.corners ?? WHOLE).map((c) => [...c] as Point);
-  $<HTMLInputElement>("adjust-flatten").checked = before?.flatten ?? true;
+  flatten = before?.flatten ?? true;
+  past = [];
+  undone = [];
+  dragging = false;
   dialog().showModal();
   render();
   return new Promise((resolve) => (done = resolve));
 }
 
+/// It was `before` until the change being made.
+function remember(before: State) {
+  past.push(before);
+  undone = [];
+  showSteps();
+}
+
+function showSteps() {
+  $<HTMLButtonElement>("adjust-undo").disabled = !past.length;
+  $<HTMLButtonElement>("adjust-redo").disabled = !undone.length;
+}
+
+/// Undoes the last change made here, or makes it `again`. False if no page
+/// is being adjusted.
+export function undoAdjust(again: boolean): boolean {
+  if (!dialog().open) return false;
+  const [from, to] = again ? [undone, past] : [past, undone];
+  if (dragging || !from.length) return true;
+  to.push(state());
+  ({ turns, corners, flatten } = from.pop()!);
+  // The corners are drawn anew: the one the arrow keys move stays that.
+  const focused = handles().indexOf(document.activeElement as HTMLElement);
+  render();
+  handles()[focused]?.focus();
+  return true;
+}
+
 function turn(by: number) {
+  remember(state());
   turns = (turns + by) % 4;
   for (let i = 0; i < by; i++) {
     // The bottom left corner becomes the top left one.
@@ -99,10 +150,14 @@ function render() {
   context.drawImage(image, (-image.naturalWidth * by) / 2, (-image.naturalHeight * by) / 2, image.naturalWidth * by, image.naturalHeight * by);
   const frame = $("adjust-frame");
   Object.assign(frame.style, { width: `${width}px`, height: `${height}px` });
-  frame.querySelectorAll(".corner").forEach((c) => c.remove());
+  handles().forEach((c) => c.remove());
   frame.append(...corners.map((_, i) => handle(i)));
+  $<HTMLInputElement>("adjust-flatten").checked = flatten;
+  showSteps();
   outline();
 }
+
+const handles = () => [...$("adjust-frame").querySelectorAll<HTMLElement>(".corner")];
 
 /// The lines between the corners, and whether they make a page.
 function outline() {
@@ -134,10 +189,18 @@ function handle(i: number): HTMLElement {
     const frame = $("adjust-frame").getBoundingClientRect();
     // It stays where it was taken hold of.
     const off = [e.clientX - frame.left - corners[i][0] * frame.width, e.clientY - frame.top - corners[i][1] * frame.height];
+    const before = state();
+    dragging = true;
     const drag = (e: PointerEvent) =>
       move((e.clientX - frame.left - off[0]) / frame.width, (e.clientY - frame.top - off[1]) / frame.height);
     corner.addEventListener("pointermove", drag);
-    const stop = () => corner.removeEventListener("pointermove", drag);
+    const stop = () => {
+      if (!dragging) return;
+      dragging = false;
+      corner.removeEventListener("pointermove", drag);
+      const [x, y] = before.corners[i];
+      if (corners[i][0] !== x || corners[i][1] !== y) remember(before);
+    };
     corner.addEventListener("pointerup", stop, { once: true });
     corner.addEventListener("pointercancel", stop, { once: true });
   });
@@ -145,6 +208,8 @@ function handle(i: number): HTMLElement {
     const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
     if (!way) return;
     e.preventDefault();
+    // Held down, it's one change.
+    if (!e.repeat) remember(state());
     const by = e.shiftKey ? 0.02 : 0.002;
     move(corners[i][0] + way[0] * by, corners[i][1] + way[1] * by);
   });
