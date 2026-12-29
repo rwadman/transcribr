@@ -19,6 +19,7 @@ use transcribr_ir::{
 
 use crate::markings::Slur;
 use crate::music::{self, MeasureVoices, Ties};
+use crate::structure::Player;
 use crate::{
     consensus_time, four_four, link_slur, link_ties, time_by_rhythm, RawClef, RawMeasure, RawPage,
     RawSystem,
@@ -1151,6 +1152,26 @@ impl Session {
             let instrument = earlier.instrument_of(before).map(str::to_string);
             self.set_instrument_of(now, instrument);
             self.parts[now].label = earlier.parts.get(before).and_then(|p| p.label.clone());
+        }
+    }
+
+    /// Who plays each part.
+    pub fn players(&self) -> Vec<Player> {
+        let parts = self.parts.iter().enumerate();
+        parts
+            .map(|(i, part)| Player {
+                name: part.label.clone(),
+                instrument: self.instrument_of(i).map(str::to_string),
+            })
+            .collect()
+    }
+
+    /// Sets who plays each part; nothing is known of those not in `players`.
+    pub fn set_players(&mut self, players: &[Player]) {
+        for part in 0..self.parts.len() {
+            let player = players.get(part).cloned().unwrap_or_default();
+            self.set_instrument_of(part, player.instrument);
+            self.parts[part].label = player.name;
         }
     }
 

@@ -278,6 +278,9 @@ impl Part {
         let in_bars = self.place.is_some_and(|p| p.step == Step::Bars);
         let mut structure = self.structure;
         structure.read_clefs(&self.raw);
+        if structure.players.is_empty() {
+            structure.players = self.session.players();
+        }
         let mut exact = self.exact;
         exact.resize(count, true);
         let mut adjusted = self.adjusted;
@@ -368,14 +371,17 @@ mod tests {
                 parts: Vec::new(),
             }],
         }];
+        let session = Session::from_pages(&raw);
+        let mut structure = Structure::of(&raw);
+        structure.players = session.players();
         Doc {
             id: next_id(),
             inputs: vec![PathBuf::from("/x/All of Me - Tenor Saxophone.pdf")],
             exact: vec![false],
             reread: Vec::new(),
-            structure: Structure::of(&raw),
+            structure,
             bars_checked: false,
-            session: Session::from_pages(&raw),
+            session,
             raw,
             pages: vec![b"\x89PNG page"[..].into()],
             originals: vec![Some(b"\x89PNG as scanned"[..].into())],

@@ -105,7 +105,9 @@ import {
   barCount,
   barOn,
   partCount,
+  partNames,
   partsOf,
+  renamePart,
   sameParts,
   setPart,
   barNumbers as numberBars,
@@ -130,6 +132,7 @@ import {
   timeName,
   TIMES,
 } from "./structure.js";
+import { barlineIcon, icon, IconName, placeIcons } from "./icons.js";
 
 // ---- Types sent by the Rust side (see transcribr_sanitize::Session) ----
 
@@ -814,6 +817,7 @@ const removePart = (index: number) =>
 const setPartInstrument = (part: number, name: string) =>
   changeParts("change the instrument", async () => {
     doc!.session.instrument = await invoke<string | null>("set_instrument", { part, name: name || null });
+    if (bars.players?.[part]) bars.players[part].instrument = doc!.session.instrument;
     markChanged();
     await refreshParts();
     showDifferences();
@@ -1389,7 +1393,7 @@ function showMeasure(key: Key | null) {
   $("measure-title").textContent =
     m.count > 1 ? `Bars ${bar}–${bar + m.count - 1}` : `Bar ${bar}`;
   const where = [
-    parts.length > 1 ? parts[p].name : "",
+    parts.length > 1 ? partNames(bars)[p] : "",
     m.location ? `page ${m.location.page + 1}` : "not found on the page",
   ];
   $("measure-where").textContent = where.filter(Boolean).join(" · ");
@@ -1747,12 +1751,16 @@ function markLine() {
   if (count > 1) {
     const { keys } = inForce(bars, currentBar);
     const parts = partsOf(system);
+    const names = partNames(bars);
     system.staves.forEach(([y0, y1], k) => {
       // As far as halfway to the next staff.
       const gaps = [system.staves[k - 1] && y0 - system.staves[k - 1][1], system.staves[k + 1] && system.staves[k + 1][0] - y1];
       const pad = Math.max(0, Math.min(margin(system), ...gaps.filter((g) => g !== undefined).map((g) => g / 2 - 1)));
-      const name = el("span", { className: "staff-name", title: "Select this staff" }, `Staff ${k + 1}`, el("b", {}, keySign(keys[parts[k]] ?? 0)));
+      const name = el("span", { className: "staff-name", title: `${names[parts[k]]}: select this staff` }, el("span", {}, names[parts[k]]), el("b", {}, keySign(keys[parts[k]] ?? 0)));
       name.addEventListener("click", () => selectStaff(k));
+      // As wide as there is room for on the page, left of the line.
+      const [x0, x1] = [system.bars[0].x0, system.bars[system.bars.length - 1].x1];
+      name.style.maxWidth = `max(48px, calc(${(x0 / (x1 - x0 + 1)) * 100}% - 24px))`;
       const strip = el("div", { className: `line-mark staff-mark${k === currentStaff ? " own-staff" : ""}` }, name);
       overLine(strip, line, y0 - pad, y1 + pad);
     });
@@ -2024,6 +2032,7 @@ function selectBar(key: BarKey | null) {
   missed.choose(null);
   currentBar = key;
   selected = "bar";
+  renaming = null;
   if (key) currentStaff = Math.min(currentStaff, bars.systems[key[0]].staves.length - 1);
   splitting = false;
   $("pages").querySelector(".split-guide")?.remove();
@@ -2073,7 +2082,7 @@ function option(value: string, label: string, selected: boolean) {
 /// assumed is faint. One that is set has a cross to take it away, where
 /// the menu has "No change".
 function signatureTile(kind: "clef" | "key" | "time", name: string, drawn: string, assumed: boolean, menu: Menu) {
-  const face = el("span", { className: "face" }, drawn ? "" : name);
+  const face = el("span", { className: "face" }, drawn ? "" : name.split(",")[0]);
   if (drawn) face.innerHTML = drawn;
   const state = menu.choices.find((c) => c.value === menu.current)?.name ?? "";
   const tile = el("button", { className: `signature ${kind}`, title: `${name}: ${state}\nHolds from this bar to the next change.` }, face);
@@ -2111,7 +2120,7 @@ function signatureTiles(key: BarKey, parts: number[], change: (f: (bar: Bar) => 
     const name = before ? `No change (${was})` : `Not read (${assumed} assumed)`;
     return before || !set ? [{ value: "", drawn: "", name, wide: true }] : [];
   };
-  const named = (name: string, part: number) => (parts.length > 1 ? `${name} ${part + 1}` : name);
+  const named = (name: string, part: number) => (partCount(bars) > 1 ? `${name}, ${partNames(bars)[part]}` : name);
 
   const times = [...TIMES];
   if (bar.time && !times.some((t) => timeName(t) === timeName(bar.time!))) times.push(bar.time);
@@ -2168,9 +2177,6 @@ function signatureTiles(key: BarKey, parts: number[], change: (f: (bar: Bar) => 
       pick: (value) => change((b) => setClef(b, part, value === "" ? null : (value as ClefName))),
     });
   });
-  if (parts.length > 1) {
-    for (const tiles of [clefTiles, keyTiles]) tiles.forEach((tile, k) => (tile.dataset.staff = String(k)));
-  }
   return [...clefTiles, ...keyTiles, timeTile];
 }
 
@@ -2191,7 +2197,7 @@ function showBar(key: BarKey | null) {
   const line = bars.systems.slice(0, i + 1).filter((s) => s.page === system.page).length;
   const staves = system.staves.length;
   $("bar-where").textContent =
-    `page ${system.page + 1} · line ${line}` + (staves > 1 ? ` · staff ${currentStaff + 1} of ${staves}` : "");
+    `page ${system.page + 1} · line ${line}` + (staves > 1 ? ` · ${partNames(bars)[partsOf(system)[currentStaff]]}` : "");
   $("bar-reasons").replaceChildren(
     ...(bar.flags.length
       ? bar.flags.map((f) => el("li", {}, BAR_REASONS[f] ?? reason(f)))
@@ -2200,10 +2206,10 @@ function showBar(key: BarKey | null) {
   $("bar-ok").hidden = bar.flags.length === 0;
   drawPagePart($<HTMLCanvasElement>("bar-crop"), system.page, lineBounds(i, bar), system.staves[0][1] - system.staves[0][0]);
 
-  $("bar-signatures").replaceChildren(...signatureTiles(key, partsOf(system), changeBar));
-  for (const tile of $("bar-signatures").querySelectorAll<HTMLElement>("[data-staff]")) {
-    tile.classList.toggle("own", Number(tile.dataset.staff) === currentStaff);
-  }
+  // The clef and key are the selected staff's, the time everyone's.
+  const part = partsOf(system)[currentStaff];
+  $("bar-signatures").replaceChildren(...signatureTiles(key, [part], changeBar));
+  $("signs-of").textContent = staves > 1 ? `Clef and key of ${partNames(bars)[part]}; time of all` : "";
   showStaves(i);
 
   const resting = bar.multi_rest !== null && bar.multi_rest >= 2;
@@ -2217,7 +2223,7 @@ function showBar(key: BarKey | null) {
     const current = barlineAfter(bars, at);
     $(id).replaceChildren(
       ...barlinesAfter(bars, at).map(([kind, name]) => {
-        const b = el("button", { className: current === kind ? "on" : "" }, name);
+        const b = el("button", { className: current === kind ? "on" : "", title: name, ariaLabel: name }, barlineIcon(kind));
         b.addEventListener("click", () => changeBar(() => setBarlineAfter(bars, at, kind)));
         return b;
       }),
@@ -2225,62 +2231,95 @@ function showBar(key: BarKey | null) {
   }
 
   showEnding(key);
-  // What is set there, as it's folded away; open for what is about staves.
-  const over = endingAt(bars, allBars(bars).findIndex((k) => sameBar(k, key)));
-  $("more-summary").textContent = [
-    over ? `ending ${endingName(over.numbers)}` : "",
-    staves > 1 ? `${staves} staves` : "",
-  ].filter(Boolean).join(" · ");
-  if (selected === "staff" || drawingOnto !== null) $<HTMLDetailsElement>("more-fields").open = true;
-
   $("remove-line").hidden = bars.systems.length < 2;
-  const removes = (what: typeof selected) => (selected === what ? [" ", el("kbd", {}, "⌫")] : []);
-  $("remove-line").replaceChildren(
-    staves > 1 ? `Remove the whole line (${staves} staves)` : "Remove this line",
-    ...removes("line"),
-  );
+  const removes = (id: string, what: typeof selected, label: string) => {
+    const button = $(id);
+    button.ariaLabel = label;
+    button.title = `${label}: it isn't music, or is there twice`;
+    button.replaceChildren(icon("remove"), ...(selected === what ? [el("kbd", {}, "⌫")] : []));
+  };
+  removes("remove-line", "line", staves > 1 ? `Remove the whole line (${staves} staves)` : "Remove this line");
   $("bar-remove").hidden = system.bars.length < 2 && bars.systems.length < 2;
-  $("bar-remove").replaceChildren("Remove this bar", ...removes("bar"));
+  removes("bar-remove", "bar", "Remove this bar");
   ($("bar-join-prev") as HTMLButtonElement).disabled = j === 0;
   ($("bar-join-next") as HTMLButtonElement).disabled = j + 1 >= system.bars.length;
   $("bar-split").classList.toggle("on", splitting);
   $("bar-split-hint").hidden = !splitting;
 }
 
-/// The staves of a line: which part each is, to correct where who plays
-/// changes, and which belong on it.
+/// The staff whose part is being given a name, on the selected line.
+let renaming: number | null = null;
+
+/// The staves of a line, by the part each is: that can be corrected where who
+/// plays changes, and named, and the staves taken out or apart.
 function showStaves(line: number) {
   const count = partCount(bars);
-  const system = bars.systems[line];
-  const own = partsOf(system);
-  $("line-parts").replaceChildren(
-    ...own.flatMap((part, staff) => {
-      const name = el("button", { className: "staff-pick", title: "Show it on the page" }, `Staff ${staff + 1}`);
-      name.addEventListener("click", () => selectStaff(staff));
-      const row = el("div", { className: `staff-row${own.length > 1 && staff === currentStaff ? " own" : ""}` }, name);
-      if (count > 1) {
-        const select = el("select", { ariaLabel: `Staff ${staff + 1}` });
-        for (let p = 0; p < count; p++) {
-          if (p === part || !own.includes(p)) select.append(new Option(`Part ${p + 1}`, String(p), false, p === part));
-        }
-        select.append(new Option("A part of its own", "new"));
-        select.addEventListener("change", () => {
-          const to = select.value === "new" ? "new" : Number(select.value);
-          if (setPart(bars, line, staff, to)) changed();
-        });
-        row.append(select);
-      }
-      if (own.length === 1) return [row];
-      const remove = el("button", { className: "staff-remove", title: `Remove this staff${staff === currentStaff && selected === "staff" ? " (⌫)" : ""}`, ariaLabel: `Remove staff ${staff + 1}` }, "×");
-      remove.addEventListener("click", () => removeStaff(line, staff));
-      row.append(remove);
-      if (staff === 0) return [row];
-      const title = "The staves from here down are a line of their own, played after those above";
-      const apart = el("button", { className: "link staff-split", title }, "Separate here");
-      apart.addEventListener("click", () => regroup("Made into two lines.", () => (splitLine(bars, line, staff), line)));
-      return [apart, row];
-    }),
-  );
+  const names = partNames(bars);
+  const own = partsOf(bars.systems[line]);
+  const list = $("line-parts");
+  // The only staff of the only part is the line.
+  list.hidden = count === 1;
+  const scrolled = list.scrollTop;
+  const tool = (name: IconName, label: string, title: string, use: () => void) => {
+    const button = el("button", { className: name, title, ariaLabel: label }, icon(name));
+    button.addEventListener("click", use);
+    return button;
+  };
+  const rows = own.map((part, staff) => {
+    const name = names[part];
+    const row = el("li", { className: `staff-row${own.length > 1 && staff === currentStaff ? " own" : ""}` });
+    if (staff === renaming) {
+      row.append(nameField(part));
+      return row;
+    }
+    const pick = el("button", { className: "staff-pick", title: `${name}: show it on the page` }, name);
+    pick.addEventListener("click", () => selectStaff(staff));
+    const tools = el("div", { className: "icon-tools" });
+    if (staff > 0) {
+      const title = "Separate here: the staves from this one down are a line of their own, played after those above";
+      tools.append(
+        tool("separate", "Separate here", title, () =>
+          regroup("Made into two lines.", () => (splitLine(bars, line, staff), line)),
+        ),
+      );
+    }
+    tools.append(
+      tool("rename", `Rename ${name}`, "Rename this part", () => {
+        renaming = staff;
+        showStaves(line);
+      }),
+    );
+    // A native menu, under its icon.
+    const select = el("select", { ariaLabel: `Part of staff ${staff + 1}`, title: "Another part plays this staff" });
+    for (let p = 0; p < count; p++) {
+      if (p === part || !own.includes(p)) select.append(new Option(names[p], String(p), false, p === part));
+    }
+    select.append(new Option("A new part", "new"));
+    select.addEventListener("change", () => {
+      const to = select.value === "new" ? "new" : Number(select.value);
+      if (!setPart(bars, line, staff, to)) return;
+      // Nothing is known of a new one.
+      if (to === "new") renaming = staff;
+      changed();
+    });
+    tools.append(el("span", { className: "icon-select" }, icon("swap"), select));
+    if (own.length > 1) {
+      const key = staff === currentStaff && selected === "staff" ? " (⌫)" : "";
+      tools.append(tool("remove", `Remove ${name}'s staff`, `Remove this staff${key}`, () => removeStaff(line, staff)));
+    }
+    row.append(pick, tools);
+    return row;
+  });
+  list.replaceChildren(...rows);
+  // The selected one is in view, in a list too long for its room.
+  list.scrollTop = scrolled;
+  const at = rows[Math.min(renaming ?? currentStaff, rows.length - 1)];
+  const top = at.offsetTop - list.offsetTop;
+  if (top < list.scrollTop) list.scrollTop = top;
+  else if (top + at.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = top + at.offsetHeight - list.clientHeight;
+  const field = list.querySelector("input");
+  field?.focus({ preventScroll: true });
+  field?.select();
   const join = (id: string, other: number) => {
     const button = $<HTMLButtonElement>(id);
     button.hidden = !canGroup(bars, line, other);
@@ -2292,17 +2331,49 @@ function showStaves(line: number) {
   };
   join("group-above", line - 1);
   join("group-below", line + 1);
-  const rest = count - own.length;
+  const resting = names.filter((_, p) => !own.includes(p));
   const also = sameParts(bars, line).length - 1;
   $("line-parts-hint").textContent = [
-    rest > 0 ? `${rest === 1 ? "The other part rests" : `The other ${rest} parts rest`} on this line.` : "",
+    resting.length > 3
+      ? `The other ${resting.length} parts rest on this line.`
+      : resting.length
+        ? `${resting.join(", ").replace(/, ([^,]*)$/, " and $1")} rest${resting.length === 1 ? "s" : ""} on this line.`
+        : "",
     also > 0 && count > 1 ? `Changing a part also counts for the next ${also === 1 ? "line" : `${also} lines`}, with the same parts.` : "",
   ].filter(Boolean).join(" ");
+}
+
+/// A field for part `part`'s name, in the place of its row.
+function nameField(part: number) {
+  const player = bars.players?.[part];
+  const field = el("input", {
+    type: "text",
+    value: player?.name ?? player?.instrument ?? "",
+    placeholder: player?.instrument ?? "Name, such as Flute 1",
+    ariaLabel: "Name of the part",
+    spellcheck: false,
+  });
+  const done = (keep: boolean) => {
+    if (renaming === null) return;
+    renaming = null;
+    if (keep && renamePart(bars, part, field.value)) changed();
+    else if (currentBar) showBar(currentBar);
+  };
+  field.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== "Escape") return;
+    e.preventDefault();
+    e.stopPropagation();
+    done(e.key === "Enter");
+  });
+  // Not when it only goes as the list is drawn anew.
+  field.addEventListener("blur", () => field.isConnected && done(true));
+  return field;
 }
 
 function selectStaff(staff: number) {
   if (!currentBar || !bars.systems[currentBar[0]].staves[staff]) return;
   currentStaff = staff;
+  renaming = null;
   // The only one is the line.
   selected = bars.systems[currentBar[0]].staves.length > 1 ? "staff" : "line";
   updateBarBoxes();
@@ -2352,7 +2423,7 @@ function showLines() {
         el("span", { className: "hint" }, first === last ? `bar ${first}` : `bars ${first}–${last}`),
       );
       item.addEventListener("click", () => selectLine(i));
-      const remove = el("button", { className: "line-remove", title: "Remove this line", ariaLabel: "Remove this line" }, "×");
+      const remove = el("button", { className: "line-remove", title: "Remove this line", ariaLabel: "Remove this line" }, icon("remove"));
       remove.addEventListener("click", () => removeLine(i));
       return bars.systems.length > 1 ? el("li", {}, item, remove) : el("li", {}, item);
     }),
@@ -2763,7 +2834,7 @@ function removeLine(line: number) {
 
 function removeStaff(line: number, staff: number) {
   if (bars.systems[line].staves.length < 2) removeLine(line);
-  else regroup(`Staff ${staff + 1} removed.`, () => (dropStaff(bars, line, staff), line));
+  else regroup(`${partNames(bars)[partsOf(bars.systems[line])[staff]]} removed from this line.`, () => (dropStaff(bars, line, staff), line));
 }
 
 /// Takes a bar out, and its line with its last one.
@@ -4070,7 +4141,7 @@ function showRun(p: number, measures: number[]) {
   const pages = [...new Set(all.flatMap((m) => (m.location ? [m.location.page + 1] : [])))];
   const { parts } = doc!.session;
   $("measure-where").textContent = [
-    parts.length > 1 ? parts[p].name : "",
+    parts.length > 1 ? partNames(bars)[p] : "",
     pages.length ? `page${pages.length > 1 ? "s" : ""} ${pages.join(", ")}` : "",
   ].filter(Boolean).join(" · ");
   $("reasons").replaceChildren();
@@ -4551,7 +4622,14 @@ function showPlayers({ players, instruments }: Players) {
 /// `name`: as typed, or `null` to call it after its instrument.
 async function setPlayer({ doc: at, part }: PlayerView, instrument: string | null, name: string | null) {
   try {
-    showPlayers(await invoke<Players>("set_player", { doc: at, part, instrument, name }));
+    const now = await invoke<Players>("set_player", { doc: at, part, instrument, name });
+    showPlayers(now);
+    // The bars say who plays, too.
+    if (project.parts[at]?.current) {
+      bars.players = now.players
+        .filter((p) => p.doc === at)
+        .map((p) => ({ name: p.named ? p.name : null, instrument: p.instrument }));
+    }
     markChanged();
     $("export-result").textContent = "";
     await refreshParts();
@@ -4694,6 +4772,7 @@ window.addEventListener("resize", resized);
 startPanel(resized);
 startZoom();
 startShortcuts();
+placeIcons();
 $("bar-join-prev").addEventListener("click", () => {
   if (currentBar && currentBar[1] > 0) joinBars([currentBar[0], currentBar[1] - 1]);
 });

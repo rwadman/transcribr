@@ -60,10 +60,11 @@ Who plays can change through a piece: a soloist alone, then a choir
 without the soloist. Which part each staff belongs to is told by the names
 beside the staves (on scans too), else by clef, key and who played before
 (`crates/transcribr-omr/src/parts.rs`), and the parts not on a line rest
-there. "Staves on this line", among a bar's fields when checking the bars,
-changes it for that line and those after it with the same parts. If no
-names are printed, a soloist can't be told from the choir's first part:
-choose "A part of its own" there.
+there. The list of a line's staves, under "Line" when checking the bars, says
+who plays each, by name; the arrows there give a staff to another part, on that
+line and those after it with the same parts, and the pencil renames the part.
+If no names are printed, a soloist can't be told from the choir's first part:
+choose "A new part" there.
 
 Staves that can be seen on the page but are on no line are pointed out in
 the Bars step, with a dashed orange outline: a whole system as one, or the
@@ -162,10 +163,10 @@ rests; if none are found it stays a single bar, to split by hand.
 A line is a whole system: every staff played at the same time, with a
 bracket beside them if there are several. The selected bar's line is
 outlined, and the staff clicked on it shaded (↑ and ↓ go to the others), each
-staff with the key it is in. Any line can be removed. "Staves on this line"
-removes one staff, adds one that was missed, and separates the staves from
-one down into a line of their own; "Group with line above" or "below" makes
-two lines one, with the bars of one of them. Backspace removes what is
+staff with its part's name and the key it is in. Any line can be removed. The buttons
+under "Line" in the panel remove a staff, add one that was missed, separate the
+staves from one down into a line of their own, and group the line with the one
+above or below: two lines become one, with the bars of one of them. Backspace removes what is
 selected and stands out: the bar clicked on, with its notes; a staff, by its
 name on the page or ↑ and ↓; or the whole line, by the strip to the left of
 it. On a page that
@@ -207,7 +208,7 @@ window with unsaved work in turn, and Cancel in one stops it.
 ## Exporting
 
 Who plays each part is found in the names beside the staves, the heading or the
-file's name. The Export screen lists every part of the score with its name and
+file's name. A part can be renamed while checking the bars, too. The Export screen lists every part of the score with its name and
 instrument, to change either. A name that was printed or given stays when the
 instrument changes, unless it's another instrument's.
 
