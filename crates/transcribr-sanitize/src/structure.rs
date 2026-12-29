@@ -27,6 +27,19 @@ pub struct Structure {
     /// music: each one's page and its index there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed: Vec<(usize, usize)>,
+    /// Who plays each part, by its number in [`SystemBars::parts`]: it
+    /// follows the parts as staves are given to others. Empty in work saved
+    /// before it was kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub players: Vec<Player>,
+}
+
+/// What a part is called and played on, as in the session
+/// ([`crate::SessionPart`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Player {
+    pub name: Option<String>,
+    pub instrument: Option<String>,
 }
 
 /// One line of music.
@@ -313,6 +326,7 @@ impl Structure {
         Structure {
             systems,
             removed: Vec::new(),
+            players: Vec::new(),
         }
     }
 

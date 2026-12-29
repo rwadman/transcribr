@@ -111,7 +111,7 @@ pub struct Opened {
 impl Doc {
     pub fn new(inputs: Vec<PathBuf>, recognized: &[RecognizedPage]) -> Doc {
         let raw: Vec<RawPage> = recognized.iter().map(|p| p.layout.to_raw_page()).collect();
-        let structure = Structure::of(&raw);
+        let mut structure = Structure::of(&raw);
         let mut session = transcribr_pipeline::session(recognized);
         if session.parts.len() == 1 {
             session.instrument = transcribr_pipeline::guess_instrument(&session, &inputs)
@@ -120,6 +120,7 @@ impl Doc {
         let pages = recognized.iter().map(|p| png(&p.display).into()).collect();
         let originals = recognized.iter().map(original_of).collect();
         let sizes = recognized.iter().map(size_of).collect();
+        structure.players = session.players();
         Doc {
             id: next_id(),
             inputs,
@@ -236,11 +237,21 @@ impl Doc {
     pub fn set_structure(&mut self, structure: Structure) {
         let mut session = self.session_of(&structure);
         session.link_lookalikes();
-        session.keep_players(&self.session, 0..);
+        if structure.players.is_empty() {
+            session.keep_players(&self.session, 0..);
+        } else {
+            session.set_players(&structure.players);
+        }
         self.session = session;
         self.structure = structure;
+        self.note_players();
         self.bars_checked = true;
         self.stale = false;
+    }
+
+    /// The bars say who plays, too, as the session does.
+    fn note_players(&mut self) {
+        self.structure.players = self.session.players();
     }
 
     /// Takes the bars as they are while still being checked: they are
@@ -258,7 +269,7 @@ impl Doc {
 
     /// Bars changed but not finished with still count when the score is
     /// written.
-    fn refresh(&mut self) {
+    pub fn refresh(&mut self) {
         if self.stale {
             let checked = self.bars_checked;
             self.set_structure(self.structure.clone());
@@ -370,6 +381,9 @@ impl Doc {
         self.structure
             .removed
             .extend(removed.map(|(page, system)| (page + first, system)));
+        // Those only it has.
+        let more = added.players.into_iter().skip(self.structure.players.len());
+        self.structure.players.extend(more);
         self.refresh_from_bars();
     }
 
@@ -408,7 +422,13 @@ impl Doc {
         for (p, _) in &mut removed {
             *p -= page;
         }
-        let mut structure = Structure { systems, removed };
+        let mut structure = Structure {
+            systems,
+            removed,
+            players: Vec::new(),
+        };
+        // Some may be gone from here: see below.
+        self.structure.players.clear();
         // Its first bar states the time, key and clef: as read for it on
         // its own where it didn't change before, else as they were.
         let (mut time, mut keys, mut clefs) = (None, Vec::new(), Vec::new());
@@ -498,12 +518,14 @@ impl Doc {
             rest.session.instrument = printed;
             rest.session.parts[0].label = None;
         }
+        rest.note_players();
         self.first_page = self.first_page.or(Some(0));
         self.stale = true;
         self.refresh();
         if before.parts.len() > 1 {
             self.session.keep_players(&before, own);
         }
+        self.note_players();
         Ok(rest)
     }
 
@@ -582,6 +604,7 @@ impl Doc {
             let guess = transcribr_pipeline::guess_instrument(&self.session, &self.inputs);
             if let Some(instrument) = guess {
                 self.session.instrument = Some(instrument.name.to_string());
+                self.note_players();
             }
         }
         Ok(())
@@ -690,6 +713,7 @@ impl Doc {
         let instrument = known(name)?;
         self.session.instrument = instrument.map(|i| i.name.to_string());
         self.instrument_picked = true;
+        self.note_players();
         Ok(instrument.map(|i| i.name))
     }
 
@@ -702,6 +726,7 @@ impl Doc {
         label: Option<&str>,
     ) -> Result<(), String> {
         let instrument = known(instrument)?.map(|i| i.name);
+        self.refresh();
         if part >= self.session.parts.len() {
             return Err("no such part".into());
         }
@@ -719,6 +744,7 @@ impl Doc {
         let own = transcribr_pipeline::part_name(&self.session, part);
         let label = label.filter(|l| own.as_deref() != Some(l));
         self.session.parts[part].label = label.map(str::to_string);
+        self.note_players();
         Ok(())
     }
 
@@ -859,7 +885,7 @@ pub(crate) fn png(image: &image::GrayImage) -> Vec<u8> {
 pub(crate) mod tests {
     use super::*;
     use transcribr_ir::Heading;
-    use transcribr_sanitize::{RawClef, RawMeasure, RawStaff, RawSystem};
+    use transcribr_sanitize::{Player, RawClef, RawMeasure, RawStaff, RawSystem};
 
     pub(crate) fn blank_page() -> RecognizedPage {
         let image = image::GrayImage::from_pixel(200, 100, image::Luma([255]));
@@ -1417,6 +1443,46 @@ pub(crate) mod tests {
         let bar = &second.structure.systems[0].bars[0];
         assert_eq!(bar.keys, [Some(2), Some(3)]);
         assert_eq!(bar.clefs, [Some(treble), Some(bass)]);
+    }
+
+    #[test]
+    fn names_follow_the_parts_as_the_bars_say() {
+        let player = |name: &str| Player {
+            name: Some(name.into()),
+            instrument: None,
+        };
+        let names = |doc: &Doc| -> Vec<Option<String>> {
+            let parts = doc.session.parts.iter();
+            parts.map(|p| p.label.clone()).collect()
+        };
+        let mut doc = sheet();
+        let mut structure = doc.structure.clone();
+        structure.players = vec![player("Lead")];
+        doc.set_structure(structure.clone());
+        assert_eq!(names(&doc), [Some("Lead".to_string())]);
+
+        // Another part is put above it, on the first line.
+        let line = &mut structure.systems[0];
+        line.staves.insert(0, (1, 5));
+        line.sources = vec![None, Some((line.system, 0))];
+        line.parts = vec![0, 1];
+        for line in &mut structure.systems[1..] {
+            line.parts = vec![1];
+        }
+        for bar in structure.systems.iter_mut().flat_map(|l| &mut l.bars) {
+            bar.keys.insert(0, bar.keys[0]);
+            if !bar.clefs.is_empty() {
+                bar.clefs.insert(0, bar.clefs[0]);
+            }
+        }
+        structure.players = vec![Player::default(), player("Lead")];
+        doc.set_structure(structure);
+        assert_eq!(names(&doc), [None, Some("Lead".to_string())]);
+
+        // Named afterwards, the bars say so too.
+        doc.set_player(0, Some("Flute"), Some("Solo")).unwrap();
+        assert_eq!(doc.structure.players, doc.session.players());
+        assert_eq!(doc.structure.players[0].name.as_deref(), Some("Solo"));
     }
 
     #[test]

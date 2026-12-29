@@ -948,7 +948,8 @@ struct Players {
     instruments: Vec<&'static str>,
 }
 
-fn players_of(project: &Project) -> Players {
+fn players_of(project: &mut Project) -> Players {
+    project.refresh();
     Players {
         players: project.players(),
         instruments: transcribr_pipeline::instrument::names().collect(),

@@ -127,54 +127,59 @@
             <div class="measure-head">
               <h2 id="bar-title"></h2>
               <span class="measure-where" id="bar-where"></span>
-              <div class="signature-tiles" id="bar-signatures"></div>
             </div>
             <ul class="reasons" id="bar-reasons"></ul>
             <button id="bar-ok" hidden>This bar is right <kbd>↵</kbd></button>
             <ul class="differences" id="bar-differences"></ul>
             <div class="crop-wrap"><canvas id="bar-crop"></canvas></div>
-            <div class="bar-actions">
-              <button id="bar-split" data-tip="Add a barline in this bar" data-tip-key="split">Add a barline <kbd data-key="split">B</kbd></button>
-              <button id="bar-join-prev" title="Remove the barline before this bar">Join with previous</button>
-              <button id="bar-join-next" data-tip="Remove the barline after this bar" data-tip-key="join">Join with next <kbd data-key="join">J</kbd></button>
-              <button id="bar-remove" title="Remove this bar and its notes: it isn't music, or is there twice">Remove this bar</button>
-              <button id="remove-line" title="Remove this line: it isn't music, or is there twice">Remove this line</button>
-            </div>
-            <p class="split-hint" id="bar-split-hint" hidden>Click in the bar where the barline goes. <kbd>Esc</kbd> cancels.</p>
-            <div class="bar-fields">
+            <section class="group" id="line-group">
+              <div class="group-head">
+                <h3>Line</h3>
+                <div class="icon-tools">
+                  <button id="add-staff" data-icon="add-staff" aria-label="Add a missed staff" title="Add a staff of this line that wasn't found"></button>
+                  <button id="group-above" data-icon="group-above" aria-label="Group with line above" title="Group with the line above: they are played together"></button>
+                  <button id="group-below" data-icon="group-below" aria-label="Group with line below" title="Group with the line below: they are played together"></button>
+                  <button id="remove-line"></button>
+                </div>
+              </div>
+              <ol class="line-parts" id="line-parts"></ol>
+              <p class="field-hint" id="line-parts-hint"></p>
+            </section>
+            <section class="group" id="bar-group">
+              <div class="group-head">
+                <h3>Bar</h3>
+                <div class="icon-tools">
+                  <button id="bar-split" data-icon="add-barline" aria-label="Add a barline" data-tip="Add a barline in this bar" data-tip-key="split"></button>
+                  <button id="bar-join-prev" data-icon="join-previous" aria-label="Join with previous" title="Join with the previous bar: remove the barline before this one"></button>
+                  <button id="bar-join-next" data-icon="join-next" aria-label="Join with next" data-tip="Join with the next bar: remove the barline after this one" data-tip-key="join"></button>
+                  <button id="bar-remove"></button>
+                </div>
+              </div>
+              <p class="split-hint" id="bar-split-hint" hidden>Click in the bar where the barline goes. <kbd>Esc</kbd> cancels.</p>
+              <div class="bar-signs">
+                <div class="signature-tiles" id="bar-signatures"></div>
+                <span class="signs-of" id="signs-of"></span>
+              </div>
+              <label class="check">
+                <input type="checkbox" id="bar-rest" /> Multi-bar rest of
+                <input type="number" id="bar-rest-count" min="2" max="999" /> bars
+              </label>
+            </section>
+            <section class="group" id="barline-group">
+              <h3>Barlines</h3>
               <div class="field">
-                <span class="field-label">Rest</span>
-                <label class="check">
-                  <input type="checkbox" id="bar-rest" /> Multi-bar rest of
-                  <input type="number" id="bar-rest-count" min="2" max="999" /> bars
-                </label>
+                <span class="field-label">Before</span>
+                <div class="segmented barlines" id="barline-before"></div>
               </div>
               <div class="field">
-                <span class="field-label">Barline after</span>
-                <div class="segmented" id="barline-after"></div>
+                <span class="field-label">After</span>
+                <div class="segmented barlines" id="barline-after"></div>
               </div>
-              <details class="more-fields" id="more-fields">
-                <summary><b>Endings and staves</b> <span id="more-summary"></span></summary>
-                <div class="field">
-                  <span class="field-label">Barline before</span>
-                  <div class="segmented" id="barline-before"></div>
-                </div>
-                <div class="field">
-                  <span class="field-label" title="Prima volta, seconda volta: the numbered brackets over a repeat's endings">Ending (volta)</span>
-                  <div class="segmented" id="ending"></div>
-                </div>
-                <div class="field" id="line-parts-field">
-                  <span class="field-label">Staves on this line</span>
-                  <div class="line-parts" id="line-parts"></div>
-                  <div class="line-tools">
-                    <button id="add-staff" title="Add a staff of this line that wasn't found">+ Missed staff</button>
-                    <button id="group-above" title="The line above is played together with this one">Group with line above</button>
-                    <button id="group-below" title="The line below is played together with this one">Group with line below</button>
-                  </div>
-                  <span class="field-hint" id="line-parts-hint"></span>
-                </div>
-              </details>
-            </div>
+            </section>
+            <section class="group" id="ending-group">
+              <h3 title="Prima volta, seconda volta: the numbered brackets over a repeat's endings">Ending (volta)</h3>
+              <div class="segmented" id="ending"></div>
+            </section>
           </div>
           <div class="panel-measure" id="panel-measure" hidden>
             <div class="measure-head">

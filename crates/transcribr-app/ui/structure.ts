@@ -143,6 +143,38 @@ export interface Structure {
   systems: SystemBars[];
   /// The systems recognized that were taken out: page and index there.
   removed?: [number, number][];
+  /// Who plays each part. Missing, or shorter than there are parts: nothing
+  /// is known of the others.
+  players?: Player[];
+}
+
+/// What a part is called, as printed or given, and played on.
+export interface Player {
+  name: string | null;
+  instrument: string | null;
+}
+
+/// What to call each part: its name, or its instrument. Those called the
+/// same are numbered, and one nothing is known of has its number only.
+export function partNames(s: Structure): string[] {
+  const own = Array.from({ length: partCount(s) }, (_, p) => s.players?.[p]?.name || s.players?.[p]?.instrument || null);
+  return own.map((name, p) => {
+    if (!name) return `Part ${p + 1}`;
+    const alike = (n: string | null) => n === name;
+    return own.filter(alike).length > 1 ? `${name} ${own.slice(0, p + 1).filter(alike).length}` : name;
+  });
+}
+
+/// Calls part `part` `name`, or if that is empty after its instrument.
+/// Returns whether that is another name.
+export function renamePart(s: Structure, part: number, name: string): boolean {
+  const players = Array.from({ length: partCount(s) }, (_, p): Player => s.players?.[p] ?? { name: null, instrument: null });
+  const { name: was, instrument } = players[part];
+  const now = name.trim() && name.trim() !== instrument ? name.trim() : null;
+  if (now === was) return false;
+  players[part] = { name: now, instrument };
+  s.players = players;
+  return true;
 }
 
 /// The part of each staff of a line.
@@ -190,6 +222,7 @@ function signsOf(s: Structure): Map<SystemBars, Signs[]> {
 function restate(s: Structure, signs: Map<SystemBars, Signs[]>, times: boolean) {
   const used = [...new Set(s.systems.flatMap(partsOf))].sort((a, b) => a - b);
   for (const l of s.systems) l.parts = partsOf(l).map((p) => used.indexOf(p));
+  if (s.players) s.players = used.map((p) => s.players![p] ?? { name: null, instrument: null });
 
   // The piece's first bar states what every part starts in.
   const hasClefs = s.systems.some((l) => l.bars.some((b) => b.clefs?.length));

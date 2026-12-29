@@ -459,7 +459,7 @@ const $$ = (sel) => [...document.querySelectorAll(sel)];
 const text = (sel) => ($(sel)?.textContent || '').replace(/\\s+/g, ' ').trim();
 const failures = [];
 const check = (ok, what) => { if (!ok) failures.push(what); };
-const button = (sel, label) => $$(sel + ' button').find((b) => b.textContent.trim().startsWith(label));
+const button = (sel, label) => $$(sel + ' button').find((b) => b.textContent.trim().startsWith(label) || b.ariaLabel?.startsWith(label));
 const key = (k, more = {}) => document.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...more }));
 const mouse = (target, type, x, y) =>
   target.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 }));
@@ -503,6 +503,17 @@ const mouse = (target, type, x, y) =>
       check(setPart(structuredClone(s), 0, 0, 'new') && !setPart(s, 2, 0, 2), 'parts: two staves of a line are never the same part');
       check(setPart(s, 2, 0, 0) && parts() === '0 0 01 01' && signs(2) === upper && signs(1) === '[[3,"treble"]]',
         'parts: and back, leaving no part without a staff: ' + parts());
+
+      // Names follow the parts, though their numbers change.
+      const { partNames, renamePart } = await import('/structure.js');
+      const n = structuredClone(s);
+      n.players = [{ name: null, instrument: 'Violin' }, { name: 'Alto', instrument: 'Flute' }];
+      const called = () => partNames(n).join();
+      check(called() === 'Violin,Alto', 'names: given or the instrument: ' + called());
+      setPart(n, 2, 0, 'new');
+      check(called() === 'Violin,Part 2,Alto', 'names: a new part between them has none: ' + called());
+      check(renamePart(n, 1, ' Violin ') && called() === 'Violin 1,Violin 2,Alto', 'names: two alike are numbered: ' + called());
+      check(renamePart(n, 2, 'Flute') && n.players[2].name === null && called() === 'Violin 1,Violin 2,Flute', 'names: that of its instrument goes on following it');
 
       // Lines put together, taken apart and taken out.
       const { group, splitLine, dropStaff, dropLine, canGroup } = await import('/structure.js');
@@ -602,7 +613,7 @@ const mouse = (target, type, x, y) =>
       await wait(100);
       check(text('#status').includes('8 bars on 2 lines') && $$('#line-parts .staff-row').length === 2 && left() === '1 line',
         'missed: the staff is on its line: ' + text('#status'));
-      button('#line-parts', '×') && $$('#line-parts .staff-remove')[1].click();
+      $$('#line-parts .remove')[1].click();
       await wait(50);
       check(left() === '1 line and 1 staff', 'missed: it is back without it: ' + text('#status'));
       button('.missed[data-id="page/100,570"]', 'Not music').click();
@@ -637,7 +648,7 @@ const mouse = (target, type, x, y) =>
     $('.bar-box[data-key="0/1"]').click();
     await wait(100);
     check(text('#bar-title') === 'Bar 2', 'bars: bar 2 selected, title ' + text('#bar-title'));
-    check($$('#line-parts .staff-row').length === 1 && !$('#line-parts select') && !$('.staff-remove'), 'parts: nothing to choose with one part');
+    check($('#line-parts').hidden, 'parts: nothing to choose with one part');
     check($$('#barline-after button').length === 6, 'bars: six barline choices');
     check($('#bar-crop').width > 0, 'bars: the crop is drawn');
     button('#barline-after', 'End + start').click();
@@ -2054,14 +2065,34 @@ const mouse = (target, type, x, y) =>
     $('#group-below').click();
     await wait(50);
     check(text('#status').startsWith('4 bars on 1 line') && $$('.bracket').length === 1, 'group: one line of two staves: ' + text('#status'));
-    check(staffMarks() === 'Staff 1♮*,Staff 2♮', 'group: both staves are marked: ' + staffMarks());
+    check(staffMarks() === 'Part 1♮*,Part 2♮', 'group: both staves are marked: ' + staffMarks());
     const lower = $$('.staff-mark')[1].getBoundingClientRect();
     mouse($('.bar-box[data-key="0/2"]'), 'click', lower.x + lower.width * 0.6, lower.y + lower.height / 2);
     await wait(50);
-    check(staffMarks() === 'Staff 1♮,Staff 2♮*' && text('#bar-where').endsWith('staff 2 of 2'), 'group: a click picks the staff: ' + staffMarks() + text('#bar-where'));
-    pickSign('#bar-signatures .own .key', '-2');
+    check(staffMarks() === 'Part 1♮,Part 2♮*' && text('#bar-where').endsWith('Part 2'), 'group: a click picks the staff: ' + staffMarks() + text('#bar-where'));
+    pickSign('#bar-signatures .key', '-2');
     await wait(50);
-    check(staffMarks() === 'Staff 1♮,Staff 22♭*', 'group: each in its own key: ' + staffMarks());
+    check(staffMarks() === 'Part 1♮,Part 22♭*', 'group: each in its own key: ' + staffMarks());
+    check($$('#bar-signatures .signature').length === 3 && text('#signs-of').includes('Part 2'), 'group: only its own clef and key are in the panel: ' + text('#signs-of'));
+    // The parts are called by their names, once they have some.
+    const rename = async (name, end = 'Enter') => {
+      $$('#line-parts .rename')[1].click();
+      const field = $('#line-parts input');
+      field.value = name;
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: end, bubbles: true }));
+      await wait(50);
+    };
+    const listed = () => $$('#line-parts .staff-pick').map((b) => b.textContent).join();
+    await rename('Flute');
+    check(listed() === 'Part 1,Flute' && staffMarks() === 'Part 1♮,Flute2♭*' && text('#bar-where').endsWith('Flute'), 'names: given in the list, and on the page: ' + listed() + staffMarks());
+    check($('#bar-signatures .key').ariaLabel.startsWith('Key, Flute:'), 'names: of whose key it is: ' + $('#bar-signatures .key').ariaLabel);
+    check(window.__kept.structure.players[1].name === 'Flute', 'names: kept with the bars');
+    await rename('Oboe', 'Escape');
+    check(listed() === 'Part 1,Flute', 'names: Escape leaves it: ' + listed());
+    await rename('');
+    check(listed() === 'Part 1,Part 2', 'names: none again: ' + listed());
+    check($$('#panel-bar button').every((b) => b.textContent.trim() || b.ariaLabel || b.title), 'icons: every button says what it does');
+    check($$('#panel-bar .group h3').map((h) => h.textContent).join() === 'Line,Bar,Barlines,Ending (volta)', 'panel: from the line to the bar ends');
     // Its barlines move alone, by the handles on it.
     check($$('.staff-barline').length === 5, 'own barlines: a handle on each: ' + $$('.staff-barline').length);
     const grip = $('.staff-barline').getBoundingClientRect();
@@ -2074,15 +2105,15 @@ const mouse = (target, type, x, y) =>
     await wait(50);
     check($$('.own-barline').length === apart + 1 && boxes() === were, 'own barlines: dragged on one staff, the line stays');
     key('ArrowUp');
-    check(staffMarks().startsWith('Staff 1♮*'), 'group: the arrows go between staves: ' + staffMarks());
+    check(staffMarks().startsWith('Part 1♮*'), 'group: the arrows go between staves: ' + staffMarks());
     button('#line-parts', 'Separate here').click();
     await wait(50);
     check(text('#status').startsWith('8 bars on 2 lines') && !$('.bracket'), 'group: separated: ' + text('#status'));
     $('#toast .undo').click();
     await wait(50);
-    $$('.staff-remove')[1].click();
+    $$('#line-parts .remove')[1].click();
     await wait(50);
-    check(text('#status').startsWith('4 bars on 1 line') && $$('#line-parts .staff-row').length === 1, 'group: a staff removed: ' + text('#status'));
+    check(text('#status').startsWith('4 bars on 1 line') && $('#line-parts').hidden, 'group: a staff removed: ' + text('#status'));
 
     // The staff it lost, drawn in again on that line.
     $('#add-staff').click();
@@ -2097,7 +2128,7 @@ const mouse = (target, type, x, y) =>
     mouse(document, 'mouseup', ...there);
     await wait(100);
     window.__findBars = false;
-    check(text('#status').startsWith('4 bars on 1 line') && staffMarks().includes('Staff 2') && staffMarks().endsWith('*') && !$('.ghost'),
+    check(text('#status').startsWith('4 bars on 1 line') && staffMarks().includes('Part 2') && staffMarks().endsWith('*') && !$('.ghost'),
       'staff: it is on that line: ' + text('#status') + staffMarks());
     // Backspace takes out what is selected: a bar, a staff or the line.
     const what = () => $('#pages').dataset.selected;

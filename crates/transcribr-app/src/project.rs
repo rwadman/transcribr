@@ -424,6 +424,13 @@ impl Project {
             .collect()
     }
 
+    /// Bars changed but not finished with count.
+    pub fn refresh(&mut self) {
+        for doc in self.docs.iter_mut().filter(|d| d.stale) {
+            Arc::make_mut(doc).refresh();
+        }
+    }
+
     /// Every part of the score, from the top.
     pub fn players(&self) -> Vec<PlayerView> {
         let (titles, common) = self.titles();
@@ -551,6 +558,7 @@ mod tests {
     /// Bars for a blank page: one line of `count`, in `key`.
     fn bars(count: u32, key: i8) -> Structure {
         Structure {
+            players: Vec::new(),
             removed: Vec::new(),
             systems: vec![SystemBars {
                 page: 0,
