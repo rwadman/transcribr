@@ -267,6 +267,19 @@
             <ul id="players"></ul>
             <p class="field-hint" id="players-hint"></p>
           </div>
+          <div class="making" id="making" hidden>
+            <h2>Files</h2>
+            <div class="making-files" role="radiogroup" aria-label="Files">
+              <label><input type="radio" name="files" value="one" /> One score</label>
+              <label><input type="radio" name="files" value="disagreeing" /> Parts that don't agree in files of their own</label>
+              <label><input type="radio" name="files" value="each" /> A file for each part</label>
+            </div>
+            <ul id="plan-files" hidden></ul>
+            <h2>Where the parts don't agree</h2>
+            <label title="A part with a repeat where others have the music written out gets it written out too"><input type="checkbox" id="write-out-repeats" /> Write out repeats that others have written out</label>
+            <label title="The notes stay as they are, with the accidentals they need"><input type="checkbox" id="same-keys" /> Use the key signature most parts have, and keep the notes</label>
+            <ul id="plan-notes"></ul>
+          </div>
           <div class="export-actions">
             <button id="save" class="primary">Save score…</button>
             <button id="musescore">Open in MuseScore</button>

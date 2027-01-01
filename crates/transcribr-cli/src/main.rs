@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use thiserror::Error;
 use transcribr_ir::{skeleton, Key, Time};
+use transcribr_musicxml::{Assembly, Files};
 
 /// Read PDFs and images of sheet music and produce a score that MuseScore
 /// opens.
@@ -64,6 +65,22 @@ struct Cli {
     #[arg(long, requires = "output", conflicts_with_all = ["empty", "debug_dir", "instrument", "session", "review", "from_session", "choices"])]
     merge: bool,
 
+    /// With `--merge`: write out a part's repeats where others have them
+    /// written out.
+    #[arg(long, requires = "merge")]
+    write_out_repeats: bool,
+
+    /// With `--merge`: give all parts the same key signatures, as they
+    /// sound. The notes stay the same.
+    #[arg(long, requires = "merge")]
+    same_keys: bool,
+
+    /// With `--merge`: write parts that aren't as long as the others, or in
+    /// another key, to scores of their own, or each part to one. They are
+    /// named after `--output` and the parts in them.
+    #[arg(long, requires = "merge", value_name = "WHICH")]
+    split: Option<Split>,
+
     /// Debugging: start from a saved session instead of input files.
     #[arg(long, value_name = "FILE", hide = true)]
     from_session: Option<PathBuf>,
@@ -72,6 +89,14 @@ struct Cli {
     /// `{"part": P, "measure": M, "reading": R}`, before writing.
     #[arg(long, value_name = "FILE", hide = true)]
     choices: Option<PathBuf>,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Split {
+    /// The parts that disagree with the others.
+    Disagreeing,
+    /// Each part.
+    Each,
 }
 
 #[derive(Error, Debug)]
@@ -143,7 +168,16 @@ fn run(cli: Cli) -> Result<(), CliError> {
         return Err(CliError::NoInput);
     }
     if let (true, Some(output)) = (cli.merge, &cli.output) {
-        return merge(&cli.inputs, output, cli.mxl);
+        let how = Assembly {
+            files: match cli.split {
+                None => Files::One,
+                Some(Split::Disagreeing) => Files::Agreeing,
+                Some(Split::Each) => Files::Each,
+            },
+            write_out_repeats: cli.write_out_repeats,
+            same_keys: cli.same_keys,
+        };
+        return merge(&cli.inputs, output, cli.mxl, how);
     }
     if cli.review {
         return review::open(&cli.inputs).map_err(CliError::Review);
@@ -194,7 +228,11 @@ fn run(cli: Cli) -> Result<(), CliError> {
         if let Some(instrument) = instrument {
             eprintln!("instrument: {}", instrument.name);
         }
-        write_score(&score, output, cli.mxl)?;
+        save_score(
+            transcribr_pipeline::write_session(&session, &score, false),
+            output,
+            cli.mxl,
+        )?;
         eprintln!(
             "wrote {} part(s), {} measure(s)",
             score.parts().len(),
@@ -205,21 +243,42 @@ fn run(cli: Cli) -> Result<(), CliError> {
     Ok(())
 }
 
-fn merge(inputs: &[PathBuf], output: &std::path::Path, mxl: bool) -> Result<(), CliError> {
-    transcribr_pipeline::merge::check_output(inputs, output).map_err(CliError::Merge)?;
-    let merged = transcribr_pipeline::merge::merge(inputs).map_err(CliError::Merge)?;
-    let left_out = transcribr_pipeline::merge::save(&merged.musicxml, output, mxl, None)
-        .map_err(CliError::Merge)?;
-    warn_left_out(&left_out);
-    for warning in &merged.warnings {
-        eprintln!("warning: {warning}");
+fn merge(
+    inputs: &[PathBuf],
+    output: &std::path::Path,
+    mxl: bool,
+    how: Assembly,
+) -> Result<(), CliError> {
+    use transcribr_pipeline::merge::{check_output, merge, outputs, save};
+    check_output(inputs, output).map_err(CliError::Merge)?;
+    let made = merge(inputs, how).map_err(CliError::Merge)?;
+    let names: Vec<Vec<String>> = made.scores.iter().map(|s| s.parts.clone()).collect();
+    let paths = outputs(output, &names, how.files == Files::Each);
+    for path in &paths {
+        check_output(inputs, path).map_err(CliError::Merge)?;
+        // The one given is asked for by name; these aren't.
+        if path != output && path.exists() {
+            let there = format!("{} is there already; move it first", path.display());
+            return Err(CliError::Merge(there));
+        }
     }
-    eprintln!(
-        "wrote {} part(s), {} measure(s): {}",
-        merged.parts.len(),
-        merged.measures,
-        merged.parts.join(", ")
-    );
+    for what in made.repeats.iter().chain(&made.keys) {
+        eprintln!("mended: {what}");
+    }
+    for (score, path) in made.scores.iter().zip(&paths) {
+        let left_out = save(&score.musicxml, path, mxl, None).map_err(CliError::Merge)?;
+        warn_left_out(&left_out);
+        for warning in &score.warnings {
+            eprintln!("warning: {warning}");
+        }
+        eprintln!(
+            "wrote {}: {} part(s), {} measure(s): {}",
+            path.display(),
+            score.parts.len(),
+            score.measures,
+            score.parts.join(", ")
+        );
+    }
     Ok(())
 }
 
@@ -240,7 +299,14 @@ fn write_score(
     output: &std::path::Path,
     mxl: bool,
 ) -> Result<(), CliError> {
-    let written = transcribr_pipeline::write(score, false);
+    save_score(transcribr_pipeline::write(score, false), output, mxl)
+}
+
+fn save_score(
+    written: transcribr_pipeline::Written,
+    output: &std::path::Path,
+    mxl: bool,
+) -> Result<(), CliError> {
     if written.fell_back_to_skeleton {
         eprintln!("warning: output failed verification and was replaced with a blank skeleton");
     }

@@ -70,6 +70,13 @@ struct Part {
 
 /// Merges `inputs` into one score, with the parts in the order given.
 pub fn merge(inputs: &[MergeInput]) -> Result<Merged, MergeError> {
+    let roots = read(inputs)?;
+    let names: Vec<&str> = inputs.iter().map(|i| i.name.as_str()).collect();
+    merge_read(&names, &roots, common_prefix(&names))
+}
+
+/// The documents of `inputs`, at least one.
+pub(crate) fn read(inputs: &[MergeInput]) -> Result<Vec<Element>, MergeError> {
     let mut roots = Vec::new();
     for input in inputs {
         let root = Element::parse(&input.musicxml).map_err(|reason| MergeError::Unreadable {
@@ -90,13 +97,20 @@ pub fn merge(inputs: &[MergeInput]) -> Result<Merged, MergeError> {
     if roots.is_empty() {
         return Err(MergeError::Nothing);
     }
+    Ok(roots)
+}
 
-    let names: Vec<&str> = inputs.iter().map(|i| i.name.as_str()).collect();
-    let common = common_prefix(&names);
+/// Merges the documents of files called `names`, which have the start up to
+/// `common` in common.
+pub(crate) fn merge_read(
+    names: &[&str],
+    roots: &[Element],
+    common: usize,
+) -> Result<Merged, MergeError> {
     let mut part_list = Element::new("part-list");
     let mut parts: Vec<Part> = Vec::new();
-    for (input, root) in inputs.iter().zip(&roots) {
-        let own_name = own_part(&input.name, common);
+    for (name, root) in names.iter().zip(roots) {
+        let own_name = own_part(name, common);
         let before = parts.len();
         for entry in root.find("part-list").iter().flat_map(|l| &l.children) {
             if entry.is("part-group") {
@@ -116,7 +130,7 @@ pub fn merge(inputs: &[MergeInput]) -> Result<Merged, MergeError> {
             }
         }
         if parts.len() == before {
-            return Err(MergeError::Empty(input.name.clone()));
+            return Err(MergeError::Empty(name.to_string()));
         }
     }
     number_same_names(&mut parts);
@@ -130,10 +144,11 @@ pub fn merge(inputs: &[MergeInput]) -> Result<Merged, MergeError> {
     same_barlines(&mut parts, &mut warnings);
     marks_on_top(&mut parts);
 
+    let title = &names[0][..common];
     let names: Vec<String> = parts.iter().map(|p| p.name.clone()).collect();
     let measures = parts[0].measures.len();
     let titled = roots.iter().find(|r| has_title(r)).unwrap_or(&roots[0]);
-    let mut score = head(titled, &inputs[0].name[..common], &parts);
+    let mut score = head(titled, title, &parts);
     let mut entries = parts.iter().map(|p| p.score_part.clone());
     for entry in part_list.children.iter_mut().filter(|e| e.is("score-part")) {
         *entry = entries.next().expect("one entry was made per part");
@@ -280,14 +295,14 @@ fn read_part(entry: &Element, part: &Element, file_part: &str, index: usize) -> 
 }
 
 /// Follows the time through a measure.
-struct Cursor {
-    whole: i64,
-    at: Rational,
+pub(crate) struct Cursor {
+    pub(crate) whole: i64,
+    pub(crate) at: Rational,
     furthest: Rational,
 }
 
 impl Cursor {
-    fn new(whole: i64) -> Cursor {
+    pub(crate) fn new(whole: i64) -> Cursor {
         Cursor {
             whole,
             at: Rational::ZERO,
@@ -295,7 +310,13 @@ impl Cursor {
         }
     }
 
-    fn pass(&mut self, e: &Element) {
+    /// Where a direction met here is.
+    pub(crate) fn at_offset(&self, direction: &Element) -> Rational {
+        let offset = direction.number_of("offset").unwrap_or(0);
+        (self.at + Rational::new(offset, self.whole)).max(Rational::ZERO)
+    }
+
+    pub(crate) fn pass(&mut self, e: &Element) {
         let duration = Rational::new(e.number_of("duration").unwrap_or(0), self.whole);
         match e.name.as_str() {
             "attributes" => {
@@ -389,7 +410,7 @@ fn bar_list(part: &Part, bars: impl IntoIterator<Item = usize>) -> String {
 }
 
 /// The most frequent of `values`; the earliest of them if several are.
-fn majority<T: PartialEq + Clone>(values: &[T]) -> Option<T> {
+pub(crate) fn majority<T: PartialEq + Clone>(values: &[T]) -> Option<T> {
     let count = |v: &T| values.iter().filter(|o| *o == v).count();
     let mut best: Option<(usize, &T)> = None;
     for value in values {
@@ -422,7 +443,7 @@ fn most_agreed<T: Ord>(marks: &[BTreeSet<T>]) -> Option<usize> {
 
 /// [`most_agreed`] among the parts that have any marks: not every part
 /// need show them, and recognition may miss them.
-fn most_agreed_shown<T: Ord + Clone>(marks: &[BTreeSet<T>]) -> Option<usize> {
+pub(crate) fn most_agreed_shown<T: Ord + Clone>(marks: &[BTreeSet<T>]) -> Option<usize> {
     let (shown, sets): (Vec<usize>, Vec<BTreeSet<T>>) = marks
         .iter()
         .cloned()
@@ -432,6 +453,34 @@ fn most_agreed_shown<T: Ord + Clone>(marks: &[BTreeSet<T>]) -> Option<usize> {
     Some(shown[most_agreed(&sets)?])
 }
 
+/// The key each bar sounds in, as steps around the circle of fifths; `None`
+/// for percussion and where there is none.
+/// In a score printed at `concert` pitch that is the one written.
+pub(crate) fn sounding_keys<'a>(
+    measures: impl Iterator<Item = &'a Element>,
+    concert: bool,
+) -> Vec<Option<i64>> {
+    let (mut fifths, mut shift, mut percussion) = (None, 0, false);
+    measures
+        .map(|m| {
+            for a in m.all("attributes") {
+                if let Some(key) = a.find("key") {
+                    fifths = key.number_of("fifths");
+                }
+                if let Some(t) = a.find("transpose").filter(|_| !concert) {
+                    shift = t.number_of("chromatic").unwrap_or(0) * 7;
+                }
+                if let Some(clef) = a.find("clef") {
+                    percussion = clef.text_of("sign") == Some("percussion");
+                }
+            }
+            fifths
+                .filter(|_| !percussion)
+                .map(|f| (f + shift).rem_euclid(12))
+        })
+        .collect()
+}
+
 /// Warns about a part whose key, as it sounds, isn't the others': most
 /// often a part whose transposing instrument wasn't set.
 fn compare_keys(parts: &[Part], warnings: &mut Vec<String>) {
@@ -439,28 +488,7 @@ fn compare_keys(parts: &[Part], warnings: &mut Vec<String>) {
     // fifths; `None` for percussion and parts without a key.
     let sounding: Vec<Vec<Option<i64>>> = parts
         .iter()
-        .map(|part| {
-            let (mut fifths, mut shift, mut percussion) = (None, 0, false);
-            part.measures
-                .iter()
-                .map(|m| {
-                    for a in m.all("attributes") {
-                        if let Some(key) = a.find("key") {
-                            fifths = key.number_of("fifths");
-                        }
-                        if let Some(t) = a.find("transpose") {
-                            shift = t.number_of("chromatic").unwrap_or(0) * 7;
-                        }
-                        if let Some(clef) = a.find("clef") {
-                            percussion = clef.text_of("sign") == Some("percussion");
-                        }
-                    }
-                    fifths
-                        .filter(|_| !percussion)
-                        .map(|f| (f + shift).rem_euclid(12))
-                })
-                .collect()
-        })
+        .map(|part| sounding_keys(part.measures.iter(), false))
         .collect();
     for (index, part) in parts.iter().enumerate() {
         let differs = (0..part.measures.len()).find(|&bar| {
@@ -482,9 +510,11 @@ fn compare_keys(parts: &[Part], warnings: &mut Vec<String>) {
 }
 
 /// Every mark of a kind in a part: its bar and what it says.
-fn marks_of(part: &Part, kind: Mark) -> BTreeSet<(usize, String)> {
-    part.measures
-        .iter()
+pub(crate) fn marks_of<'a>(
+    measures: impl Iterator<Item = &'a Element>,
+    kind: Mark,
+) -> BTreeSet<(usize, String)> {
+    measures
         .enumerate()
         .flat_map(|(bar, m)| m.children.iter().map(move |c| (bar, c)))
         .filter(|(_, c)| mark(c) == Some(kind))
@@ -496,7 +526,10 @@ fn marks_of(part: &Part, kind: Mark) -> BTreeSet<(usize, String)> {
 /// other parts have it. If it also has more or fewer bars than they do,
 /// the mark tells about where the bar is missing or too many.
 fn compare_rehearsal_marks(parts: &[Part], warnings: &mut Vec<String>) {
-    let marks: Vec<_> = parts.iter().map(|p| marks_of(p, Mark::Rehearsal)).collect();
+    let marks: Vec<_> = parts
+        .iter()
+        .map(|p| marks_of(p.measures.iter(), Mark::Rehearsal))
+        .collect();
     let Some(source) = most_agreed_shown(&marks) else {
         return;
     };
@@ -929,13 +962,13 @@ fn pad(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Side {
+pub(crate) enum Side {
     Left,
     Right,
 }
 
 /// Which side of the bar a barline is on; `None` for one inside it.
-fn side(barline: &Element) -> Option<Side> {
+pub(crate) fn side(barline: &Element) -> Option<Side> {
     match barline.get("location") {
         Some("left") => Some(Side::Left),
         Some("middle") => None,
@@ -1021,7 +1054,7 @@ fn same_barlines(parts: &mut [Part], warnings: &mut Vec<String>) {
 
 /// The marks that hold for the whole score.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Mark {
+pub(crate) enum Mark {
     Rehearsal,
     Tempo,
     /// Segno, coda, D.S., D.C., fine: they only make sense together.
@@ -1030,7 +1063,7 @@ enum Mark {
     Text,
 }
 
-fn mark(direction: &Element) -> Option<Mark> {
+pub(crate) fn mark(direction: &Element) -> Option<Mark> {
     if !direction.is("direction") {
         return None;
     }
@@ -1059,7 +1092,7 @@ fn mark(direction: &Element) -> Option<Mark> {
 }
 
 /// The text of a direction, for telling if two say the same.
-fn words(direction: &Element) -> String {
+pub(crate) fn words(direction: &Element) -> String {
     direction
         .all("direction-type")
         .flat_map(|t| &t.children)
@@ -1073,7 +1106,10 @@ fn words(direction: &Element) -> String {
 /// only: of each kind, those of the part most others agree with.
 fn marks_on_top(parts: &mut [Part]) {
     for kind in [Mark::Jump, Mark::Rehearsal, Mark::Tempo] {
-        let marks: Vec<_> = parts.iter().map(|p| marks_of(p, kind)).collect();
+        let marks: Vec<_> = parts
+            .iter()
+            .map(|p| marks_of(p.measures.iter(), kind))
+            .collect();
         let Some(source) = most_agreed_shown(&marks) else {
             continue;
         };
@@ -1084,9 +1120,7 @@ fn marks_on_top(parts: &mut [Part]) {
                 let mut cursor = Cursor::new(from.whole[bar]);
                 for child in &from.measures[bar].children {
                     if mark(child) == Some(kind) {
-                        let offset = child.number_of("offset").unwrap_or(0);
-                        let at = cursor.at + Rational::new(offset, cursor.whole);
-                        let at = at.max(Rational::ZERO).min(bar_end(from, bar));
+                        let at = cursor.at_offset(child).min(bar_end(from, bar));
                         found.push((at, child.clone()));
                     }
                     cursor.pass(child);
@@ -1124,15 +1158,21 @@ fn marks_on_top(parts: &mut [Part]) {
 
 /// How long a bar of a part is, as it now stands.
 fn bar_end(part: &Part, bar: usize) -> Rational {
-    let mut cursor = Cursor::new(part.whole[bar]);
-    for child in &part.measures[bar].children {
+    bar_end_of(&part.measures[bar], part.whole[bar]).0
+}
+
+/// How long a bar is, and what a whole note is at the end of it, if that is
+/// `whole` at the start.
+pub(crate) fn bar_end_of(measure: &Element, whole: i64) -> (Rational, i64) {
+    let mut cursor = Cursor::new(whole);
+    for child in &measure.children {
         cursor.pass(child);
     }
-    cursor.furthest
+    (cursor.furthest, cursor.whole)
 }
 
 /// Puts a direction from another part `at` a point in the measure.
-fn put_at(
+pub(crate) fn put_at(
     measure: &mut Element,
     mut direction: Element,
     at: Rational,
@@ -1166,11 +1206,19 @@ fn put_at(
     measure.children.insert(position, direction);
 }
 
-fn has_title(score: &Element) -> bool {
+pub(crate) fn has_title(score: &Element) -> bool {
     score.children.iter().any(|c| {
         c.is("movement-title") && !c.text.trim().is_empty()
             || c.text_of("work-title").is_some_and(|t| !t.is_empty())
     })
+}
+
+/// The title by what the files' names share, if that says anything.
+pub(crate) fn title_element(shared: &str) -> Option<Element> {
+    let title = shared.replace('_', " ");
+    let title = title.trim_matches(|c: char| !c.is_alphanumeric());
+    let work = || Element::new("work").child(Element::with_text("work-title", title));
+    (!title.is_empty()).then(work)
 }
 
 /// The score up to its part list: titles and names from the first file
@@ -1196,13 +1244,10 @@ fn head(first: &Element, title: &str, parts: &[Part]) -> Element {
             _ => {}
         }
     }
-    let title = title.replace('_', " ");
-    let title = title.trim_matches(|c: char| !c.is_alphanumeric());
-    if !has_title(&score) && !title.is_empty() {
+    if let Some(work) = title_element(title).filter(|_| !has_title(&score)) {
         score
             .children
             .retain(|c| !c.is("work") && !c.is("movement-title"));
-        let work = Element::new("work").child(Element::with_text("work-title", title));
         score.children.insert(0, work);
     }
 

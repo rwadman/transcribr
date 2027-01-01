@@ -135,7 +135,11 @@ struct Note {
     lines: String,
 }
 
+/// A staff, and the instrument it is of.
 struct Part {
+    /// How many staves the instrument has, said of its first; 0 for the
+    /// others.
+    staves: usize,
     name: String,
     short_name: String,
     /// What it is played on, whatever it is called.
@@ -186,7 +190,17 @@ pub fn write(musicxml: &str) -> Result<Mscx, String> {
         else {
             continue;
         };
-        parts.push(read_part(entry, part, &mut system, &mut left_out));
+        let attributes = part.all("measure").flat_map(|m| m.all("attributes"));
+        let staves = attributes.filter_map(|a| a.number_of("staves")).max();
+        let staves = staves.unwrap_or(1).max(1);
+        if changes_staves(part) {
+            left_out.insert("voices that change staves".to_string());
+        }
+        for staff in 1..=staves {
+            let mut own = read_part(entry, part, staff, &mut system, &mut left_out);
+            own.staves = if staff == 1 { staves as usize } else { 0 };
+            parts.push(own);
+        }
     }
     let bars = parts.iter().map(|p| p.bars.len()).max().unwrap_or(0);
     if bars == 0 {
@@ -223,8 +237,10 @@ pub fn write(musicxml: &str) -> Result<Mscx, String> {
         let value = partial_escape(value.as_deref().unwrap_or_default());
         let _ = writeln!(out, "<metaTag name=\"{name}\">{value}</metaTag>");
     }
-    for (index, part) in parts.iter().enumerate() {
-        write_instrument(&mut out, part, index + 1);
+    let instruments = parts.iter().enumerate().filter(|(_, p)| p.staves > 0);
+    for (id, (index, part)) in instruments.enumerate() {
+        let staves = &parts[index..index + part.staves];
+        write_instrument(&mut out, part, staves, id + 1);
     }
     let signs: Vec<_> = signs(musicxml)?;
     let repeats: Vec<(bool, bool)> = (0..bars)
@@ -341,10 +357,28 @@ fn fraction(n: Rational) -> String {
     format!("{}/{}", n.num(), n.den())
 }
 
-/// Reads a part of the document.
+/// Which staff of its part a note or mark is on, counting from 1.
+fn staff_of(e: &Element) -> i64 {
+    e.number_of("staff").unwrap_or(1)
+}
+
+/// Whether a voice goes from one staff to another within a bar, as a piano's
+/// can.
+fn changes_staves(part: &Element) -> bool {
+    part.all("measure").any(|m| {
+        let mut staves: BTreeMap<i64, i64> = BTreeMap::new();
+        m.all("note").any(|n| {
+            let voice = n.number_of("voice").unwrap_or(1);
+            *staves.entry(voice).or_insert(staff_of(n)) != staff_of(n)
+        })
+    })
+}
+
+/// Reads a staff of a part of the document, counting from 1.
 fn read_part(
     entry: &Element,
     part: &Element,
+    staff: i64,
     system: &mut System,
     left_out: &mut BTreeSet<String>,
 ) -> Part {
@@ -362,6 +396,7 @@ fn read_part(
         }
     }
     let mut read = Part {
+        staves: 1,
         name: own("part-name"),
         short_name: own("part-abbreviation"),
         instrument: entry
@@ -381,7 +416,8 @@ fn read_part(
         bars: Vec::new(),
     };
     let mut voices: BTreeSet<i64> = BTreeSet::new();
-    for note in part.all("measure").flat_map(|m| m.all("note")) {
+    let notes = part.all("measure").flat_map(|m| m.all("note"));
+    for note in notes.filter(|n| staff_of(n) == staff) {
         voices.insert(note.number_of("voice").unwrap_or(1));
     }
     // As they are numbered, if that is as MuseScore does.
@@ -414,7 +450,7 @@ fn read_part(
                     if let Some(divisions) = e.number_of("divisions") {
                         whole = divisions.max(1) * 4;
                     }
-                    read_attributes(e, at, index, &mut read, &mut bar, left_out);
+                    read_attributes(e, at, (index, staff), &mut read, &mut bar, left_out);
                 }
                 "print" => {
                     let new = |what| e.get(what) == Some("yes");
@@ -460,6 +496,7 @@ fn read_part(
                         left_out.insert("fermatas over barlines".to_string());
                     }
                 }
+                "direction" | "harmony" if staff_of(e) != staff => {}
                 "direction" => {
                     let offset = (at + moved).max(Rational::ZERO);
                     let place = Place {
@@ -522,6 +559,11 @@ fn read_part(
                 }),
                 "backup" => at = (at - length(whole)).max(Rational::ZERO),
                 "forward" => at = at + length(whole),
+                "note" if staff_of(e) != staff => {
+                    if e.find("grace").is_none() && e.find("chord").is_none() {
+                        at = at + length(whole);
+                    }
+                }
                 "note" => {
                     let voice = voice_of(e);
                     if e.find("grace").is_some() || e.find("cue").is_some() || voice > 3 {
@@ -594,15 +636,17 @@ fn plain(name: &str) -> String {
 fn read_attributes(
     e: &Element,
     at: Rational,
-    index: usize,
+    (index, staff): (usize, i64),
     part: &mut Part,
     bar: &mut Bar,
     left_out: &mut BTreeSet<String>,
 ) {
-    if e.number_of("staves").is_some_and(|n| n > 1) {
-        left_out.insert("parts of several staves".to_string());
-    }
-    if let Some(key) = e.find("key") {
+    let number_of = |e: &Element| e.get("number").and_then(|n| n.parse::<i64>().ok());
+    // One that doesn't say is for all staves.
+    let key = e
+        .all("key")
+        .find(|k| number_of(k).is_none_or(|n| n == staff));
+    if let Some(key) = key {
         match key.number_of("fifths") {
             Some(fifths) if !at.is_positive() => {
                 bar.key = (part.key != Some(fifths)).then_some(fifths);
@@ -630,7 +674,8 @@ fn read_attributes(
             }
         }
     }
-    for clef in e.all("clef") {
+    let own = |c: &&Element| number_of(c).unwrap_or(1) == staff;
+    for clef in e.all("clef").filter(own) {
         match clef_name(clef) {
             Some(name) => {
                 part.top_line = top_line(clef);
@@ -2042,7 +2087,8 @@ const PLAYED_HOW: &[(&str, u8, u8)] = &[
     ("marcatoTenuto", 120, 100),
 ];
 
-fn write_instrument(out: &mut String, part: &Part, id: usize) {
+/// Writes the instrument of `part`, which has `staves`.
+fn write_instrument(out: &mut String, part: &Part, staves: &[Part], id: usize) {
     let by_sound = |sound: &str| INSTRUMENTS.iter().find(|i| i.sound == sound);
     let by_name = |name: &str| by_sound(instrument::parse(name)?.sound);
     let played = part
@@ -2060,10 +2106,31 @@ fn write_instrument(out: &mut String, part: &Part, id: usize) {
         });
     let name = partial_escape(part.name.as_str());
     let short = partial_escape(part.short_name.as_str());
+    let _ = writeln!(out, "<Part id=\"{id}\">");
+    for index in 0..staves.len() {
+        let brace = if index == 0 && staves.len() > 1 {
+            format!(
+                "<bracket type=\"1\" span=\"{}\" col=\"1\" visible=\"1\"/>",
+                staves.len()
+            )
+        } else {
+            String::new()
+        };
+        // Barlines go on to the next staff.
+        let joined = if index + 1 < staves.len() {
+            "<barLineSpan>1</barLineSpan>"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
+            "<Staff><StaffType group=\"pitched\"><name>stdNormal</name></StaffType>\
+             {brace}{joined}</Staff>"
+        );
+    }
     let _ = write!(
         out,
-        "<Part id=\"{id}\">\n<Staff><StaffType group=\"pitched\"><name>stdNormal</name></StaffType></Staff>\n\
-         <trackName>{name}</trackName>\n<Instrument id=\"{}\">\n<longName>{name}</longName>\n",
+        "<trackName>{name}</trackName>\n<Instrument id=\"{}\">\n<longName>{name}</longName>\n",
         played.id
     );
     if !short.is_empty() {
@@ -2106,6 +2173,12 @@ fn write_instrument(out: &mut String, part: &Part, id: usize) {
         );
     } else if written != "G" {
         let _ = writeln!(out, "<clef>{written}</clef>");
+    }
+    for (index, staff) in staves.iter().enumerate().skip(1) {
+        let first = staff.bars.first().and_then(|b| b.clefs.first());
+        if let Some((_, clef)) = first.filter(|c| c.1 != "G") {
+            let _ = writeln!(out, "<clef staff=\"{}\">{clef}</clef>", index + 1);
+        }
     }
     let (frets, strings) = played.strings;
     if !strings.is_empty() {
@@ -2227,6 +2300,50 @@ mod tests {
             );
         }
         text(vec![part(PartBuilder::new(), bars)]);
+    }
+
+    #[test]
+    fn an_instrument_of_two_staves_is_one() {
+        let hand = |sign, line, step, octave| {
+            let bars = (0..2)
+                .map(|i| {
+                    let clef = Some(Clef::new(sign, line, 0).unwrap());
+                    bar(vec![note(step, octave, 1, 2), note(step, octave, 1, 2)]).with_attributes(
+                        MeasureAttributes {
+                            clef: clef.filter(|_| i == 0),
+                            ..MeasureAttributes::default()
+                        },
+                    )
+                })
+                .collect();
+            part(PartBuilder::new(), bars)
+        };
+        let score = Score::new(vec![
+            hand(ClefSign::G, 2, Step::C, 5),
+            hand(ClefSign::G, 2, Step::E, 5),
+            hand(ClefSign::F, 4, Step::C, 3),
+        ])
+        .unwrap();
+        let apart = transcribr_musicxml::write_musicxml(&score).unwrap();
+        let joined = transcribr_musicxml::join_staves(&apart, &[false, false, true]);
+        let written = write(&joined).unwrap();
+        assert_eq!(written.left_out, [""; 0]);
+        let root = Element::parse(&written.score).unwrap();
+        let score = root.find("Score").unwrap();
+        let staves = |p: &Element| p.all("Staff").count();
+        assert_eq!(score.all("Part").map(staves).collect::<Vec<_>>(), [1, 2]);
+        let pitches: Vec<Vec<&str>> = score
+            .all("Staff")
+            .map(|s| {
+                s.all("Measure")
+                    .flat_map(|m| m.all("voice"))
+                    .flat_map(|v| v.all("Chord"))
+                    .filter_map(|c| c.find("Note")?.text_of("pitch"))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(pitches, [["72"; 4], ["76"; 4], ["48"; 4]]);
+        assert!(written.score.contains("<clef staff=\"2\">F</clef>"));
     }
 
     #[test]

@@ -214,6 +214,17 @@ signatures, rehearsal and tempo marks) is taken from what most parts have, so
 one misread part doesn't spoil the rest. The result always opens; where the
 parts disagree, a warning names the part and the bar.
 
+Some disagreements can be mended first (`crates/transcribr-musicxml/src/mend.rs`),
+without changing what is played. `--write-out-repeats` writes out a repeat in a
+part where others have the music written out, if the parts are then as long as
+each other. `--same-keys` gives a part the key signature most have, as it
+sounds, and works its accidentals out anew. A part in another key from start to
+end whose instrument isn't known, or that looks written at concert pitch, is
+left alone: its transposition is more likely wrong. So is a score whose staves
+agree as printed but not as they would sound: it is at concert pitch. `--split disagreeing` puts
+parts that still don't agree in files of their own, and `--split each` every
+part.
+
 The app does the same from the sheets themselves: several PDFs opened together
 (or added later) are the parts of one score, each checked on its own; images
 opened together are the pages of one part. While a part's bars are checked, they

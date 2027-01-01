@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use doc::{Doc, DraftBar, Drafted, EditedBar, Opened};
-use project::{PlayerView, Project, ProjectView};
+use project::{Making, Output, PlayerView, Project, ProjectView};
 use recovery::{Found, Store};
 use serde::Serialize;
 use settings::{Appearance, SaveAs, Settings};
@@ -35,7 +35,7 @@ use transcribr_pipeline::compare::Disagreement;
 use transcribr_pipeline::mscz::{self, Template};
 use transcribr_pipeline::musescore;
 use transcribr_pipeline::Adjust;
-use transcribr_sanitize::{BarMarkings, ChoiceError, Marking, ReadingError, Structure};
+use transcribr_sanitize::{BarMarkings, ChoiceError, Marking, Player, ReadingError, Structure};
 use work::Place;
 
 /// File types the app opens.
@@ -941,54 +941,126 @@ fn set_instrument(
     })
 }
 
-/// Every part of the score, and the instruments to choose from.
+/// What a part can be played on, and how it can sound.
 #[derive(Serialize)]
-struct Players {
-    players: Vec<PlayerView>,
-    instruments: Vec<&'static str>,
+struct Choices {
+    instruments: Vec<InstrumentChoice>,
+    transpositions: Vec<TranspositionChoice>,
 }
 
-fn players_of(project: &mut Project) -> Players {
-    project.refresh();
-    Players {
-        players: project.players(),
-        instruments: transcribr_pipeline::instrument::names().collect(),
+#[derive(Serialize)]
+struct InstrumentChoice {
+    name: &'static str,
+    /// The transposition it usually has.
+    usual: Option<&'static str>,
+}
+
+#[derive(Serialize)]
+struct TranspositionChoice {
+    name: &'static str,
+    label: &'static str,
+}
+
+#[tauri::command]
+fn instruments() -> Choices {
+    use transcribr_pipeline::instrument::{names, parse, transpositions, usual_transposition};
+    Choices {
+        instruments: names()
+            .map(|name| InstrumentChoice {
+                name,
+                usual: usual_transposition(parse(name)),
+            })
+            .collect(),
+        transpositions: transpositions()
+            .map(|(name, label)| TranspositionChoice { name, label })
+            .collect(),
     }
 }
 
 /// Who plays each part of the score, from the top.
 #[tauri::command]
-fn players(state: Here) -> Result<Players, String> {
-    state.with_project(|project| Ok(players_of(project)))
+fn players(state: Here) -> Result<Vec<PlayerView>, String> {
+    state.with_project(|project| {
+        project.refresh();
+        Ok(project.players())
+    })
 }
 
-/// Sets what a part is played on and called; without a name it's called
-/// after its instrument.
+/// Sets who plays a part; without a name it's called after its instrument.
 #[tauri::command]
 fn set_player(
     state: Here,
     doc: usize,
     part: usize,
-    instrument: Option<String>,
-    name: Option<String>,
-) -> Result<Players, String> {
+    player: Player,
+) -> Result<Vec<PlayerView>, String> {
     state.change(|project| {
-        project
-            .part(doc)?
-            .set_player(part, instrument.as_deref(), name.as_deref())?;
+        project.part(doc)?.set_player(part, &player)?;
         project.changed();
-        Ok(players_of(project))
+        project.refresh();
+        Ok(project.players())
+    })
+}
+
+/// What exporting the score makes.
+#[derive(Serialize)]
+struct Plan {
+    making: Making,
+    files: Vec<PlannedFile>,
+    mended: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct PlannedFile {
+    /// Without an extension.
+    name: String,
+    parts: Vec<String>,
+    bars: usize,
+    /// Where its parts don't agree.
+    warnings: Vec<String>,
+}
+
+/// What exporting the score makes, after changing how if `making` says.
+#[tauri::command(async)]
+fn export_plan(state: Here, making: Option<Making>) -> Result<Plan, String> {
+    state.with_project(|project| {
+        if let Some(making) = making {
+            project.set_making(making);
+        }
+        let output = project.write()?;
+        // With an extension, so that a full stop in the title isn't one.
+        let paths = output.paths(Path::new(&format!("{}.mscz", project.title())));
+        let name = |p: &PathBuf| p.file_stem().map(|n| n.to_string_lossy().into_owned());
+        let names = paths.iter().map(|p| name(p).unwrap_or_default());
+        Ok(Plan {
+            making: project.making,
+            mended: output.mended,
+            files: output
+                .files
+                .into_iter()
+                .zip(names)
+                .map(|(file, name)| PlannedFile {
+                    name,
+                    parts: file.parts,
+                    bars: file.bars,
+                    warnings: file.warnings,
+                })
+                .collect(),
+        })
     })
 }
 
 #[derive(Serialize)]
 struct Exported {
-    path: PathBuf,
+    /// At least one.
+    paths: Vec<PathBuf>,
     /// The parts whose music failed verification, and that are blank for
     /// that reason.
     blank: Vec<String>,
     /// Where the parts don't agree.
     warnings: Vec<String>,
+    /// What was done to parts so that they fit with the others.
+    mended: Vec<String>,
     /// What else didn't go as set.
     note: Option<String>,
 }
@@ -1057,39 +1129,96 @@ async fn save_score(
         path.as_mut_os_string().push(".mscz");
     }
     let output = state.with_project(Project::write)?;
+    let paths = output.paths(&path);
+    // The dialog has asked about the one it was given.
+    let there: Vec<String> = paths
+        .iter()
+        .filter(|p| **p != path && p.exists())
+        .filter_map(|p| p.file_name())
+        .map(|n| format!("“{}”", n.to_string_lossy()))
+        .collect();
+    if !there.is_empty() && !replaces(window, &there) {
+        return Ok(None);
+    }
+    let Output {
+        files,
+        mended,
+        blank,
+        changes,
+        ..
+    } = output;
+    let warnings = files.iter().flat_map(|f| f.warnings.clone()).collect();
     // Not while holding the project: a big score takes a moment.
-    let to = path.clone();
-    let musicxml = output.musicxml;
+    let to: Vec<(PathBuf, String)> = paths
+        .iter()
+        .cloned()
+        .zip(files.into_iter().map(|f| f.musicxml))
+        .collect();
     let handle = app.clone();
-    let note = tauri::async_runtime::spawn_blocking(move || {
-        let is_mscz = to
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("mscz"));
-        let (template, note) = if is_mscz {
-            template(&handle)
-        } else {
-            (None, None)
-        };
-        transcribr_pipeline::merge::save(&musicxml, &to, false, template.as_ref())
-            .map(|left_out| {
-                let missing = (!left_out.is_empty())
-                    .then(|| format!("Left out of the file: {}.", left_out.join(", ")));
-                let notes: Vec<String> = note.into_iter().chain(missing).collect();
-                (!notes.is_empty()).then(|| notes.join(" "))
-            })
-            .map_err(|e| format!("couldn't save {e}"))
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let note = tauri::async_runtime::spawn_blocking(move || save_files(&handle, &to))
+        .await
+        .map_err(|e| e.to_string())??;
     state.with_project(|project| {
-        project.saved_as(path.clone(), output.changes);
+        project.saved_as(paths.clone(), changes);
         Ok(Some(Exported {
-            path,
-            blank: output.blank,
-            warnings: output.warnings,
+            paths,
+            blank,
+            warnings,
+            mended,
             note,
         }))
     })
+}
+
+/// Asks whether to replace the files called `names`.
+fn replaces(window: &WebviewWindow, names: &[String]) -> bool {
+    let title = match names {
+        [one] => format!("{one} is there already. Replace it?"),
+        several => format!(
+            "{} of the files are there already. Replace them?",
+            several.len()
+        ),
+    };
+    window
+        .dialog()
+        .message(format!(
+            "The score is saved in several files. These would be replaced: {}.",
+            names.join(", ")
+        ))
+        .title(title)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Replace".into(),
+            "Cancel".into(),
+        ))
+        .parent(window)
+        .blocking_show()
+}
+
+/// Saves each score at its path. Returns what didn't go as set.
+fn save_files(app: &AppHandle, files: &[(PathBuf, String)]) -> Result<Option<String>, String> {
+    let is_mscz = |p: &Path| {
+        p.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("mscz"))
+    };
+    let (template, note) = if files.iter().any(|(to, _)| is_mscz(to)) {
+        template(app)
+    } else {
+        (None, None)
+    };
+    let mut notes: Vec<String> = note.into_iter().collect();
+    for (to, musicxml) in files {
+        let left_out = transcribr_pipeline::merge::save(musicxml, to, false, template.as_ref())
+            .map_err(|e| format!("couldn't save {e}"))?;
+        if !left_out.is_empty() {
+            let file = match files {
+                [_] => "the file".to_string(),
+                _ => to.file_name().unwrap_or_default().to_string_lossy().into(),
+            };
+            notes.push(format!("Left out of {file}: {}.", left_out.join(", ")));
+        }
+    }
+    Ok((!notes.is_empty()).then(|| notes.join(" ")))
 }
 
 /// Saves the work so far, to go on with later: where it was saved
@@ -1278,17 +1407,19 @@ async fn open_in_musescore(window: WebviewWindow, state: Here) -> Result<Option<
         return Err("couldn't find MuseScore: say where it is in Settings".into());
     }
     let saved = state.with_project::<_, String>(|project| Ok(project.saved()))?;
-    let exported = match saved {
-        Some(path) => Some(Exported {
-            path,
+    let exported = if saved.is_empty() {
+        save_score(&window, &state, true).await?
+    } else {
+        Some(Exported {
+            paths: saved,
             blank: Vec::new(),
             warnings: Vec::new(),
+            mended: Vec::new(),
             note: None,
-        }),
-        None => save_score(&window, &state, true).await?,
+        })
     };
-    if let Some(exported) = &exported {
-        musescore::open(&exported.path)?;
+    for path in exported.iter().flat_map(|e| &e.paths) {
+        musescore::open(path)?;
     }
     Ok(exported)
 }
@@ -1530,8 +1661,10 @@ fn main() {
             markings,
             set_markings,
             set_instrument,
+            instruments,
             players,
             set_player,
+            export_plan,
             export,
             save_work,
             set_unsaved,

@@ -2438,14 +2438,16 @@ span.tempo svg {
 
 .export {
   display: flex;
-  align-items: center;
   justify-content: center;
   padding: 32px;
+  overflow: auto;
 }
 
 .export-card {
-  max-width: 560px;
+  max-width: 620px;
   width: 100%;
+  /* In the middle, but never over the top. */
+  margin: auto;
   background: var(--surface);
   border-radius: 18px;
   box-shadow: var(--shadow);
@@ -2888,8 +2890,97 @@ dialog p {
 
 .players li {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr 1fr 1.2fr;
   gap: 8px;
+}
+
+.players li.joined {
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  padding-left: 22px;
+  color: var(--muted);
+}
+
+.players li > .link {
+  justify-self: end;
+  grid-column: -2 / -1;
+  padding: 0 0 4px;
+  font-size: 12px;
+}
+
+/* Which files, and what is mended */
+
+.making {
+  margin: 20px 0 0;
+}
+
+.making h2 {
+  font-size: 14px;
+  margin: 0 0 6px;
+}
+
+.making label {
+  display: block;
+  padding: 2px 0;
+}
+
+.making ul {
+  list-style: none;
+  margin: 6px 0 14px;
+  padding: 0;
+  max-height: 22vh;
+  overflow: auto;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.making li {
+  padding: 2px 0;
+}
+
+.making li b {
+  color: var(--text);
+}
+
+.making .mended::before {
+  content: "✓ ";
+}
+
+.making-files + h2,
+.making ul:empty {
+  margin-top: 14px;
+}
+
+/* Who plays a part, in the list of a line's staves */
+
+.player-form {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  padding: 6px 4px 8px 0;
+}
+
+.player-form label {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.player-form select {
+  min-width: 0;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 6px;
+}
+
+.player-form button {
+  justify-self: end;
 }
 
 .players input,

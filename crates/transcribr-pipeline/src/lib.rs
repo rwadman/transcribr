@@ -816,6 +816,37 @@ fn name_parts(session: &mut Session, pages: &[RecognizedPage]) {
         let instrument = instrument.filter(|i| !(in_8vb && i.transpose.is_some()));
         session.set_instrument_of(index, instrument.map(|i| i.name.to_string()));
     }
+    join_hands(session);
+}
+
+/// Makes one part of two staves next to each other that are called the same
+/// and are for an instrument that has two, the lower one in another clef.
+/// More that are alike could be two pianos: those are left apart.
+fn join_hands(session: &mut Session) {
+    let clef = |p: &transcribr_sanitize::SessionPart| {
+        let first = p.measures.first();
+        first.and_then(|m| m.attributes.clef).map(|c| c.sign)
+    };
+    let hands = |a: usize, b: usize| {
+        let (Some(a_part), Some(b_part)) = (session.parts.get(a), session.parts.get(b)) else {
+            return false;
+        };
+        let own = session.instrument_of(a).and_then(instrument::parse);
+        own.is_some_and(instrument::has_staves)
+            && session.instrument_of(a) == session.instrument_of(b)
+            && a_part.label == b_part.label
+    };
+    let pairs: Vec<usize> = (1..session.parts.len())
+        .filter(|&i| {
+            hands(i - 1, i)
+                && !(i >= 2 && hands(i - 2, i - 1))
+                && !hands(i, i + 1)
+                && clef(&session.parts[i - 1]) != clef(&session.parts[i])
+        })
+        .collect();
+    for i in pairs {
+        session.parts[i].joined = true;
+    }
 }
 
 /// The instrument that the first input's file name, the part name on the
@@ -847,12 +878,38 @@ pub fn output_score(session: &Session) -> (Score, Option<Instrument>) {
         if let Some(name) = part_name(session, part) {
             let sound = instrument.map(|i| i.sound_as(&name));
             score = score
-                .with_instrument(part, name, instrument.and_then(|i| i.transpose))
+                .with_instrument(part, name, transpose_of(session, part))
                 .with_sound(part, sound);
+        } else if let Some(transpose) = transpose_of(session, part) {
+            // Called as it was.
+            let name = score.parts()[part].name().to_string();
+            score = score.with_instrument(part, name, Some(transpose));
         }
     }
     let only = only.filter(|_| score.parts().len() == 1);
     (score, only)
+}
+
+/// How far from what is written `part` sounds.
+pub fn transpose_of(session: &Session, part: usize) -> Option<transcribr_ir::Transpose> {
+    transposes(&session.players()).get(part).copied().flatten()
+}
+
+/// How far from what is written each part sounds: a further staff of an
+/// instrument as its first.
+pub fn transposes(
+    players: &[transcribr_sanitize::Player],
+) -> Vec<Option<transcribr_ir::Transpose>> {
+    let mut all: Vec<Option<transcribr_ir::Transpose>> = Vec::new();
+    for player in players {
+        let instrument = player.instrument.as_deref().and_then(instrument::parse);
+        let own = instrument::transposes(instrument, player.transposition.as_deref());
+        all.push(match all.last() {
+            Some(&above) if player.joined => above,
+            _ => own,
+        });
+    }
+    all
 }
 
 /// What `part` is called in the score: what a person called it or is printed
@@ -879,10 +936,22 @@ pub struct Written {
     pub fell_back_to_skeleton: bool,
 }
 
+/// Writes `score`, that of `session` ([`output_score`]), with the staves of
+/// one instrument as one part.
+pub fn write_session(session: &Session, score: &Score, mxl: bool) -> Written {
+    let joined: Vec<bool> = session.parts.iter().map(|p| p.joined).collect();
+    write_joined(score, &joined, mxl)
+}
+
 /// Writes `score` as MusicXML, or as compressed `.mxl` if `mxl` is set,
 /// through [`transcribr_musicxml::write_verified`].
 pub fn write(score: &Score, mxl: bool) -> Written {
-    let verified = transcribr_musicxml::write_verified(score);
+    write_joined(score, &[], mxl)
+}
+
+fn write_joined(score: &Score, joined: &[bool], mxl: bool) -> Written {
+    let mut verified = transcribr_musicxml::write_verified(score);
+    verified.musicxml = transcribr_musicxml::join_staves(&verified.musicxml, joined);
     let bytes = if mxl {
         transcribr_musicxml::write_mxl(&verified.musicxml)
             .unwrap_or_else(|e| panic!("writing .mxl container failed: {e}"))
@@ -1071,6 +1140,8 @@ fn snippet(session: &Session, part: usize, measure: usize, reading: &Reading) ->
                     name: String::new(),
                     label: None,
                     instrument: None,
+                    transposition: None,
+                    joined: false,
                     measures,
                 }],
                 instrument: None,

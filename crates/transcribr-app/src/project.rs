@@ -2,11 +2,11 @@
 //! [`Doc`] of its own, in the order they have in the score. One of them
 //! is being worked on. Nothing here knows about the window.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use serde::Serialize;
-use transcribr_musicxml::{common_prefix, own_part, MergeInput};
+use serde::{Deserialize, Serialize};
+use transcribr_musicxml::{assemble, common_prefix, own_part, Assembly, Files, MergeInput};
 use transcribr_pipeline::compare::{self, Disagreement, Outline};
 use transcribr_pipeline::instrument::{names, parse, score_order};
 use transcribr_sanitize::Session;
@@ -27,12 +27,59 @@ pub struct Project {
     /// undone.
     undo: Vec<State>,
     redo: Vec<State>,
-    /// Where the score was last saved, if nothing has changed since.
-    saved: Option<PathBuf>,
+    /// Where the score was last saved, if nothing has changed since: one
+    /// file, or several.
+    saved: Vec<PathBuf>,
+    /// How it is made into files.
+    pub making: Making,
     /// How many times the score has changed.
     changes: u64,
     /// The file the work was last saved to or opened from.
     pub file: Option<PathBuf>,
+}
+
+/// How the score is made into files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Making {
+    pub files: Split,
+    /// Write out the repeats of parts where others have them written out.
+    pub write_out_repeats: bool,
+    /// Give all parts the same key signatures; the notes stay the same.
+    pub same_keys: bool,
+}
+
+/// Which files to make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Split {
+    One,
+    /// Parts that don't agree with the others in files of their own.
+    Disagreeing,
+    Each,
+}
+
+impl Default for Making {
+    fn default() -> Making {
+        Making {
+            files: Split::One,
+            write_out_repeats: true,
+            same_keys: true,
+        }
+    }
+}
+
+impl From<Making> for Assembly {
+    fn from(making: Making) -> Assembly {
+        Assembly {
+            files: match making.files {
+                Split::One => Files::One,
+                Split::Disagreeing => Files::Agreeing,
+                Split::Each => Files::Each,
+            },
+            write_out_repeats: making.write_out_repeats,
+            same_keys: making.same_keys,
+        }
+    }
 }
 
 /// The score at some time.
@@ -85,16 +132,41 @@ pub struct PlayerView {
     /// That was printed or given, and isn't just the instrument's name.
     pub named: bool,
     pub instrument: Option<String>,
+    /// How it sounds, if not as its instrument usually does.
+    pub transposition: Option<String>,
+    /// It is a further staff of the part above.
+    pub joined: bool,
+}
+
+/// A score of some or all of the parts, written out.
+pub struct ScoreFile {
+    pub musicxml: String,
+    /// What its parts are called.
+    pub parts: Vec<String>,
+    pub bars: usize,
+    pub warnings: Vec<String>,
 }
 
 /// The score, written out.
 pub struct Output {
-    pub musicxml: String,
+    /// At least one.
+    pub files: Vec<ScoreFile>,
+    /// What was done to parts so that they fit with the others.
+    pub mended: Vec<String>,
     /// The parts that failed verification and are blank for that reason.
     pub blank: Vec<String>,
-    pub warnings: Vec<String>,
+    /// There is a file for each part.
+    pub each: bool,
     /// How many times the score had changed, for [`Project::saved_as`].
     pub changes: u64,
+}
+
+impl Output {
+    /// Where each file goes, if `path` is where the score is to be.
+    pub fn paths(&self, path: &Path) -> Vec<PathBuf> {
+        let names: Vec<Vec<String>> = self.files.iter().map(|f| f.parts.clone()).collect();
+        transcribr_pipeline::merge::outputs(path, &names, self.each)
+    }
 }
 
 /// Which of `paths` belong together: each PDF is a part, and images are
@@ -329,19 +401,34 @@ impl Project {
 
     /// The score isn't as it was saved any more.
     pub fn changed(&mut self) {
-        self.saved = None;
+        self.saved.clear();
         self.changes += 1;
     }
 
-    /// The score was saved at `path` as [`Project::write`] gave it, after
+    /// The score was saved at `paths` as [`Project::write`] gave it, after
     /// `changes` changes. It may have changed while it was being saved.
-    pub fn saved_as(&mut self, path: PathBuf, changes: u64) {
-        self.saved = (changes == self.changes).then_some(path);
+    pub fn saved_as(&mut self, paths: Vec<PathBuf>, changes: u64) {
+        if changes == self.changes {
+            self.saved = paths;
+        }
     }
 
-    /// The file the score is saved in as it is now, if it's still there.
-    pub fn saved(&self) -> Option<PathBuf> {
-        self.saved.clone().filter(|p| p.is_file())
+    /// The files the score is saved in as it is now; none if they aren't
+    /// all there still.
+    pub fn saved(&self) -> Vec<PathBuf> {
+        if self.saved.iter().all(|p| p.is_file()) {
+            self.saved.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Sets how the score is made into files.
+    pub fn set_making(&mut self, making: Making) {
+        if self.making != making {
+            self.making = making;
+            self.changed();
+        }
     }
 
     /// The folder to offer for saving in: the sheets', or if that is
@@ -453,6 +540,8 @@ impl Project {
                     name,
                     named: session.parts[part].label.is_some(),
                     instrument: session.instrument_of(part).map(str::to_string),
+                    transposition: session.parts[part].transposition.clone(),
+                    joined: session.parts[part].joined,
                 });
             }
         }
@@ -465,7 +554,7 @@ impl Project {
         compare::disagreements(&outlines, self.current)
     }
 
-    /// The score: the only part as it is, or all of them merged.
+    /// The score, in as many files and mended as [`Project::making`] says.
     pub fn write(&mut self) -> Result<Output, String> {
         let (titles, common) = self.titles();
         let alone = self.docs.len() == 1;
@@ -491,19 +580,28 @@ impl Project {
                 musicxml,
             });
         }
-        if alone {
-            return Ok(Output {
-                musicxml: inputs.remove(0).musicxml,
-                blank,
-                warnings: Vec::new(),
-                changes: self.changes,
-            });
+        // The only part's own, unless something is done to it.
+        let own = inputs.first().filter(|_| alone).map(|i| i.musicxml.clone());
+        let made = assemble(&inputs, self.making.into()).map_err(|e| e.to_string())?;
+        let untouched = made.scores.len() == 1 && made.repeats.is_empty() && made.keys.is_empty();
+        let mut files: Vec<ScoreFile> = made
+            .scores
+            .into_iter()
+            .map(|score| ScoreFile {
+                musicxml: score.musicxml,
+                parts: score.parts,
+                bars: score.measures,
+                warnings: score.warnings,
+            })
+            .collect();
+        if let (true, Some(own)) = (untouched, own) {
+            files[0].musicxml = own;
         }
-        let merged = transcribr_musicxml::merge(&inputs).map_err(|e| e.to_string())?;
         Ok(Output {
-            musicxml: merged.musicxml,
+            files,
+            mended: made.repeats.into_iter().chain(made.keys).collect(),
             blank,
-            warnings: merged.warnings,
+            each: self.making.files == Split::Each,
             changes: self.changes,
         })
     }
@@ -549,7 +647,7 @@ fn with_desk(musicxml: String, instrument: &str, name: &str) -> String {
 mod tests {
     use super::*;
     use crate::doc::tests::blank_page;
-    use transcribr_sanitize::{Bar, Structure, SystemBars};
+    use transcribr_sanitize::{Bar, Player, Structure, SystemBars};
 
     fn doc(path: &str) -> Doc {
         Doc::new(vec![PathBuf::from(path)], &[blank_page()])
@@ -583,6 +681,42 @@ mod tests {
                     .collect(),
             }],
         }
+    }
+
+    fn player(instrument: Option<&str>, name: Option<&str>) -> Player {
+        Player {
+            instrument: instrument.map(str::to_string),
+            name: name.map(str::to_string),
+            ..Player::default()
+        }
+    }
+
+    #[test]
+    fn parts_that_disagree_can_have_files_of_their_own() {
+        let mut p = project(&["Song-Flute", "Song-Oboe", "Song-Bass"]);
+        for (i, (count, key)) in [(4, 0), (4, 2), (3, 0)].into_iter().enumerate() {
+            p.part(i).unwrap().keep_bars(bars(count, key));
+        }
+        let paths = |p: &mut Project| -> Vec<String> {
+            let output = p.write().unwrap();
+            let paths = output.paths(Path::new("/x/Song.mscz"));
+            paths.iter().map(|p| p.display().to_string()).collect()
+        };
+        assert_eq!(paths(&mut p), ["/x/Song.mscz"]);
+        let changes = p.changes();
+        p.set_making(Making {
+            files: Split::Disagreeing,
+            ..Making::default()
+        });
+        assert!(p.changes() > changes);
+        // The key is mended, and the bar missing isn't.
+        assert_eq!(p.write().unwrap().mended.len(), 1);
+        assert_eq!(paths(&mut p), ["/x/Song.mscz", "/x/Song - Bass.mscz"]);
+        p.set_making(Making {
+            files: Split::Each,
+            ..p.making
+        });
+        assert_eq!(paths(&mut p).len(), 3);
     }
 
     fn project(names: &[&str]) -> Project {
@@ -661,6 +795,7 @@ mod tests {
         }
         let output = p.write().unwrap();
         assert!(output.blank.is_empty());
+        let output = &output.files[0];
         for name in ["Alto Saxophone 1", "Alto Saxophone 2", "Bass"] {
             let part = format!("<part-name>{name}</part-name>");
             assert_eq!(output.musicxml.matches(&part).count(), 1, "{name}");
@@ -679,19 +814,19 @@ mod tests {
         assert_eq!(names(&p), ["Alto Saxophone 1", "Alto Saxophone 2", "Reeds"]);
         let reeds = p.part(2).unwrap();
         reeds
-            .set_player(0, Some("Flute"), Some(" Reed 3 "))
+            .set_player(0, &player(Some("Flute"), Some(" Reed 3 ")))
             .unwrap();
-        assert!(reeds.set_player(1, None, None).is_err());
-        assert!(reeds.set_player(0, Some("kazoo"), None).is_err());
+        assert!(reeds.set_player(1, &player(None, None)).is_err());
+        assert!(reeds.set_player(0, &player(Some("kazoo"), None)).is_err());
         p.part(1)
             .unwrap()
-            .set_player(0, Some("Clarinet in B♭"), None)
+            .set_player(0, &player(Some("Clarinet in B♭"), None))
             .unwrap();
         assert_eq!(
             names(&p),
             ["Alto Saxophone 1", "Clarinet in B♭ 2", "Reed 3"]
         );
-        let xml = p.write().unwrap().musicxml;
+        let xml = p.write().unwrap().files[0].musicxml.clone();
         for wanted in [
             "<part-name>Reed 3</part-name>",
             "<instrument-sound>wind.flutes.flute</instrument-sound>",
@@ -703,7 +838,7 @@ mod tests {
         // The name it would have anyway isn't one that stays.
         p.part(0)
             .unwrap()
-            .set_player(0, Some("Trombone"), Some("Trombone"))
+            .set_player(0, &player(Some("Trombone"), Some("Trombone")))
             .unwrap();
         assert_eq!(p.part(0).unwrap().session.parts[0].label, None);
     }
@@ -763,7 +898,7 @@ mod tests {
         p.part(1).unwrap().set_instrument(Some("alto sax")).unwrap();
         assert_eq!(labels(&p), ["Alto Saxophone 1", "Alto Saxophone 2"]);
         let output = p.write().unwrap();
-        assert!(output
+        assert!(output.files[0]
             .musicxml
             .contains("<part-name>Alto Saxophone 2</part-name>"));
     }
@@ -777,13 +912,13 @@ mod tests {
             .map(|n| PathBuf::from("src").join(n))
             .unwrap();
         let written = p.write().unwrap().changes;
-        p.saved_as(here.clone(), written);
-        assert_eq!(p.saved(), Some(here.clone()));
+        p.saved_as(vec![here.clone()], written);
+        assert_eq!(p.saved(), std::slice::from_ref(&here));
         p.changed();
-        assert_eq!(p.saved(), None);
+        assert!(p.saved().is_empty());
         // Changed while it was being saved: the file isn't current.
-        p.saved_as(here, written);
-        assert_eq!(p.saved(), None);
+        p.saved_as(vec![here], written);
+        assert!(p.saved().is_empty());
     }
 
     #[test]

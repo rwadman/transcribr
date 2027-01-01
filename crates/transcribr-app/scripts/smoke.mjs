@@ -286,9 +286,20 @@ const changeSettings = (change) => {
   return structuredClone(settings);
 };
 const who = [{ instrument: null, name: null }, { instrument: 'Bass', name: null }];
-const players = () => structuredClone({
-  players: docs.map((d, i) => ({ doc: i, part: 0, name: who[i].name ?? who[i].instrument ?? d.label, named: !!who[i].name, instrument: who[i].instrument })),
-  instruments: ['Trombone', 'Bass'],
+const players = () => structuredClone(
+  docs.map((d, i) => ({ doc: i, part: window.__oneSheet ? i : 0, name: who[i].name ?? who[i].instrument ?? d.label, named: !!who[i].name, instrument: who[i].instrument, transposition: who[i].transposition ?? null, joined: !!who[i].joined })),
+);
+const choices = {
+  instruments: [{ name: 'Trombone', usual: 'concert' }, { name: 'Bass', usual: 'octave-down' }, { name: 'Trumpet', usual: 'b-flat' }],
+  transpositions: [['concert', 'Concert pitch'], ['octave-down', 'C, an octave down'], ['b-flat', 'B♭, a step down']].map(([name, label]) => ({ name, label })),
+};
+let making = { files: 'one', write_out_repeats: true, same_keys: true };
+const plan = () => structuredClone({
+  making,
+  mended: making.write_out_repeats ? ['Smoke: the repeat of bars 1–2 is written out'] : [],
+  files: making.files === 'one'
+    ? [{ name: 'Smoke', parts: ['Smoke', 'Low brass'], bars: 9, warnings: ['Low brass: 8 bars, not 9'] }]
+    : [{ name: 'Smoke', parts: ['Smoke'], bars: 9, warnings: [] }, { name: 'Smoke - Low brass', parts: ['Low brass'], bars: 8, warnings: [] }],
 });
 // Left by a run that crashed.
 window.__recovered = ['Lost', 'Other'].map((title, i) => ({ id: '1/work-' + i, title, file: null, time: 1766000000000 }));
@@ -334,7 +345,9 @@ window.__TAURI__ = {
         case 'pick_template': return args.clear ? changeSettings({ template: null }) : changeSettings({ template: '/t/Big band.mscz' });
         case 'pick_musescore': throw 'that is not a program';
         case 'players': return players();
-        case 'set_player': window.__player = args; who[args.doc] = { instrument: args.instrument, name: args.name }; return players();
+        case 'set_player': window.__player = args.player; who[args.doc] = { ...args.player }; return players();
+        case 'instruments': return structuredClone(choices);
+        case 'export_plan': if (args.making) making = args.making; return plan();
         case 'open_in_musescore': return null;
         case 'parts': return view();
         case 'disagreements': return differences();
@@ -359,7 +372,7 @@ window.__TAURI__ = {
           return show();
         }
         case 'join_part': docs.splice(args.index, 1); selected = args.index - 1; return show();
-        case 'export': return { path: '/tmp/Smoke.musicxml', blank: [], warnings: ['Low brass: 8 bars, not 9'] };
+        case 'export': return { paths: plan().files.map((f) => '/tmp/' + f.name + '.musicxml'), blank: [], warnings: plan().files.flatMap((f) => f.warnings), mended: [], note: null };
         case 'page_image': case 'page_original': return PNG.slice(0);
         case 'adjust_page':
           window.__adjusted = structuredClone(args);
@@ -1675,6 +1688,40 @@ const mouse = (target, type, x, y) =>
     player(0)[0].dispatchEvent(new Event('change'));
     await wait(100);
     check(window.__player.name === 'Solo' && window.__player.instrument === 'Trombone', 'players: the name is set');
+    check(player(0)[2].value === '' && player(0)[2].selectedOptions[0].text === 'Concert pitch (usual)', 'players: it sounds as usual: ' + player(0)[2].selectedOptions[0].text);
+    player(0)[2].value = 'b-flat';
+    player(0)[2].dispatchEvent(new Event('change'));
+    await wait(100);
+    check(window.__player.transposition === 'b-flat' && window.__player.name === 'Solo', 'players: the transposition is set');
+    check(player(0)[2].value === 'b-flat', 'players: and shown');
+    // As staves of one sheet, the second can go with the first.
+    check(!$('#players .link'), 'players: parts of two files are not one instrument');
+    window.__oneSheet = true;
+    player(0)[0].dispatchEvent(new Event('change'));
+    await wait(100);
+    $('#players .link').click();
+    await wait(100);
+    check(window.__player.joined && $('#players .joined').textContent.startsWith('Staff 2 of Solo'), 'players: staves of one instrument: ' + text('#players'));
+    check($('#making').hidden, 'files: one instrument has none to fit with');
+    $('#players .joined .link').click();
+    await wait(100);
+    window.__oneSheet = false;
+    check(!window.__player.joined && !$('#players .joined'), 'players: and apart again');
+    // Which files, and what is mended.
+    check(!$('#making').hidden && $('#plan-files').hidden, 'files: one score');
+    check(text('#plan-notes').includes('bars 1–2 is written out') && text('#plan-notes').includes('8 bars, not 9'), 'files: what is mended and what is not: ' + text('#plan-notes'));
+    $('#making input[value="disagreeing"]').click();
+    await wait(100);
+    check(making.files === 'disagreeing' && $$('#plan-files li').length === 2, 'files: two: ' + text('#plan-files'));
+    $('#write-out-repeats').click();
+    await wait(100);
+    check(!making.write_out_repeats && !$('#plan-notes').children.length, 'files: repeats stay');
+    $('#save').click();
+    await wait(200);
+    check(text('#export-result') === 'Saved 2 files: Smoke.musicxml, Smoke - Low brass.musicxml.', 'files: saved: ' + text('#export-result'));
+    $('#making input[value="one"]').click();
+    await wait(100);
+    check(!text('#export-result') , 'files: not as saved any more');
     $('#save').click();
     await wait(200);
     check(text('#export-result') === 'Saved /tmp/Smoke.musicxml.', 'parts: ' + text('#export-result'));
@@ -2091,6 +2138,35 @@ const mouse = (target, type, x, y) =>
     check(listed() === 'Part 1,Flute', 'names: Escape leaves it: ' + listed());
     await rename('');
     check(listed() === 'Part 1,Part 2', 'names: none again: ' + listed());
+    // What a staff is played on, how that sounds, and whose staff it is.
+    $$('#line-parts .rename')[1].click();
+    const menu = (i) => $$('#line-parts .player-form select')[i];
+    menu(0).value = 'Trumpet';
+    menu(0).dispatchEvent(new Event('change'));
+    await wait(50);
+    check(menu(1).selectedOptions[0].text === 'B♭, a step down (usual)', 'staff: sounds as its instrument: ' + menu(1)?.selectedOptions[0].text);
+    menu(1).value = 'concert';
+    menu(1).dispatchEvent(new Event('change'));
+    await wait(50);
+    const kept = () => window.__kept.structure.players[1];
+    check(kept().instrument === 'Trumpet' && kept().transposition === 'concert' && !kept().name, 'staff: or otherwise: ' + JSON.stringify(kept()));
+    mouse($('#bar-where'), 'pointerdown', 0, 0);
+    await wait(50);
+    check(!$('.player-form') && listed() === 'Part 1,Trumpet', 'staff: a click elsewhere closes it: ' + listed());
+    $('#line-parts .brace').click();
+    await wait(50);
+    check(kept().joined && listed() === 'Part 1,Part 1, staff 2', 'staff: of the instrument above: ' + listed());
+    $('#line-parts .brace').click();
+    await wait(50);
+    check(!kept().joined && listed() === 'Part 1,Trumpet', 'staff: and not: ' + listed());
+    $$('#line-parts .rename')[1].click();
+    menu(0).value = '';
+    menu(0).dispatchEvent(new Event('change'));
+    menu(1).value = '';
+    menu(1).dispatchEvent(new Event('change'));
+    button('.player-form', 'Done').click();
+    await wait(50);
+    check(listed() === 'Part 1,Part 2', 'staff: nothing known again: ' + listed());
     check($$('#panel-bar button').every((b) => b.textContent.trim() || b.ariaLabel || b.title), 'icons: every button says what it does');
     check($$('#panel-bar .group h3').map((h) => h.textContent).join() === 'Line,Bar,Barlines,Ending (volta)', 'panel: from the line to the bar ends');
     // Its barlines move alone, by the handles on it.
