@@ -54,6 +54,57 @@ const fn shift(diatonic: i8, chromatic: i8, octave_change: i8) -> Option<Transpo
 const B_FLAT: Option<Transpose> = shift(-1, -2, 0);
 const E_FLAT: Option<Transpose> = shift(-5, -9, 0);
 
+/// How far from what is written a part can sound, for one that isn't written
+/// as its instrument usually is: a name to keep, what to call it, and how far.
+const TRANSPOSITIONS: &[(&str, &str, Option<Transpose>)] = &[
+    ("concert", "Concert pitch", None),
+    ("octave-up", "C, an octave up", shift(0, 0, 1)),
+    ("octave-down", "C, an octave down", shift(0, 0, -1)),
+    ("b-flat", "B♭, a step down", B_FLAT),
+    (
+        "b-flat-low",
+        "B♭, an octave and a step down",
+        shift(-1, -2, -1),
+    ),
+    ("a", "A, a third down", shift(-2, -3, 0)),
+    ("g", "G, a fourth down", shift(-3, -5, 0)),
+    ("f", "F, a fifth down", shift(-4, -7, 0)),
+    ("e-flat", "E♭, a sixth down", E_FLAT),
+    (
+        "e-flat-low",
+        "E♭, an octave and a sixth down",
+        shift(-5, -9, -1),
+    ),
+    ("e-flat-high", "E♭, a third up", shift(2, 3, 0)),
+    ("d", "D, a step up", shift(1, 2, 0)),
+];
+
+/// The transpositions to choose from: the name kept, and what to call it.
+pub fn transpositions() -> impl Iterator<Item = (&'static str, &'static str)> {
+    TRANSPOSITIONS.iter().map(|&(name, label, _)| (name, label))
+}
+
+/// How far from what is written a part sounds: by the transposition of that
+/// name if there is one, else as on `instrument`.
+pub fn transposes(instrument: Option<Instrument>, name: Option<&str>) -> Option<Transpose> {
+    let set = name.and_then(|name| TRANSPOSITIONS.iter().find(|t| t.0 == name));
+    match set {
+        Some(&(_, _, by)) => by,
+        None => instrument.and_then(|i| i.transpose),
+    }
+}
+
+/// The name in [`transpositions`] of how `instrument` usually transposes.
+pub fn usual_transposition(instrument: Option<Instrument>) -> Option<&'static str> {
+    let own = instrument.and_then(|i| i.transpose);
+    TRANSPOSITIONS.iter().find(|t| t.2 == own).map(|t| t.0)
+}
+
+/// Instruments written on two staves or more.
+pub fn has_staves(instrument: Instrument) -> bool {
+    ["Piano", "Organ", "Harp", "Accordion"].contains(&instrument.name)
+}
+
 /// Instruments and the words that name them, most specific first: "bass
 /// clarinet" before "bass" and "clarinet", "tenor trombone" before
 /// "tenor". A word ending in `*` matches
@@ -382,6 +433,17 @@ mod tests {
         for name in names() {
             assert_eq!(named(name), Some(name));
         }
+    }
+
+    #[test]
+    fn every_usual_transposition_has_a_name() {
+        for name in names() {
+            let instrument = parse(name);
+            let usual = usual_transposition(instrument);
+            assert!(usual.is_some(), "{name}");
+            assert_eq!(transposes(None, usual), transposes(instrument, None));
+        }
+        assert_eq!(transposes(parse("horn"), Some("concert")), None);
     }
 
     #[test]

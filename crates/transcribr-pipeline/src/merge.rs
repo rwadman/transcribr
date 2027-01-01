@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use transcribr_musicxml::{MergeInput, Merged};
+use transcribr_musicxml::{Assembled, Assembly, MergeInput};
 
 use crate::mscx;
 use crate::mscz::{self, Finish, Template};
@@ -42,8 +42,9 @@ pub fn check_output(inputs: &[PathBuf], output: &Path) -> Result<(), String> {
     }
 }
 
-/// Merges `inputs` into one score, its parts in the order given.
-pub fn merge(inputs: &[PathBuf]) -> Result<Merged, String> {
+/// Makes scores of the parts in `inputs`, in the order given: one unless
+/// `how` says otherwise.
+pub fn merge(inputs: &[PathBuf], how: Assembly) -> Result<Assembled, String> {
     if let Some(other) = inputs
         .iter()
         .find(|i| !INPUT_TYPES.contains(&extension(i).as_str()))
@@ -87,7 +88,60 @@ pub fn merge(inputs: &[PathBuf]) -> Result<Merged, String> {
             musicxml: text(&bytes).ok_or_else(|| failed("unknown text encoding".into()))?,
         });
     }
-    transcribr_musicxml::merge(&scores).map_err(|e| e.to_string())
+    transcribr_musicxml::assemble(&scores, how).map_err(|e| e.to_string())
+}
+
+/// Where each of several scores goes, if `output` is where they are to be:
+/// `names` are those of each one's parts. The first has that name itself
+/// unless there is one for `each` part.
+pub fn outputs(output: &Path, names: &[Vec<String>], each: bool) -> Vec<PathBuf> {
+    let stem = output.file_stem().map(|s| s.to_string_lossy());
+    let stem = stem.unwrap_or_default();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for (index, parts) in names.iter().enumerate() {
+        if names.len() == 1 || (index == 0 && !each) {
+            paths.push(output.to_path_buf());
+            continue;
+        }
+        let own = match parts.as_slice() {
+            [first, second, _, ..] => {
+                format!("{first}, {second} and {} more", parts.len() - 2)
+            }
+            few => few.join(", "),
+        };
+        // No name of a file has these in it.
+        let own: String = own
+            .chars()
+            .map(|c| {
+                let bad = c.is_control() || "/\\:*?\"<>|".contains(c);
+                if bad {
+                    '-'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let named = |number: usize| {
+            let number = if number > 1 {
+                format!(" {number}")
+            } else {
+                String::new()
+            };
+            let mut name = format!("{stem} - {}{number}", own.trim());
+            if let Some(extension) = output.extension() {
+                name.push('.');
+                name.push_str(&extension.to_string_lossy());
+            }
+            output.with_file_name(name)
+        };
+        // Some systems take "a" and "A" for the same.
+        let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+        let free = (1..)
+            .map(named)
+            .find(|p| paths.iter().all(|other| lower(other) != lower(p)));
+        paths.extend(free);
+    }
+    paths
 }
 
 /// Writes merged MusicXML to `output`: as a MuseScore file, compressed
@@ -211,6 +265,42 @@ impl Drop for Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use transcribr_musicxml::{MergeError, Merged};
+
+    /// Into one score, as they are.
+    fn merge(inputs: &[PathBuf]) -> Result<Merged, String> {
+        let mut made = super::merge(inputs, Assembly::default())?;
+        made.scores.pop().ok_or(MergeError::Nothing.to_string())
+    }
+
+    #[test]
+    fn several_scores_are_named_after_their_parts() {
+        let names = |names: &[&[&str]]| -> Vec<Vec<String>> {
+            let own = |n: &&[&str]| n.iter().map(|s| s.to_string()).collect();
+            names.iter().map(own).collect()
+        };
+        let named = |n: &[&[&str]], each| -> Vec<String> {
+            let paths = outputs(Path::new("/x/Song.mscz"), &names(n), each);
+            let name = |p: &PathBuf| p.file_name().unwrap().to_string_lossy().into_owned();
+            paths.iter().map(name).collect()
+        };
+        assert_eq!(named(&[&["Flute"]], true), ["Song.mscz"]);
+        assert_eq!(
+            named(
+                &[&["Flute", "Oboe"], &["Bass/Tuba"], &["A", "B", "C"]],
+                false
+            ),
+            [
+                "Song.mscz",
+                "Song - Bass-Tuba.mscz",
+                "Song - A, B and 1 more.mscz"
+            ]
+        );
+        assert_eq!(
+            named(&[&["Horn"], &["horn"]], true),
+            ["Song - Horn.mscz", "Song - horn 2.mscz"]
+        );
+    }
 
     fn write_part(path: &Path, name: &str) {
         let score = transcribr_ir::skeleton(

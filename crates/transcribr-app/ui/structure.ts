@@ -152,30 +152,62 @@ export interface Structure {
 export interface Player {
   name: string | null;
   instrument: string | null;
+  /// How it sounds, if not as its instrument usually does.
+  transposition?: string | null;
+  /// It is a further staff of the part before it, as a piano's left hand.
+  joined?: boolean;
+}
+
+/// Who plays each part, as far as is known.
+export const playersOf = (s: Structure): Player[] =>
+  Array.from({ length: partCount(s) }, (_, p) => s.players?.[p] ?? { name: null, instrument: null });
+
+/// The part that `part` is a staff of: itself, or one before it.
+export function headOf(players: { joined?: boolean }[], part: number): number {
+  while (part > 0 && players[part]?.joined) part--;
+  return part;
 }
 
 /// What to call each part: its name, or its instrument. Those called the
 /// same are numbered, and one nothing is known of has its number only.
 export function partNames(s: Structure): string[] {
-  const own = Array.from({ length: partCount(s) }, (_, p) => s.players?.[p]?.name || s.players?.[p]?.instrument || null);
-  return own.map((name, p) => {
+  const players = playersOf(s);
+  const own = players.map((p, i) => (headOf(players, i) === i ? p.name || p.instrument || null : null));
+  const names = own.map((name, p) => {
     if (!name) return `Part ${p + 1}`;
     const alike = (n: string | null) => n === name;
     return own.filter(alike).length > 1 ? `${name} ${own.slice(0, p + 1).filter(alike).length}` : name;
   });
+  return names.map((name, p) => {
+    const head = headOf(players, p);
+    return head === p ? name : `${names[head]}, staff ${p - head + 1}`;
+  });
+}
+
+/// Sets who plays part `part`; without a name it's called after its
+/// instrument. Returns whether that is a change.
+export function setPlayerOf(s: Structure, part: number, player: Player): boolean {
+  const players = playersOf(s);
+  const name = player.name?.trim() || null;
+  const now: Player = { name: name === player.instrument ? null : name, instrument: player.instrument };
+  if (player.transposition) now.transposition = player.transposition;
+  if (player.joined && part > 0) now.joined = true;
+  const was = players[part];
+  const same =
+    now.name === was.name &&
+    now.instrument === was.instrument &&
+    (now.transposition ?? null) === (was.transposition ?? null) &&
+    !!now.joined === !!was.joined;
+  if (same) return false;
+  players[part] = now;
+  s.players = players;
+  return true;
 }
 
 /// Calls part `part` `name`, or if that is empty after its instrument.
 /// Returns whether that is another name.
-export function renamePart(s: Structure, part: number, name: string): boolean {
-  const players = Array.from({ length: partCount(s) }, (_, p): Player => s.players?.[p] ?? { name: null, instrument: null });
-  const { name: was, instrument } = players[part];
-  const now = name.trim() && name.trim() !== instrument ? name.trim() : null;
-  if (now === was) return false;
-  players[part] = { name: now, instrument };
-  s.players = players;
-  return true;
-}
+export const renamePart = (s: Structure, part: number, name: string): boolean =>
+  setPlayerOf(s, part, { ...playersOf(s)[part], name });
 
 /// The part of each staff of a line.
 export const partsOf = (line: SystemBars): number[] =>
@@ -222,7 +254,14 @@ function signsOf(s: Structure): Map<SystemBars, Signs[]> {
 function restate(s: Structure, signs: Map<SystemBars, Signs[]>, times: boolean) {
   const used = [...new Set(s.systems.flatMap(partsOf))].sort((a, b) => a - b);
   for (const l of s.systems) l.parts = partsOf(l).map((p) => used.indexOf(p));
-  if (s.players) s.players = used.map((p) => s.players![p] ?? { name: null, instrument: null });
+  if (s.players) {
+    const was = s.players;
+    s.players = used.map((p, k) => {
+      const player = was[p] ?? { name: null, instrument: null };
+      // No longer under the staff it went with.
+      return player.joined && used[k - 1] !== p - 1 ? { ...player, joined: false } : player;
+    });
+  }
 
   // The piece's first bar states what every part starts in.
   const hasClefs = s.systems.some((l) => l.bars.some((b) => b.clefs?.length));

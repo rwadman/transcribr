@@ -62,7 +62,10 @@ beside the staves (on scans too), else by clef, key and who played before
 (`crates/transcribr-omr/src/parts.rs`), and the parts not on a line rest
 there. The list of a line's staves, under "Line" when checking the bars, says
 who plays each, by name; the arrows there give a staff to another part, on that
-line and those after it with the same parts, and the pencil renames the part.
+line and those after it with the same parts. The pencil sets the part's name,
+instrument and transposition, and the brace makes a staff one instrument with
+the staff above it, as a piano's two. A piano, organ, harp or accordion whose
+two staves are found by name is one instrument from the start.
 If no names are printed, a soloist can't be told from the choir's first part:
 choose "A new part" there.
 
@@ -208,9 +211,20 @@ window with unsaved work in turn, and Cancel in one stops it.
 ## Exporting
 
 Who plays each part is found in the names beside the staves, the heading or the
-file's name. A part can be renamed while checking the bars, too. The Export screen lists every part of the score with its name and
-instrument, to change either. A name that was printed or given stays when the
-instrument changes, unless it's another instrument's.
+file's name. All of it can be changed while checking the bars, too. The Export
+screen lists every part of the score with its name, its instrument and how far
+from what is written it sounds, which is as usual for the instrument unless
+something else is chosen (a horn in a score at concert pitch). A name that was
+printed or given stays when the instrument changes, unless it's another
+instrument's.
+
+With several parts, the screen says which files are made: one score, one with
+the parts that agree and others for those that don't (by their number of bars
+and their key), or one for each part. The first has the name chosen when saving,
+the others that and the parts in them. Parts are mended first, unless that is
+turned off: repeats that others have written out are written out, and all parts
+get the key signature most have, their notes staying the same. What was mended
+and what still doesn't agree is listed. These choices are saved with the work.
 
 transcribr writes MuseScore files itself (`PLAN.md`, section 1), so MuseScore
 needn't be installed to save one. "Open in MuseScore" opens

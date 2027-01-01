@@ -53,6 +53,14 @@ pub struct SessionPart {
     /// [`Session::instrument`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrument: Option<String>,
+    /// How far from what is written it sounds, by name, where that isn't as
+    /// its instrument usually does (a horn in a score at concert pitch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transposition: Option<String>,
+    /// A further staff of the instrument of the part before it, such as a
+    /// piano's left hand.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub joined: bool,
     /// The measures as seen on the page: a multi-bar rest is one of them.
     pub measures: Vec<SessionMeasure>,
 }
@@ -1113,6 +1121,8 @@ impl Session {
                     name: format!("Part {}", i + 1),
                     label: None,
                     instrument: None,
+                    transposition: None,
+                    joined: false,
                     measures,
                 })
                 .collect(),
@@ -1148,10 +1158,17 @@ impl Session {
     /// Takes who plays from `earlier`, this session before its bars
     /// changed: its part `of[i]` is now part `i`.
     pub fn keep_players(&mut self, earlier: &Session, of: impl IntoIterator<Item = usize>) {
+        let mut previous = None;
         for (now, before) in of.into_iter().enumerate().take(self.parts.len()) {
             let instrument = earlier.instrument_of(before).map(str::to_string);
             self.set_instrument_of(now, instrument);
-            self.parts[now].label = earlier.parts.get(before).and_then(|p| p.label.clone());
+            let earlier = earlier.parts.get(before);
+            self.parts[now].label = earlier.and_then(|p| p.label.clone());
+            self.parts[now].transposition = earlier.and_then(|p| p.transposition.clone());
+            // Still, if it follows the same part.
+            let after = previous.is_some_and(|p| p + 1 == before);
+            self.parts[now].joined = after && earlier.is_some_and(|p| p.joined);
+            previous = Some(before);
         }
     }
 
@@ -1162,6 +1179,8 @@ impl Session {
             .map(|(i, part)| Player {
                 name: part.label.clone(),
                 instrument: self.instrument_of(i).map(str::to_string),
+                transposition: part.transposition.clone(),
+                joined: part.joined,
             })
             .collect()
     }
@@ -1172,6 +1191,8 @@ impl Session {
             let player = players.get(part).cloned().unwrap_or_default();
             self.set_instrument_of(part, player.instrument);
             self.parts[part].label = player.name;
+            self.parts[part].transposition = player.transposition;
+            self.parts[part].joined = part > 0 && player.joined;
         }
     }
 

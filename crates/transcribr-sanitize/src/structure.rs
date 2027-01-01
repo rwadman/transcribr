@@ -40,6 +40,10 @@ pub struct Structure {
 pub struct Player {
     pub name: Option<String>,
     pub instrument: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transposition: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub joined: bool,
 }
 
 /// One line of music.

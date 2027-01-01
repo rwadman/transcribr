@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 use transcribr_sanitize::{RawClef, RawMarkingKind, RawPage, Reread, Structure};
 
-use crate::Instrument;
+use transcribr_ir::Transpose;
 
 /// What a part has that the others must have too, bar by bar, with every
 /// multi-bar rest counted out.
@@ -84,16 +84,20 @@ pub enum About {
 
 impl Outline {
     /// The outline of a part whose recognized `pages` have the bars of
-    /// `structure`, some read again as in `reread`, played on `instrument`.
+    /// `structure`, some read again as in `reread`. `transposes` says how
+    /// each staff's part sounds, and `drums` that it's for a drum kit.
     pub fn of(
         pages: &[RawPage],
         structure: &Structure,
         reread: &[Reread],
-        instrument: Option<Instrument>,
+        transposes: &[Option<Transpose>],
+        drums: bool,
     ) -> Outline {
-        let shift = instrument
-            .and_then(|i| i.transpose)
-            .map_or(0, |t| t.chromatic as i32 * 7);
+        let shift_of = |part: usize| {
+            let own = transposes.get(part).copied().flatten();
+            own.map_or(0, |t| t.chromatic as i32 * 7)
+        };
+        let shift = shift_of(0);
         let applied = structure.apply_with(pages, reread);
         let measures = || {
             applied
@@ -102,8 +106,7 @@ impl Outline {
                 .flat_map(|s| &s.staves)
                 .flat_map(|s| &s.measures)
         };
-        let percussion = instrument.is_some_and(|i| i.name == "Drum Set")
-            || measures().find_map(|m| m.clef) == Some(RawClef::Percussion);
+        let percussion = drums || measures().find_map(|m| m.clef) == Some(RawClef::Percussion);
 
         // Rehearsal marks aren't in the structure: they're found by where
         // their bar is on the page.
@@ -136,12 +139,17 @@ impl Outline {
                     *key = change.unwrap_or(*key);
                 }
                 let written = keys.first().copied().unwrap_or(0);
-                let one_key = !percussion && keys.iter().all(|&k| k == written);
+                let sounds = |part: usize, key: i8| (key as i32 + shift_of(part)).rem_euclid(12);
+                let one_key = !percussion
+                    && keys
+                        .iter()
+                        .enumerate()
+                        .all(|(part, &k)| sounds(part, k) == sounds(0, written));
                 let form = &bar.structure;
                 let first = OutlineBar {
                     index,
                     time,
-                    key: one_key.then(|| (written as i32 + shift).rem_euclid(12)),
+                    key: one_key.then(|| sounds(0, written)),
                     written,
                     marks: [
                         (Mark::RepeatStart, form.repeat_start),
@@ -416,7 +424,9 @@ mod tests {
     }
 
     fn outline(s: &Structure, instrument: Option<&str>) -> Outline {
-        Outline::of(&[], s, &[], instrument.and_then(crate::instrument::parse))
+        let instrument = instrument.and_then(crate::instrument::parse);
+        let drums = instrument.is_some_and(|i| i.name == "Drum Set");
+        Outline::of(&[], s, &[], &[instrument.and_then(|i| i.transpose)], drums)
     }
 
     fn check(parts: &[(&Structure, Option<&str>)], own: usize) -> Vec<Disagreement> {

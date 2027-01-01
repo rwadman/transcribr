@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use transcribr_pipeline::compare::Outline;
 use transcribr_pipeline::{Adjust, Instrument, PlacedSnippet, RecognizedPage};
 use transcribr_sanitize::{
-    Bar, BarMarkings, Bounds, ChoiceError, Marking, RawPage, Reading, ReadingError, Reread,
+    Bar, BarMarkings, Bounds, ChoiceError, Marking, Player, RawPage, Reading, ReadingError, Reread,
     RereadLine, Session, SessionMeasure, Structure, SystemBars,
 };
 
@@ -346,12 +346,20 @@ impl Doc {
 
     /// The part as it compares with others.
     pub fn outline(&self) -> Outline {
-        let instrument = self
-            .session
-            .instrument
-            .as_deref()
-            .and_then(transcribr_pipeline::instrument::parse);
-        Outline::of(&self.raw, &self.structure, &self.reread, instrument)
+        // The bars know of parts put in since.
+        let players = if self.structure.players.len() > 1 {
+            self.structure.players.clone()
+        } else {
+            self.session.players()
+        };
+        let drums = self.session.instrument.as_deref() == Some("Drum Set");
+        Outline::of(
+            &self.raw,
+            &self.structure,
+            &self.reread,
+            &transcribr_pipeline::transposes(&players),
+            drums,
+        )
     }
 
     /// Adds the pages of `next` after this document's own: the same part
@@ -717,20 +725,26 @@ impl Doc {
         Ok(instrument.map(|i| i.name))
     }
 
-    /// Sets what `part` is played on, and what it's called (`None`: after
-    /// its instrument).
-    pub fn set_player(
-        &mut self,
-        part: usize,
-        instrument: Option<&str>,
-        label: Option<&str>,
-    ) -> Result<(), String> {
-        let instrument = known(instrument)?.map(|i| i.name);
+    /// Sets who plays `part`: what on, how that sounds, whether it's a staff
+    /// of the part above, and what it's called (`None`: after its
+    /// instrument).
+    pub fn set_player(&mut self, part: usize, player: &Player) -> Result<(), String> {
+        let instrument = known(player.instrument.as_deref())?.map(|i| i.name);
+        let transposition = player.transposition.clone();
+        if let Some(name) = &transposition {
+            if !transcribr_pipeline::instrument::transpositions().any(|t| t.0 == name) {
+                return Err(format!("unknown transposition {name:?}"));
+            }
+        }
         self.refresh();
         if part >= self.session.parts.len() {
             return Err("no such part".into());
         }
-        let mut label = label.map(str::trim).filter(|l| !l.is_empty());
+        let mut label = player
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|l| !l.is_empty());
         if self.session.instrument_of(part) != instrument {
             self.instrument_picked = true;
             // "Alto Sax 1" no longer fits what is now a flute part.
@@ -739,6 +753,8 @@ impl Doc {
         }
         let instrument = instrument.map(str::to_string);
         self.session.set_instrument_of(part, instrument);
+        self.session.parts[part].transposition = transposition;
+        self.session.parts[part].joined = part > 0 && player.joined;
         self.session.parts[part].label = None;
         // A name it would have anyway goes on following the instrument.
         let own = transcribr_pipeline::part_name(&self.session, part);
@@ -753,7 +769,7 @@ impl Doc {
     pub fn write(&mut self, mxl: bool) -> transcribr_pipeline::Written {
         self.refresh();
         let (score, _) = transcribr_pipeline::output_score(&self.session);
-        transcribr_pipeline::write(&score, mxl)
+        transcribr_pipeline::write_session(&self.session, &score, mxl)
     }
 }
 
@@ -885,7 +901,7 @@ pub(crate) fn png(image: &image::GrayImage) -> Vec<u8> {
 pub(crate) mod tests {
     use super::*;
     use transcribr_ir::Heading;
-    use transcribr_sanitize::{Player, RawClef, RawMeasure, RawStaff, RawSystem};
+    use transcribr_sanitize::{RawClef, RawMeasure, RawStaff, RawSystem};
 
     pub(crate) fn blank_page() -> RecognizedPage {
         let image = image::GrayImage::from_pixel(200, 100, image::Luma([255]));
@@ -1449,7 +1465,7 @@ pub(crate) mod tests {
     fn names_follow_the_parts_as_the_bars_say() {
         let player = |name: &str| Player {
             name: Some(name.into()),
-            instrument: None,
+            ..Player::default()
         };
         let names = |doc: &Doc| -> Vec<Option<String>> {
             let parts = doc.session.parts.iter();
@@ -1480,9 +1496,42 @@ pub(crate) mod tests {
         assert_eq!(names(&doc), [None, Some("Lead".to_string())]);
 
         // Named afterwards, the bars say so too.
-        doc.set_player(0, Some("Flute"), Some("Solo")).unwrap();
+        let solo = Player {
+            instrument: Some("Flute".into()),
+            ..player("Solo")
+        };
+        doc.set_player(0, &solo).unwrap();
         assert_eq!(doc.structure.players, doc.session.players());
         assert_eq!(doc.structure.players[0].name.as_deref(), Some("Solo"));
+
+        // As one instrument, at a pitch of its own.
+        let piano = Player {
+            instrument: Some("Piano".into()),
+            transposition: Some("b-flat".into()),
+            ..Player::default()
+        };
+        doc.set_player(0, &piano).unwrap();
+        let below = Player {
+            joined: true,
+            ..Player::default()
+        };
+        doc.set_player(1, &below).unwrap();
+        let xml = String::from_utf8(doc.write(false).bytes).unwrap();
+        for (what, count) in [
+            ("<score-part ", 1),
+            ("<staves>2</staves>", 1),
+            ("<chromatic>-2</chromatic>", 1),
+        ] {
+            assert_eq!(xml.matches(what).count(), count, "{what}");
+        }
+        // The first has none above it, and not every name is one.
+        doc.set_player(0, &below).unwrap();
+        assert!(!doc.session.parts[0].joined);
+        let odd = Player {
+            transposition: Some("h".into()),
+            ..Player::default()
+        };
+        assert!(doc.set_player(0, &odd).is_err());
     }
 
     #[test]

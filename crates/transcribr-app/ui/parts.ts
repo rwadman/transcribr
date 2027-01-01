@@ -40,11 +40,60 @@ export interface PlayerView {
   /// The name was printed or given, and isn't just the instrument's.
   named: boolean;
   instrument: string | null;
+  /// How it sounds, if not as its instrument usually does.
+  transposition: string | null;
+  /// It is a further staff of the part above.
+  joined: boolean;
 }
 
-export interface Players {
-  players: PlayerView[];
-  instruments: string[];
+/// What a part can be played on, and how it can sound.
+export interface Choices {
+  /// `usual`: the transposition it has if none is set.
+  instruments: { name: string; usual: string | null }[];
+  transpositions: { name: string; label: string }[];
+}
+
+/// A menu of instruments, and one of transpositions that says what is usual
+/// for that instrument.
+export function instrumentMenu({ instruments }: Choices, chosen: string | null): HTMLSelectElement {
+  const select = document.createElement("select");
+  select.append(
+    new Option("Instrument not set", "", false, chosen === null),
+    ...instruments.map(({ name }) => new Option(name, name, false, name === chosen)),
+  );
+  return select;
+}
+
+export function transpositionMenu(
+  { instruments, transpositions }: Choices,
+  instrument: string | null,
+  chosen: string | null,
+): HTMLSelectElement {
+  const usual = instruments.find((i) => i.name === instrument)?.usual ?? "concert";
+  const select = document.createElement("select");
+  // The usual one can have been chosen, before the instrument was.
+  const own = chosen === usual ? null : chosen;
+  for (const { name, label } of transpositions) {
+    if (name === usual) select.prepend(new Option(instrument ? `${label} (usual)` : label, "", false, own === null));
+    else select.append(new Option(label, name, false, name === own));
+  }
+  return select;
+}
+
+export type Files = "one" | "disagreeing" | "each";
+
+/// How the score is made into files (see src/project.rs).
+export interface Making {
+  files: Files;
+  write_out_repeats: boolean;
+  same_keys: boolean;
+}
+
+/// What exporting makes.
+export interface Plan {
+  making: Making;
+  files: { name: string; parts: string[]; bars: number; warnings: string[] }[];
+  mended: string[];
 }
 
 export interface ProjectView {

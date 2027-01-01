@@ -81,7 +81,11 @@ should work, but aren't tested.
 open later to go on. Each window has a piece of its own: open another in a new
 window from the ☰ menu.
 
-The instruments are found in the sheet, and can be changed when you export.
+The instruments are found in the sheet, and can be changed in the list of
+staves when you check the bars, or when you export. Parts of different lengths
+or in different keys are made to fit where that can be done without changing
+what they play, or can go in files of their own.
+
 In Settings (⌘, or Ctrl+,) you can choose a light or dark window, a MuseScore
 file as the template for the look of your scores, where MuseScore is if the app
 can't find it, and the keys. Scores can be saved for MuseScore without having it

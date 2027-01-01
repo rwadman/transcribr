@@ -17,7 +17,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::doc::{next_id, Doc, PageSize};
-use crate::project::Project;
+use crate::project::{Making, Project};
 
 pub const EXTENSION: &str = "transcribr";
 
@@ -82,6 +82,7 @@ struct Part {
 #[derive(Serialize)]
 struct OnePart {
     version: u32,
+    making: Making,
     #[serde(flatten)]
     part: Part,
 }
@@ -91,6 +92,10 @@ struct Parts {
     version: u32,
     /// The part being worked on.
     current: usize,
+    /// How the score is made into files. Older versions of the app don't
+    /// say.
+    #[serde(default)]
+    making: Making,
     parts: Vec<Part>,
 }
 
@@ -98,6 +103,8 @@ struct Parts {
 #[derive(Deserialize)]
 struct Version {
     version: u32,
+    #[serde(default)]
+    making: Making,
 }
 
 /// Whether `path` is saved work rather than a sheet, by its name or, if
@@ -145,12 +152,14 @@ fn write<W: Write + Seek>(project: &Project, to: W) -> Result<W, String> {
         serde_json::to_vec(&Parts {
             version: PARTS + left_out + regrouped,
             current: project.current_index(),
+            making: project.making,
             parts,
         })
     } else {
         let part = parts.pop().ok_or("there is nothing to save")?;
         serde_json::to_vec(&OnePart {
             version: ONE_PART + left_out + regrouped,
+            making: project.making,
             part,
         })
     }
@@ -198,7 +207,8 @@ fn read<R: Read + Seek>(from: R) -> Result<Project, String> {
         Ok(bytes)
     };
     let json = entry("work.json")?;
-    let Version { version } = serde_json::from_slice(&json).map_err(|e| damaged(e.to_string()))?;
+    let Version { version, making } =
+        serde_json::from_slice(&json).map_err(|e| damaged(e.to_string()))?;
     if version > PARTS + LEFT_OUT + REGROUPED {
         return Err("it was saved by a newer version of transcribr".into());
     }
@@ -206,7 +216,9 @@ fn read<R: Read + Seek>(from: R) -> Result<Project, String> {
     if version % 2 == ONE_PART {
         let part: Part = serde_json::from_slice(&json).map_err(|e| damaged(e.to_string()))?;
         let doc = part.into_doc(None, entry)?;
-        return Ok(Project::new(vec![doc], 0));
+        let mut project = Project::new(vec![doc], 0);
+        project.making = making;
+        return Ok(project);
     }
     let work: Parts = serde_json::from_slice(&json).map_err(|e| damaged(e.to_string()))?;
     if work.parts.is_empty() {
@@ -218,7 +230,9 @@ fn read<R: Read + Seek>(from: R) -> Result<Project, String> {
         .enumerate()
         .map(|(p, part)| part.into_doc(Some(p), &mut entry))
         .collect::<Result<_, _>>()?;
-    Ok(Project::new(docs, work.current))
+    let mut project = Project::new(docs, work.current);
+    project.making = work.making;
+    Ok(project)
 }
 
 fn damaged(e: String) -> String {
@@ -457,8 +471,8 @@ mod tests {
         assert_eq!(after.current().pages, before.current().pages);
         assert_eq!(after.current().originals, before.current().originals);
         assert_eq!(
-            after.write().unwrap().musicxml,
-            before.write().unwrap().musicxml
+            after.write().unwrap().files[0].musicxml,
+            before.write().unwrap().files[0].musicxml
         );
     }
 
@@ -491,8 +505,8 @@ mod tests {
             assert_eq!(opened(a), opened(b));
         }
         assert_eq!(
-            after.write().unwrap().musicxml,
-            before.write().unwrap().musicxml
+            after.write().unwrap().files[0].musicxml,
+            before.write().unwrap().files[0].musicxml
         );
     }
 
@@ -511,7 +525,7 @@ mod tests {
         let mut after = read(with_json(&work.to_string())).unwrap();
         assert_eq!(after.docs().len(), 1);
         // The score has the bars as they were left.
-        let score = after.write().unwrap().musicxml;
+        let score = after.write().unwrap().files[0].musicxml.clone();
         assert_eq!(score.matches("<measure ").count(), 1);
     }
 

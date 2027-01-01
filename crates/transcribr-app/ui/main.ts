@@ -60,8 +60,12 @@ import {
   inPart,
   instrumentSelect,
   PartView,
-  Players,
   PlayerView,
+  Choices,
+  instrumentMenu,
+  Making,
+  Plan,
+  transpositionMenu,
   progressOf,
   ProjectView,
   warningNote,
@@ -105,9 +109,12 @@ import {
   barCount,
   barOn,
   partCount,
+  headOf,
+  Player,
+  playersOf,
+  setPlayerOf,
   partNames,
   partsOf,
-  renamePart,
   sameParts,
   setPart,
   barNumbers as numberBars,
@@ -214,11 +221,14 @@ interface OpenedFiles extends Opened {
 }
 
 interface Exported {
-  path: string;
+  /// One, or several where the parts are in files of their own.
+  paths: string[];
   /// The parts that failed the final check and are blank.
   blank: string[];
   /// Where the parts don't agree.
   warnings: string[];
+  /// What was done to parts so that they fit with the others.
+  mended: string[];
   /// What else didn't go as set.
   note: string | null;
 }
@@ -2249,6 +2259,11 @@ function showBar(key: BarKey | null) {
 
 /// The staff whose part is being given a name, on the selected line.
 let renaming: number | null = null;
+/// The menu of its form last used, which keeps the focus.
+let renamingAt = "";
+
+/// What parts can be played on.
+let choices: Choices = { instruments: [], transpositions: [] };
 
 /// The staves of a line, by the part each is: that can be corrected where who
 /// plays changes, and named, and the staves taken out or apart.
@@ -2269,7 +2284,7 @@ function showStaves(line: number) {
     const name = names[part];
     const row = el("li", { className: `staff-row${own.length > 1 && staff === currentStaff ? " own" : ""}` });
     if (staff === renaming) {
-      row.append(nameField(part));
+      row.append(playerForm(part));
       return row;
     }
     const pick = el("button", { className: "staff-pick", title: `${name}: show it on the page` }, name);
@@ -2284,7 +2299,7 @@ function showStaves(line: number) {
       );
     }
     tools.append(
-      tool("rename", `Rename ${name}`, "Rename this part", () => {
+      tool("rename", `Name and instrument of ${name}`, "Name, instrument and transposition of this part", () => {
         renaming = staff;
         showStaves(line);
       }),
@@ -2303,6 +2318,18 @@ function showStaves(line: number) {
       changed();
     });
     tools.append(el("span", { className: "icon-select" }, icon("swap"), select));
+    if (part > 0 && own[staff - 1] === part - 1) {
+      const joined = !!playersOf(bars)[part].joined;
+      const title = joined
+        ? "A part of its own again"
+        : "The same instrument as the staff above: one part of several staves, as a piano's";
+      const button = tool("brace", joined ? `Make ${name} a part of its own` : `${name}: same instrument as the staff above`, title, () => {
+        if (setPlayerOf(bars, part, { ...playersOf(bars)[part], joined: !joined })) changed();
+      });
+      button.classList.toggle("on", joined);
+      button.ariaPressed = String(joined);
+      tools.append(button);
+    }
     if (own.length > 1) {
       const key = staff === currentStaff && selected === "staff" ? " (⌫)" : "";
       tools.append(tool("remove", `Remove ${name}'s staff`, `Remove this staff${key}`, () => removeStaff(line, staff)));
@@ -2317,9 +2344,10 @@ function showStaves(line: number) {
   const top = at.offsetTop - list.offsetTop;
   if (top < list.scrollTop) list.scrollTop = top;
   else if (top + at.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = top + at.offsetHeight - list.clientHeight;
-  const field = list.querySelector("input");
+  // The field that was just changed, or the name.
+  const field = list.querySelector<HTMLElement>(`[data-field="${renamingAt}"]`) ?? list.querySelector("input");
   field?.focus({ preventScroll: true });
-  field?.select();
+  if (field instanceof HTMLInputElement) field.select();
   const join = (id: string, other: number) => {
     const button = $<HTMLButtonElement>(id);
     button.hidden = !canGroup(bars, line, other);
@@ -2343,31 +2371,78 @@ function showStaves(line: number) {
   ].filter(Boolean).join(" ");
 }
 
-/// A field for part `part`'s name, in the place of its row.
-function nameField(part: number) {
-  const player = bars.players?.[part];
-  const field = el("input", {
+/// Fields for who plays part `part`, in the place of its row. For a further
+/// staff of an instrument they are those of the whole of it.
+function playerForm(of: number) {
+  const part = headOf(playersOf(bars), of);
+  const player = playersOf(bars)[part];
+  const name = el("input", {
     type: "text",
-    value: player?.name ?? player?.instrument ?? "",
-    placeholder: player?.instrument ?? "Name, such as Flute 1",
+    value: player.name ?? player.instrument ?? "",
+    placeholder: player.instrument ?? "Name, such as Flute 1",
     ariaLabel: "Name of the part",
     spellcheck: false,
   });
-  const done = (keep: boolean) => {
+  const instrument = instrumentMenu(choices, player.instrument);
+  instrument.ariaLabel = "Instrument";
+  const transposition = transpositionMenu(choices, player.instrument, player.transposition ?? null);
+  transposition.ariaLabel = "Transposition";
+  const use = (): boolean => {
+    const now: Player = {
+      ...player,
+      name: name.value,
+      instrument: instrument.value || null,
+      transposition: transposition.value || null,
+    };
+    // Named after its instrument: after the new one, then.
+    if (player.instrument && name.value.trim() === player.instrument) now.name = null;
+    return setPlayerOf(bars, part, now);
+  };
+  const close = (keep: boolean) => {
     if (renaming === null) return;
     renaming = null;
-    if (keep && renamePart(bars, part, field.value)) changed();
+    renamingAt = "";
+    document.removeEventListener("pointerdown", outside, true);
+    if (keep && use()) changed();
     else if (currentBar) showBar(currentBar);
   };
-  field.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" && e.key !== "Escape") return;
+  // Menus and buttons don't take the focus everywhere, so a click is what
+  // says that it's done.
+  const outside = (e: Event) => {
+    if (!form.isConnected) document.removeEventListener("pointerdown", outside, true);
+    else if (!form.contains(e.target as Node)) close(true);
+  };
+  document.addEventListener("pointerdown", outside, true);
+  for (const [field, select] of Object.entries({ instrument, transposition })) {
+    select.dataset.field = field;
+    select.addEventListener("change", () => {
+      renamingAt = field;
+      if (use()) changed();
+    });
+  }
+  const done = el("button", {}, "Done");
+  done.addEventListener("click", () => close(true));
+  const form = el(
+    "div",
+    { className: "player-form" },
+    name,
+    el("label", {}, el("span", {}, "Instrument"), instrument),
+    el("label", {}, el("span", {}, "Sounds in"), transposition),
+    done,
+  );
+  form.addEventListener("keydown", (e) => {
+    // A menu opens and closes by these.
+    const typing = e.target === name && (e.key === "Enter" || e.key === "Escape");
+    if (e.target !== done) e.stopPropagation();
+    if (!typing) return;
     e.preventDefault();
-    e.stopPropagation();
-    done(e.key === "Enter");
+    close(e.key === "Enter");
   });
-  // Not when it only goes as the list is drawn anew.
-  field.addEventListener("blur", () => field.isConnected && done(true));
-  return field;
+  form.addEventListener("focusout", (e) => {
+    const to = e.relatedTarget as Node | null;
+    if (to && form.isConnected && !form.contains(to)) close(true);
+  });
+  return form;
 }
 
 function selectStaff(staff: number) {
@@ -4541,7 +4616,7 @@ function editorKey(e: KeyboardEvent): boolean {
 async function showExport() {
   try {
     await refreshParts();
-    showPlayers(await invoke<Players>("players"));
+    showPlayers(await invoke<PlayerView[]>("players"));
   } catch (e) {
     toast(String(e));
     return;
@@ -4552,7 +4627,7 @@ async function showExport() {
   const checked = project.parts.reduce((n, p) => n + p.checked, 0);
   const left = project.parts.reduce((n, p) => n + p.flagged, 0);
   const open = project.parts.filter((p) => !p.bars_checked).length;
-  const parts = many ? project.parts.length : doc!.session.parts.length;
+  const parts = scoreParts;
   $("export-title").textContent = left || (many && open) ? "Export with bars still to check" : "Ready to export";
   $("export-summary").textContent = [
     `${bars} bar${bars === 1 ? "" : "s"}`,
@@ -4570,6 +4645,9 @@ async function showExport() {
         : "transcribr was sure of the notes in the bars you haven't checked, but it can be wrong: compare them with the page.";
   $("export-result").textContent = "";
   $("export-warnings").replaceChildren();
+  // Of this score, once it's known.
+  $("making").hidden = true;
+  void plan();
   $("export-parts").hidden = !many;
   $("export-parts").replaceChildren(
     ...(many
@@ -4590,54 +4668,128 @@ async function showExport() {
   show("export");
 }
 
-/// Who plays each part, to be changed: a name for it, and its instrument.
-function showPlayers({ players, instruments }: Players) {
+/// How many parts the score has; the staves of one instrument are one.
+let scoreParts = 0;
+
+/// Who plays each part, to be changed: a name for it, its instrument and how
+/// that sounds. Staves under each other in a sheet can be one instrument's.
+function showPlayers(players: PlayerView[]) {
   // Where the focus is stays, though the fields are new.
   const focused = document.activeElement instanceof HTMLElement ? document.activeElement.dataset.player : undefined;
+  scoreParts = players.filter((p) => !p.joined).length;
   $("players").replaceChildren(
     ...players.map((p, i) => {
+      const join = () => {
+        const label = p.joined ? "Separate" : "Same instrument as above";
+        const button = el("button", { className: "link", ariaLabel: `Part ${i + 1}: ${label}` }, label);
+        button.dataset.player = `${i}/joined`;
+        button.addEventListener("click", () => setPlayer(p, { joined: !p.joined }));
+        return button;
+      };
+      if (p.joined) {
+        const head = headOf(players, i);
+        return el("li", { className: "joined" }, el("span", {}, `Staff ${i - head + 1} of ${players[head].name}`), join());
+      }
       const name = el("input", { type: "text", value: p.name, placeholder: "Name", ariaLabel: `Name of part ${i + 1}`, spellcheck: false });
       name.dataset.player = `${i}/name`;
-      name.addEventListener("change", () => setPlayer(p, p.instrument, name.value));
+      name.addEventListener("change", () => setPlayer(p, { name: name.value }));
       name.addEventListener("keydown", (e) => {
         if (e.key === "Enter") name.blur();
       });
-      const select = el("select", { ariaLabel: `Instrument of part ${i + 1}` });
-      select.dataset.player = `${i}/instrument`;
-      select.append(
-        new Option("Not set (concert pitch)", "", false, p.instrument === null),
-        ...instruments.map((n) => new Option(n, n, false, n === p.instrument)),
-      );
-      select.addEventListener("change", () => setPlayer(p, select.value || null, p.named ? p.name : null));
-      return el("li", {}, name, select);
+      const instrument = instrumentMenu(choices, p.instrument);
+      instrument.ariaLabel = `Instrument of part ${i + 1}`;
+      instrument.dataset.player = `${i}/instrument`;
+      instrument.addEventListener("change", () => setPlayer(p, { instrument: instrument.value || null }));
+      const transposition = transpositionMenu(choices, p.instrument, p.transposition);
+      transposition.ariaLabel = `Transposition of part ${i + 1}`;
+      transposition.title = "How it sounds, from what is written";
+      transposition.dataset.player = `${i}/transposition`;
+      transposition.addEventListener("change", () => setPlayer(p, { transposition: transposition.value || null }));
+      return el("li", {}, name, instrument, transposition, ...(p.part > 0 ? [join()] : []));
     }),
   );
   if (focused) document.querySelector<HTMLElement>(`[data-player="${focused}"]`)?.focus();
-  const unset = players.filter((p) => p.instrument === null).length;
+  const own = players.filter((p) => !p.joined);
+  const unset = own.filter((p) => p.instrument === null).length;
   $("players-hint").textContent =
-    (unset ? `${unset === players.length ? "The sheet didn't say who plays." : `${unset} of them couldn't be told from the sheet.`} ` : "Found in the sheet. ") +
-    "The instrument sets the sound and the transposition in MuseScore; the name is what's printed.";
+    (unset ? `${unset === own.length ? "The sheet didn't say who plays." : `${unset} of them couldn't be told from the sheet.`} ` : "Found in the sheet. ") +
+    "The name is what's printed, the instrument sets the sound, and the last menu how far from what is written it sounds.";
 }
 
-/// `name`: as typed, or `null` to call it after its instrument.
-async function setPlayer({ doc: at, part }: PlayerView, instrument: string | null, name: string | null) {
+/// Changes who plays a part. A `name` is as typed; without one, a part
+/// called after its instrument still is.
+async function setPlayer(p: PlayerView, change: Partial<Player>) {
+  const { doc: at, part, transposition, joined, instrument } = p;
+  const player: Player = { name: p.named ? p.name : null, instrument, transposition, joined, ...change };
   try {
-    const now = await invoke<Players>("set_player", { doc: at, part, instrument, name });
+    const now = await invoke<PlayerView[]>("set_player", { doc: at, part, player });
     showPlayers(now);
     // The bars say who plays, too.
     if (project.parts[at]?.current) {
-      bars.players = now.players
+      bars.players = now
         .filter((p) => p.doc === at)
-        .map((p) => ({ name: p.named ? p.name : null, instrument: p.instrument }));
+        .map((p): Player => ({ name: p.named ? p.name : null, instrument: p.instrument, transposition: p.transposition, joined: p.joined }));
     }
     markChanged();
     $("export-result").textContent = "";
+    void plan();
     await refreshParts();
   } catch (e) {
     toast(String(e));
-    showPlayers(await invoke<Players>("players"));
+    showPlayers(await invoke<PlayerView[]>("players"));
   }
 }
+
+let planned = 0;
+
+/// Shows which files exporting makes and what is mended in them, after
+/// changing how if `making` says.
+async function plan(making: Making | null = null) {
+  const own = ++planned;
+  // One part has none to fit with.
+  if (!making && scoreParts < 2) {
+    $("making").hidden = true;
+    return;
+  }
+  try {
+    const made = await invoke<Plan>("export_plan", { making });
+    if (making) {
+      markChanged();
+      $("export-result").textContent = "";
+      $("export-warnings").replaceChildren();
+    }
+    // Something was changed since.
+    if (own === planned) showPlan(made);
+  } catch (e) {
+    toast(String(e));
+  }
+}
+
+function showPlan({ making, files, mended }: Plan) {
+  $("making").hidden = false;
+  for (const radio of document.querySelectorAll<HTMLInputElement>('input[name="files"]')) radio.checked = radio.value === making.files;
+  $<HTMLInputElement>("write-out-repeats").checked = making.write_out_repeats;
+  $<HTMLInputElement>("same-keys").checked = making.same_keys;
+  const list = (names: string[]) => names.join(", ").replace(/, ([^,]*)$/, " and $1");
+  $("plan-files").hidden = files.length < 2;
+  $("plan-files").replaceChildren(
+    ...files.map((f) => el("li", {}, el("b", {}, f.name), `: ${list(f.parts)} · ${f.bars} bar${f.bars === 1 ? "" : "s"}`)),
+  );
+  const warnings = files.flatMap((f) => f.warnings);
+  $("plan-notes").replaceChildren(
+    ...mended.map((m) => el("li", { className: "mended" }, m)),
+    ...warnings.map((w) => el("li", {}, w)),
+  );
+}
+
+function makingNow(): Making {
+  return {
+    files: document.querySelector<HTMLInputElement>('input[name="files"]:checked')!.value as Making["files"],
+    write_out_repeats: $<HTMLInputElement>("write-out-repeats").checked,
+    same_keys: $<HTMLInputElement>("same-keys").checked,
+  };
+}
+$("making").addEventListener("change", () => plan(makingNow()));
 
 function showExported(done: string, { blank, warnings, note }: Exported) {
   const lost =
@@ -4653,12 +4805,16 @@ function showExported(done: string, { blank, warnings, note }: Exported) {
   );
 }
 
+/// The file, or how many and what they are called.
+const filesSaved = (paths: string[], name: (path: string) => string) =>
+  paths.length === 1 ? name(paths[0]) : `${paths.length} files: ${paths.map(baseName).join(", ")}`;
+
 async function save() {
   const button = $<HTMLButtonElement>("save");
   button.disabled = true;
   try {
     const saved = await invoke<Exported | null>("export");
-    if (saved) showExported(`Saved ${saved.path}.`, saved);
+    if (saved) showExported(`Saved ${filesSaved(saved.paths, (p) => p)}.`, saved);
   } catch (e) {
     toast(String(e));
   } finally {
@@ -4700,7 +4856,7 @@ async function openInMuseScore() {
   try {
     // `null`: it had to be saved first, and they changed their mind.
     const opened = await invoke<Exported | null>("open_in_musescore");
-    if (opened) showExported(`Opening ${baseName(opened.path)} in MuseScore…`, opened);
+    if (opened) showExported(`Opening ${filesSaved(opened.paths, baseName)} in MuseScore…`, opened);
   } catch (e) {
     toast(String(e));
   } finally {
@@ -5039,6 +5195,7 @@ startAdjust();
 labelKeys();
 tauri.event.listen<Settings>("settings", (e) => settingsChanged(e.payload));
 invoke<Settings>("settings").then(settingsChanged);
+invoke<Choices>("instruments").then((all) => (choices = all));
 
 invoke<string[]>("initial_files").then((paths) => {
   if (paths.length) openFiles(paths);

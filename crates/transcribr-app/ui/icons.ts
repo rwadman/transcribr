@@ -9,6 +9,8 @@ const ICONS = {
   "group-below": '<path d="M3 4h14M3 7h14M3 17h14M10 9v5M7.5 12l2.5 2.5L12.5 12" />',
   /// Cut between two staves.
   separate: '<path d="M4 4h12M4 16h12M3 10h2.5M8.7 10h2.6M14.5 10H17" />',
+  /// Two staves of one instrument.
+  brace: '<path d="M8 5h9M8 15h9M6 3C3.5 3 5.5 8.8 3 10c2.5 1.2.5 7 3 7" />',
   /// To another part.
   swap: '<path d="M4 7h11M12 4l3 3-3 3M16 13H5M8 10l-3 3 3 3" />',
   rename: '<path d="M4 16l.8-3.4L13 4.4a1.4 1.4 0 0 1 2 0l.6.6a1.4 1.4 0 0 1 0 2L7.4 15.2zM11.5 6l2.5 2.5" />',

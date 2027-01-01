@@ -96,7 +96,8 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
     // counting the current measure while it is open.
     let mut multi_rest_remaining: u32 = 0;
     let mut tuplet_open = false;
-    let mut wedge_open = false;
+    // The numbers of the hairpins open.
+    let mut open_wedges: Vec<String> = Vec::new();
     // The numbers of the slurs open in the current part.
     let mut open_slurs: Vec<String> = Vec::new();
     let mut measure_has_notes = false;
@@ -112,7 +113,7 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                 let name = String::from_utf8_lossy(e.name().as_ref()).to_string();
                 match name.as_str() {
                     "part" => {
-                        if wedge_open {
+                        if !open_wedges.is_empty() {
                             return Err(CheckError::BadWedge {
                                 part_id: current_part.clone(),
                                 measure_number: current_measure.clone(),
@@ -177,23 +178,26 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
                         }
                     }
                     "wedge" => {
-                        let kind = e
-                            .attributes()
-                            .flatten()
-                            .find(|a| a.key.as_ref() == b"type")
-                            .map(|a| a.value.to_vec());
-                        let bad = match kind.as_deref() {
-                            Some(b"crescendo") | Some(b"diminuendo") => {
-                                std::mem::replace(&mut wedge_open, true)
-                            }
-                            Some(b"stop") => !std::mem::replace(&mut wedge_open, false),
-                            _ => false,
+                        let attribute = |name: &[u8]| {
+                            e.attributes()
+                                .flatten()
+                                .find(|a| a.key.as_ref() == name)
+                                .map(|a| String::from_utf8_lossy(&a.value).to_string())
                         };
-                        if bad {
-                            return Err(CheckError::BadWedge {
-                                part_id: current_part.clone(),
-                                measure_number: current_measure.clone(),
-                            });
+                        let number = attribute(b"number").unwrap_or_else(|| "1".to_string());
+                        let open = open_wedges.iter().position(|n| *n == number);
+                        match (attribute(b"type").as_deref(), open) {
+                            (Some("crescendo" | "diminuendo"), None) => open_wedges.push(number),
+                            (Some("stop"), Some(at)) => {
+                                open_wedges.remove(at);
+                            }
+                            (Some("crescendo" | "diminuendo" | "stop"), _) => {
+                                return Err(CheckError::BadWedge {
+                                    part_id: current_part.clone(),
+                                    measure_number: current_measure.clone(),
+                                });
+                            }
+                            _ => {}
                         }
                     }
                     "slur" => {
@@ -365,7 +369,7 @@ pub fn check_musicxml(xml: &str) -> Result<(), CheckError> {
         }
     }
 
-    if wedge_open {
+    if !open_wedges.is_empty() {
         return Err(CheckError::BadWedge {
             part_id: current_part,
             measure_number: current_measure,
