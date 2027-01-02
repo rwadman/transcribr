@@ -10,17 +10,18 @@ import {
   keyName,
   keys,
   partCount,
+  Player,
   span,
   Structure,
   timeName,
 } from "./structure.js";
 
 export interface PartView {
-  /// Its file's name, without what all the parts' names share.
+  /// The name it was given, or else its file's, without what all the
+  /// parts' names share.
   label: string;
-  instrument: string | null;
-  /// Instruments to choose from; none for a score of several staves.
-  instruments: string[];
+  /// Who plays each of its staves: one, or those of a score.
+  players: Player[];
   bars: number;
   bars_checked: boolean;
   flagged: number;
@@ -123,18 +124,12 @@ export function progressOf(part: PartView): { text: string; done: boolean } {
   return n ? { text: `${n} bar${n === 1 ? "" : "s"} to check`, done: false } : { text: "Nothing left to check", done: true };
 }
 
-/// The part's own name already says its instrument.
-export const inPart = (part: PartView) =>
-  !!part.instrument && part.label.toLowerCase().includes(part.instrument.toLowerCase());
+/// The only one who plays `part`; not for a score of several.
+export const playerOf = ({ players }: PartView): Player | null =>
+  players.length && players.every((p, i) => i === 0 || p.joined) ? players[0] : null;
 
-export function instrumentSelect(part: PartView): HTMLSelectElement {
-  const select = document.createElement("select");
-  select.append(
-    new Option("Not set (concert pitch)", "", false, part.instrument === null),
-    ...part.instruments.map((name) => new Option(name, name, false, name === part.instrument)),
-  );
-  return select;
-}
+/// The part's own name already says its instrument.
+export const inPart = (part: PartView, instrument: string) => part.label.toLowerCase().includes(instrument.toLowerCase());
 
 const MARKS: Record<Mark, string> = {
   repeat_start: "a start repeat",

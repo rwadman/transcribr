@@ -926,21 +926,6 @@ async fn staves_seen(state: Here, index: usize) -> Result<missed::SeenPage, Stri
         .map_err(|e| e.to_string())
 }
 
-/// Sets what a part (of a single-part sheet) is played on; `None` leaves
-/// it unnamed at concert pitch. Returns the name as stored.
-#[tauri::command]
-fn set_instrument(
-    state: Here,
-    part: usize,
-    name: Option<String>,
-) -> Result<Option<&'static str>, String> {
-    state.change(|project| {
-        let name = project.part(part)?.set_instrument(name.as_deref())?;
-        project.changed();
-        Ok(name)
-    })
-}
-
 /// What a part can be played on, and how it can sound.
 #[derive(Serialize)]
 struct Choices {
@@ -1660,7 +1645,6 @@ fn main() {
             lookalikes,
             markings,
             set_markings,
-            set_instrument,
             instruments,
             players,
             set_player,

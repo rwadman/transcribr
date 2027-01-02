@@ -67,7 +67,9 @@ instrument and transposition, and the brace makes a staff one instrument with
 the staff above it, as a piano's two. A piano, organ, harp or accordion whose
 two staves are found by name is one instrument from the start.
 If no names are printed, a soloist can't be told from the choir's first part:
-choose "A new part" there.
+choose "A new part" there. A chart of a single staff has the pencil there too,
+and in a score made of several files the selected one has the same fields in
+the list of parts on the left.
 
 Staves that can be seen on the page but are on no line are pointed out in
 the Bars step, with a dashed orange outline: a whole system as one, or the

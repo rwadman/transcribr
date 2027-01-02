@@ -346,13 +346,9 @@ impl Doc {
 
     /// The part as it compares with others.
     pub fn outline(&self) -> Outline {
-        // The bars know of parts put in since.
-        let players = if self.structure.players.len() > 1 {
-            self.structure.players.clone()
-        } else {
-            self.session.players()
-        };
-        let drums = self.session.instrument.as_deref() == Some("Drum Set");
+        let players = self.players();
+        let drums =
+            matches!(players.as_slice(), [only] if only.instrument.as_deref() == Some("Drum Set"));
         Outline::of(
             &self.raw,
             &self.structure,
@@ -715,14 +711,23 @@ impl Doc {
         self.session.markings(part, measure)
     }
 
-    /// Sets what the part is played on (`None`: unnamed, concert pitch).
-    /// Returns the instrument's name as stored.
-    pub fn set_instrument(&mut self, name: Option<&str>) -> Result<Option<&'static str>, String> {
-        let instrument = known(name)?;
-        self.session.instrument = instrument.map(|i| i.name.to_string());
-        self.instrument_picked = true;
-        self.note_players();
-        Ok(instrument.map(|i| i.name))
+    /// Who plays each part, also as just set in the bars.
+    pub fn players(&self) -> Vec<Player> {
+        if !self.stale || self.structure.players.is_empty() {
+            return self.session.players();
+        }
+        let mut players = self.structure.players.clone();
+        // Nothing is known yet of a part just put in.
+        let parts = self.structure.systems.iter();
+        let count = parts.map(|l| {
+            l.parts
+                .iter()
+                .map(|p| p + 1)
+                .max()
+                .unwrap_or(l.staves.len())
+        });
+        players.resize(count.max().unwrap_or(1).max(1), Player::default());
+        players
     }
 
     /// Sets who plays `part`: what on, how that sounds, whether it's a staff
@@ -1129,6 +1134,14 @@ pub(crate) mod tests {
         assert_eq!(doc.session.instrument.as_deref(), Some("Tenor Saxophone"));
     }
 
+    /// Someone without a name who plays `instrument`.
+    pub fn on(instrument: Option<&str>) -> Player {
+        Player {
+            instrument: instrument.map(str::to_string),
+            ..Player::default()
+        }
+    }
+
     #[test]
     fn the_instrument_is_guessed_and_can_be_changed() {
         let mut doc = Doc::new(
@@ -1139,18 +1152,16 @@ pub(crate) mod tests {
         let tenor = String::from_utf8(doc.write(false).bytes).unwrap();
         assert!(tenor.contains("<octave-change>-1</octave-change>"));
 
-        assert_eq!(
-            doc.set_instrument(Some("alto sax")),
-            Ok(Some("Alto Saxophone"))
-        );
+        doc.set_player(0, &on(Some("alto sax"))).unwrap();
+        assert_eq!(doc.session.instrument.as_deref(), Some("Alto Saxophone"));
         let alto = String::from_utf8(doc.write(false).bytes).unwrap();
         assert!(alto.contains("<part-name>Alto Saxophone</part-name>"));
         assert!(alto.contains("<chromatic>-9</chromatic>"));
 
-        assert_eq!(doc.set_instrument(None), Ok(None));
+        doc.set_player(0, &on(None)).unwrap();
         let plain = String::from_utf8(doc.write(false).bytes).unwrap();
         assert!(!plain.contains("<transpose>"));
-        assert!(doc.set_instrument(Some("kazoo")).is_err());
+        assert!(doc.set_player(0, &on(Some("kazoo"))).is_err());
     }
 
     #[test]
@@ -1174,13 +1185,13 @@ pub(crate) mod tests {
             heading: page.layout.heading.clone(),
         }];
         doc.set_structure(lines);
-        doc.set_instrument(Some("tenor sax")).unwrap();
+        doc.set_player(0, &on(Some("tenor sax"))).unwrap();
         let score = String::from_utf8(doc.write(false).bytes).unwrap();
         assert!(score.contains("<work-title>All of Me</work-title>"));
         assert!(score.contains("Gerald Marks</creator>"));
         assert!(score.contains("<part-name>Tenor Sax 2</part-name>"));
         // Another instrument isn't called what the page says.
-        doc.set_instrument(Some("trumpet")).unwrap();
+        doc.set_player(0, &on(Some("trumpet"))).unwrap();
         let score = String::from_utf8(doc.write(false).bytes).unwrap();
         assert!(score.contains("<part-name>Trumpet in B♭</part-name>"));
     }
