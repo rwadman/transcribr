@@ -170,8 +170,9 @@ export function headOf(players: { joined?: boolean }[], part: number): number {
 
 /// What to call each part: its name, or its instrument. Those called the
 /// same are numbered, and one nothing is known of has its number only.
-export function partNames(s: Structure): string[] {
-  const players = playersOf(s);
+export const partNames = (s: Structure): string[] => playerNames(playersOf(s));
+
+export function playerNames(players: Player[]): string[] {
   const own = players.map((p, i) => (headOf(players, i) === i ? p.name || p.instrument || null : null));
   const names = own.map((name, p) => {
     if (!name) return `Part ${p + 1}`;

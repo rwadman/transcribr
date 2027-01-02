@@ -58,7 +58,7 @@ import {
   Difference,
   fixable,
   inPart,
-  instrumentSelect,
+  playerOf,
   PartView,
   PlayerView,
   Choices,
@@ -111,6 +111,7 @@ import {
   partCount,
   headOf,
   Player,
+  playerNames,
   playersOf,
   setPlayerOf,
   partNames,
@@ -723,7 +724,19 @@ function showParts(view: ProjectView) {
   $("doc-title").textContent = view.title;
   $("doc-title").title = view.title;
   $("parts").hidden = !together();
-  $("part-list").replaceChildren(...view.parts.map(partItem));
+  // A field being used stays so, with what has been typed.
+  const list = $("part-list");
+  const active = document.activeElement;
+  const field = active instanceof HTMLElement && list.contains(active) ? active.dataset.field : undefined;
+  const typed = active instanceof HTMLInputElement ? { value: active.value, from: active.selectionStart, to: active.selectionEnd } : null;
+  list.replaceChildren(...view.parts.map(partItem));
+  const again = field && list.querySelector<HTMLElement>(`[data-field="${field}"]`);
+  if (!again) return;
+  again.focus({ preventScroll: true });
+  if (typed && again instanceof HTMLInputElement) {
+    again.value = typed.value;
+    again.setSelectionRange(typed.from, typed.to);
+  }
 }
 
 function partItem(part: PartView, index: number) {
@@ -743,11 +756,23 @@ function partItem(part: PartView, index: number) {
   const item = el("li", {}, button);
   if (!part.current) return item;
 
-  if (part.instruments.length) {
-    const select = instrumentSelect(part);
-    select.addEventListener("change", () => setPartInstrument(index, select.value));
-    item.append(el("label", { className: "part-field" }, "Played on ", select));
-  }
+  // A sheet of several parts has the fields of each under its name.
+  const only = playerOf(part);
+  const names = playerNames(part.players);
+  part.players.forEach((player, p) => {
+    if (player.joined) return;
+    const fields = partFields(index, p, player, only ? part.label : names[p]);
+    if (only) {
+      item.append(...fields);
+      return;
+    }
+    const details = el("details", { className: "part-player", open: openPlayer === p }, el("summary", {}, names[p]), ...fields);
+    details.addEventListener("toggle", () => {
+      if (details.open) openPlayer = p;
+      else if (openPlayer === p) openPlayer = null;
+    });
+    item.append(details);
+  });
   const action = (label: string, title: string, act: () => void, disabled = false) => {
     const b = el("button", { className: "link", title, disabled }, label);
     b.addEventListener("click", act);
@@ -772,6 +797,34 @@ function partItem(part: PartView, index: number) {
     ),
   );
   return item;
+}
+
+/// Which part of a sheet of several has its fields open in the list.
+let openPlayer: number | null = null;
+
+/// Fields for the name of part `p` of sheet `index` (without one it is
+/// called `label`), its instrument and how that sounds.
+function partFields(index: number, p: number, player: Player, label: string) {
+  const set = (change: Partial<Player>) => setPartPlayer(index, p, { ...player, ...change });
+  const name = el("input", { type: "text", value: player.name ?? "", placeholder: label, spellcheck: false });
+  const use = () => {
+    if (name.isConnected && name.value.trim() !== (player.name ?? "")) set({ name: name.value.trim() || null });
+  };
+  name.addEventListener("blur", use);
+  name.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.key === "Escape") name.value = player.name ?? "";
+    if (e.key === "Enter" || e.key === "Escape") name.blur();
+  });
+  const instrument = instrumentMenu(choices, player.instrument);
+  instrument.addEventListener("change", () => set({ instrument: instrument.value || null }));
+  const transposition = transpositionMenu(choices, player.instrument, player.transposition ?? null);
+  transposition.title = "How it sounds, from what is written";
+  transposition.addEventListener("change", () => set({ transposition: transposition.value || null }));
+  return Object.entries({ Name: name, Instrument: instrument, "Sounds in": transposition }).map(([what, field]) => {
+    field.dataset.field = `${index}/${p}/${what}`;
+    return el("label", { className: "part-field" }, `${what} `, field);
+  });
 }
 
 /// One change to the parts at a time: each may show another part.
@@ -824,14 +877,24 @@ const removePart = (index: number) =>
     await load(await invoke<Opened>("select_part", { index: view.parts.findIndex((p) => p.current) }));
   });
 
-const setPartInstrument = (part: number, name: string) =>
-  changeParts("change the instrument", async () => {
-    doc!.session.instrument = await invoke<string | null>("set_instrument", { part, name: name || null });
-    if (bars.players?.[part]) bars.players[part].instrument = doc!.session.instrument;
+const setPartPlayer = (index: number, part: number, player: Player) =>
+  changeParts("change who plays it", async () => {
+    const all = await invoke<PlayerView[]>("set_player", { doc: index, part, player });
+    takePlayers(index, all);
     markChanged();
     await refreshParts();
-    showDifferences();
+    if (step !== "bars") return;
+    renderOverlay();
+    showBar(currentBar);
   });
+
+/// The bars say who plays, too, if they are those of sheet `index`.
+function takePlayers(index: number, all: PlayerView[]) {
+  if (!project.parts[index]?.current) return;
+  bars.players = all
+    .filter((p) => p.doc === index)
+    .map((p): Player => ({ name: p.named ? p.name : null, instrument: p.instrument, transposition: p.transposition, joined: p.joined }));
+}
 
 let partsTimer = 0;
 
@@ -877,7 +940,8 @@ function showDifferences() {
   if (step !== "bars") return;
   updateBarBoxes();
   updateStatus(false);
-  const instrument = project.parts.find((p) => p.current)?.instrument ?? null;
+  const part = project.parts.find((p) => p.current);
+  const instrument = (part && playerOf(part)?.instrument) ?? null;
   const row = (d: Difference, inBar: boolean) => {
     const key = allBars(bars)[d.bar ?? -1] ?? null;
     const text = differenceText(d, instrument);
@@ -2272,8 +2336,6 @@ function showStaves(line: number) {
   const names = partNames(bars);
   const own = partsOf(bars.systems[line]);
   const list = $("line-parts");
-  // The only staff of the only part is the line.
-  list.hidden = count === 1;
   const scrolled = list.scrollTop;
   const tool = (name: IconName, label: string, title: string, use: () => void) => {
     const button = el("button", { className: name, title, ariaLabel: label }, icon(name));
@@ -2281,8 +2343,10 @@ function showStaves(line: number) {
     return button;
   };
   const rows = own.map((part, staff) => {
-    const name = names[part];
-    const row = el("li", { className: `staff-row${own.length > 1 && staff === currentStaff ? " own" : ""}` });
+    // Nothing to tell the only one from.
+    const known = count > 1 || playersOf(bars)[0].name || playersOf(bars)[0].instrument;
+    const name = known ? names[part] : "Instrument not set";
+    const row = el("li", { className: `staff-row${own.length === 1 ? " only" : staff === currentStaff ? " own" : ""}` });
     if (staff === renaming) {
       row.append(playerForm(part));
       return row;
@@ -2299,7 +2363,7 @@ function showStaves(line: number) {
       );
     }
     tools.append(
-      tool("rename", `Name and instrument of ${name}`, "Name, instrument and transposition of this part", () => {
+      tool("rename", known ? `Name and instrument of ${name}` : "Name and instrument", "Name, instrument and transposition of this part", () => {
         renaming = staff;
         showStaves(line);
       }),
@@ -2317,7 +2381,7 @@ function showStaves(line: number) {
       if (to === "new") renaming = staff;
       changed();
     });
-    tools.append(el("span", { className: "icon-select" }, icon("swap"), select));
+    if (count > 1) tools.append(el("span", { className: "icon-select" }, icon("swap"), select));
     if (part > 0 && own[staff - 1] === part - 1) {
       const joined = !!playersOf(bars)[part].joined;
       const title = joined
@@ -4652,13 +4716,15 @@ async function showExport() {
   $("export-parts").replaceChildren(
     ...(many
       ? project.parts.map((part, index) => {
-          const name = part.instrument && !inPart(part) ? `${part.label} (${part.instrument})` : part.label;
+          const only = playerOf(part);
+          const instrument = only?.instrument;
+          const name = instrument && !inPart(part, instrument) ? `${part.label} (${instrument})` : part.label;
           const { text, done } = progressOf(part);
           const button = el(
             "button",
             { className: `part${done ? " done" : ""}` },
             el("span", { className: "part-name" }, name),
-            el("span", { className: "hint" }, part.instrument || !part.instruments.length ? text : `${text} · instrument not set`),
+            el("span", { className: "hint" }, instrument || !only ? text : `${text} · instrument not set`),
           );
           button.addEventListener("click", () => selectPart(index));
           return el("li", {}, button);
@@ -4724,12 +4790,7 @@ async function setPlayer(p: PlayerView, change: Partial<Player>) {
   try {
     const now = await invoke<PlayerView[]>("set_player", { doc: at, part, player });
     showPlayers(now);
-    // The bars say who plays, too.
-    if (project.parts[at]?.current) {
-      bars.players = now
-        .filter((p) => p.doc === at)
-        .map((p): Player => ({ name: p.named ? p.name : null, instrument: p.instrument, transposition: p.transposition, joined: p.joined }));
-    }
+    takePlayers(at, now);
     markChanged();
     $("export-result").textContent = "";
     void plan();

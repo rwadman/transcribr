@@ -344,6 +344,7 @@ fn page_name(part: Option<usize>, index: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doc::tests::on;
     use std::io::Cursor;
     use transcribr_sanitize::{
         Fraction, Marking, MarkingKind, RawEvent, RawEventKind, RawHead, RawMeasure, RawStaff,
@@ -458,7 +459,7 @@ mod tests {
     #[test]
     fn saved_work_opens_as_it_was() {
         let mut before = doc();
-        before.set_instrument(Some("alto sax")).unwrap();
+        before.set_player(0, &on(Some("alto sax"))).unwrap();
         before.choose(0, 1, 1).unwrap();
         before.set_markings(0, 1, &[forte()]).unwrap();
         before.place = Some(Place {

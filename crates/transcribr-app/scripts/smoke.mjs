@@ -263,7 +263,7 @@ const differences = () => isSecond() && second.structure.systems[0].bars[1].keys
 const view = () => ({
   title: 'Smoke',
   parts: docs.map((d, i) => ({
-    label: d.label, instrument: d.instrument, instruments: ['Trombone', 'Bass'], bars: 8,
+    label: whoIn(i).name ?? d.label, players: [whoIn(i)], bars: 8,
     bars_checked: d.doc.bars_checked, flagged: flaggedIn(d.doc).length, reviewed: 0, measures: 8, checked: checkedIn(d.doc),
     disagreements: i === selected ? differences().length : 0, current: i === selected,
   })),
@@ -285,9 +285,9 @@ const changeSettings = (change) => {
   window.__settings(structuredClone(settings));
   return structuredClone(settings);
 };
-const who = [{ instrument: null, name: null }, { instrument: 'Bass', name: null }];
+const whoIn = (i) => (docs[i].who ??= { instrument: docs[i].instrument ?? null, name: null });
 const players = () => structuredClone(
-  docs.map((d, i) => ({ doc: i, part: window.__oneSheet ? i : 0, name: who[i].name ?? who[i].instrument ?? d.label, named: !!who[i].name, instrument: who[i].instrument, transposition: who[i].transposition ?? null, joined: !!who[i].joined })),
+  docs.map((d, i) => ({ doc: i, part: window.__oneSheet ? i : 0, name: whoIn(i).name ?? whoIn(i).instrument ?? d.label, named: !!whoIn(i).name, instrument: whoIn(i).instrument, transposition: whoIn(i).transposition ?? null, joined: !!whoIn(i).joined })),
 );
 const choices = {
   instruments: [{ name: 'Trombone', usual: 'concert' }, { name: 'Bass', usual: 'octave-down' }, { name: 'Trumpet', usual: 'b-flat' }],
@@ -345,7 +345,7 @@ window.__TAURI__ = {
         case 'pick_template': return args.clear ? changeSettings({ template: null }) : changeSettings({ template: '/t/Big band.mscz' });
         case 'pick_musescore': throw 'that is not a program';
         case 'players': return players();
-        case 'set_player': window.__player = args.player; who[args.doc] = { ...args.player }; return players();
+        case 'set_player': window.__player = args.player; docs[args.doc].who = { ...args.player, name: args.player.name || null }; return players();
         case 'instruments': return structuredClone(choices);
         case 'export_plan': if (args.making) making = args.making; return plan();
         case 'open_in_musescore': return null;
@@ -661,7 +661,32 @@ const mouse = (target, type, x, y) =>
     $('.bar-box[data-key="0/1"]').click();
     await wait(100);
     check(text('#bar-title') === 'Bar 2', 'bars: bar 2 selected, title ' + text('#bar-title'));
-    check($('#line-parts').hidden, 'parts: nothing to choose with one part');
+    // The only staff can be named too, and has nothing else to choose.
+    check(text('#line-parts') === 'Instrument not set' && $$('#line-parts .icon-tools > *').length === 1, 'single: who plays can be set: ' + text('#line-parts'));
+    $('#line-parts .rename').click();
+    const only = (i) => $$('#line-parts .player-form :is(input, select)')[i];
+    only(1).value = 'Trumpet';
+    only(1).dispatchEvent(new Event('change'));
+    await wait(50);
+    only(2).value = 'concert';
+    only(2).dispatchEvent(new Event('change'));
+    await wait(50);
+    only(0).value = 'Lead';
+    button('.player-form', 'Done').click();
+    await wait(50);
+    const lead = window.__kept.structure.players[0];
+    check(lead.name === 'Lead' && lead.instrument === 'Trumpet' && lead.transposition === 'concert', 'single: kept with the bars: ' + JSON.stringify(lead));
+    check(text('#line-parts') === 'Lead', 'single: and listed: ' + text('#line-parts'));
+    $('#line-parts .rename').click();
+    for (const i of [2, 1]) {
+      only(i).value = '';
+      only(i).dispatchEvent(new Event('change'));
+      await wait(50);
+    }
+    only(0).value = '';
+    button('.player-form', 'Done').click();
+    await wait(50);
+    check(text('#line-parts') === 'Instrument not set', 'single: nothing known again: ' + text('#line-parts'));
     check($$('#barline-after button').length === 6, 'bars: six barline choices');
     check($('#bar-crop').width > 0, 'bars: the crop is drawn');
     button('#barline-after', 'End + start').click();
@@ -1653,6 +1678,36 @@ const mouse = (target, type, x, y) =>
     await wait(300);
     check(current().startsWith('Low brass') && $$('.page').length === 2, 'parts: joining undoes it: ' + current());
 
+    // Who plays it is set in the list, in either step.
+    const listField = (i) => $$('#part-list .part-field :is(input, select)')[i];
+    check($$('#part-list .part-field').length === 3 && listField(1).value === 'Bass' && listField(0).placeholder === 'Low brass', 'list: who plays the part');
+    listField(0).focus();
+    listField(0).value = 'Tuba';
+    listField(0).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await wait(100);
+    check(current().startsWith('Low brass'), 'list: Escape leaves the name: ' + current());
+    listField(0).focus();
+    listField(0).value = 'Tuba';
+    listField(0).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await wait(200);
+    check(current().startsWith('Tuba') && window.__player.name === 'Tuba' && window.__player.instrument === 'Bass', 'list: named: ' + current());
+    listField(2).value = 'concert';
+    listField(2).dispatchEvent(new Event('change'));
+    await wait(200);
+    check(window.__player.transposition === 'concert' && listField(2).value === 'concert' && listField(0).value === 'Tuba', 'list: how it sounds: ' + JSON.stringify(window.__player));
+    listField(1).value = 'Trombone';
+    listField(1).dispatchEvent(new Event('change'));
+    await wait(200);
+    check(window.__player.instrument === 'Trombone' && listField(2).value === '', 'list: its instrument: ' + JSON.stringify(window.__player));
+    listField(1).value = 'Bass';
+    listField(1).dispatchEvent(new Event('change'));
+    await wait(200);
+    listField(0).focus();
+    listField(0).value = '';
+    listField(0).blur();
+    await wait(200);
+    check(current().startsWith('Low brass') && window.__player.name === null, 'list: without a name, as its file: ' + current());
+
     // To the first part and back: the bars are as they were left.
     $$('#part-list .part')[0].click();
     await until(() => current().startsWith('Smoke'));
@@ -1678,7 +1733,7 @@ const mouse = (target, type, x, y) =>
     check(text('#export-summary').includes('2 parts'), 'parts: summary ' + text('#export-summary'));
     // Who plays can be changed there, and what they are called.
     const player = (i) => $$('#players li')[i].querySelectorAll('input, select');
-    check(player(1)[1].value === 'Bass' && player(0)[1].value === '', 'players: as found');
+    check(player(0)[1].value === 'Bass' && player(1)[1].value === '', 'players: as found');
     player(0)[1].value = 'Trombone';
     player(0)[1].dispatchEvent(new Event('change'));
     await wait(100);
@@ -2189,7 +2244,7 @@ const mouse = (target, type, x, y) =>
     await wait(50);
     $$('#line-parts .remove')[1].click();
     await wait(50);
-    check(text('#status').startsWith('4 bars on 1 line') && $('#line-parts').hidden, 'group: a staff removed: ' + text('#status'));
+    check(text('#status').startsWith('4 bars on 1 line') && $$('#line-parts .staff-row').length === 1 && !$('#line-parts .swap, #line-parts .icon-select'), 'group: a staff removed: ' + text('#status'));
 
     // The staff it lost, drawn in again on that line.
     $('#add-staff').click();

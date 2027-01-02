@@ -8,8 +8,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use transcribr_musicxml::{assemble, common_prefix, own_part, Assembly, Files, MergeInput};
 use transcribr_pipeline::compare::{self, Disagreement, Outline};
-use transcribr_pipeline::instrument::{names, parse, score_order};
-use transcribr_sanitize::Session;
+use transcribr_pipeline::instrument::{parse, score_order};
+use transcribr_sanitize::{Player, Session};
 
 use crate::doc::Doc;
 use crate::work;
@@ -100,12 +100,11 @@ pub struct ProjectView {
 /// What the window lists about a part.
 #[derive(Debug, Serialize)]
 pub struct PartView {
-    /// Its file's name, without what all the parts' names share.
+    /// The name it was given, or else its file's, without what all the
+    /// parts' names share.
     pub label: String,
-    pub instrument: Option<String>,
-    /// Instruments to choose from (empty for a score of several staves,
-    /// which aren't named yet).
-    pub instruments: Vec<&'static str>,
+    /// Who plays each of its staves: one, or those of a score.
+    pub players: Vec<Player>,
     pub bars: usize,
     pub bars_checked: bool,
     /// Measures recognition is unsure of, not checked yet.
@@ -485,14 +484,10 @@ impl Project {
         self.docs
             .iter()
             .enumerate()
-            .map(|(index, doc)| PartView {
-                label: own_part(&titles[index], common),
-                instrument: doc.session.instrument.clone(),
-                instruments: if doc.session.parts.len() == 1 {
-                    names().collect()
-                } else {
-                    Vec::new()
-                },
+            .map(|(index, doc)| (index, doc, doc.players()))
+            .map(|(index, doc, players)| PartView {
+                label: given_name(&players).unwrap_or_else(|| own_part(&titles[index], common)),
+                players,
                 bars: outlines[index].bar_count(),
                 bars_checked: doc.bars_checked(),
                 flagged: doc.session.flagged().len(),
@@ -607,6 +602,12 @@ impl Project {
     }
 }
 
+/// What a sheet is called after who plays it: if that is one, with a name.
+fn given_name(players: &[Player]) -> Option<String> {
+    let (first, rest) = players.split_first()?;
+    first.name.clone().filter(|_| rest.iter().all(|p| p.joined))
+}
+
 /// `name`, or "Alto Saxophone 2" if that is just the instrument's and the
 /// part's file is called "Alto Sax 2" (`label`): which of several alike it
 /// is, the instrument alone doesn't say.
@@ -647,7 +648,7 @@ fn with_desk(musicxml: String, instrument: &str, name: &str) -> String {
 mod tests {
     use super::*;
     use crate::doc::tests::blank_page;
-    use transcribr_sanitize::{Bar, Player, Structure, SystemBars};
+    use transcribr_sanitize::{Bar, Structure, SystemBars};
 
     fn doc(path: &str) -> Doc {
         Doc::new(vec![PathBuf::from(path)], &[blank_page()])
@@ -751,6 +752,26 @@ mod tests {
         p.add(vec![doc("/x/Song-Alto_Sax_2.pdf")]);
         assert_eq!(labels(&p), ["Alto Sax 1", "Alto Sax 2", "Trombone", "Bass"]);
         assert!(p.parts()[1].current);
+    }
+
+    #[test]
+    fn a_part_is_listed_by_the_name_it_was_given() {
+        let mut p = project(&["Song-1", "Song-2"]);
+        let before = labels(&p);
+        let named = player(Some("Trumpet in B♭"), Some("Lead"));
+        p.part(1).unwrap().set_player(0, &named).unwrap();
+        assert_eq!(labels(&p), [before[0].as_str(), "Lead"]);
+        assert_eq!(p.parts()[1].players, [named]);
+        // Also as just given in its bars, and without one as before.
+        let mut lines = bars(4, 0);
+        lines.players = vec![player(None, Some("Solo"))];
+        p.part(1).unwrap().keep_bars(lines);
+        assert_eq!(labels(&p)[1], "Solo");
+        p.part(1)
+            .unwrap()
+            .set_player(0, &player(None, None))
+            .unwrap();
+        assert_eq!(labels(&p), before);
     }
 
     #[test]
@@ -894,8 +915,14 @@ mod tests {
         );
 
         // Named by what they're played on, once that is set.
-        p.part(0).unwrap().set_instrument(Some("alto sax")).unwrap();
-        p.part(1).unwrap().set_instrument(Some("alto sax")).unwrap();
+        p.part(0)
+            .unwrap()
+            .set_player(0, &player(Some("alto sax"), None))
+            .unwrap();
+        p.part(1)
+            .unwrap()
+            .set_player(0, &player(Some("alto sax"), None))
+            .unwrap();
         assert_eq!(labels(&p), ["Alto Saxophone 1", "Alto Saxophone 2"]);
         let output = p.write().unwrap();
         assert!(output.files[0]

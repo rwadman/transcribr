@@ -1552,7 +1552,7 @@ main {
   opacity: 0.35;
 }
 
-.staff-row:is(.own, :hover, :focus-within) .icon-tools {
+.staff-row:is(.own, .only, :hover, :focus-within) .icon-tools {
   opacity: 1;
 }
 
@@ -2609,7 +2609,8 @@ button.primary kbd {
   color: var(--muted);
 }
 
-.part-field select {
+.part-field :is(input, select) {
+  box-sizing: border-box;
   width: 100%;
   margin-top: 2px;
   font: inherit;
@@ -2618,6 +2619,12 @@ button.primary kbd {
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 4px 6px;
+}
+
+.part-player summary {
+  margin: 8px 4px 0;
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .part-actions {
